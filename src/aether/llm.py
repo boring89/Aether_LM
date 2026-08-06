@@ -6,12 +6,7 @@ def chat(msg):
     response = requests.post(
         LLM_URL,
         json={
-            "messages": [
-                {
-                    "role": "user",
-                    "content": msg
-                }
-            ],
+            "messages": msg,
             "temperature": 0.7
         }
     )
