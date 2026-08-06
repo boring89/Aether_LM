@@ -216,3 +216,29 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Virtual environment
+.venv/
+venv/
+
+# AI model/cache
+models/
+*.bin
+*.gguf
+*.safetensors
+
+# Vector database
+chroma/
+*.sqlite3
+
+# Logs
+logs/
+*.log
+
+# Local data
+data/
