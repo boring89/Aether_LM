@@ -1,6 +1,8 @@
 import sqlite3
 
-class Storage:
+from aether.config.settings import MEMORY_DB
+
+class ConversationStorage:
 
     def __init__(self, path="data/conversation.db"):
 

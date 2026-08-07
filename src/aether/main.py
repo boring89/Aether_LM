@@ -1,27 +1,34 @@
-from aether.llm import chat
+from aether.models.llama_cpp import LlamaCppModel
 from aether.memory import ConversationMemory
+from aether.core.agent import Agent
+from aether.config.settings import MEMORY_DB
+from aether.config.settings import MODEL_URL
+
 
 def main():
-    print("Aether_LM started")
+
+    model = LlamaCppModel(MODEL_URL)
 
     memory = ConversationMemory()
 
+    agent = Agent(
+        model=model,
+        memory=memory
+    )
+
+    print("Aether_LM started")
+
     while True:
 
-        msg = input("> ")
+        message = input("> ")
 
-        if msg == "exit":
+        if message == "exit":
             break
 
-        memory.add_user(msg)
-
-        response = chat(
-            memory.get_messages()
-        )
-
-        memory.add_assistant(response)
+        response = agent.chat(message)
 
         print(response)
+
 
 if __name__ == "__main__":
     main()

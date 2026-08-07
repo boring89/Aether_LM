@@ -1,10 +1,10 @@
-from aether.storage import Storage
+from .storage import ConversationStorage
 
 class ConversationMemory:
 
     def __init__(self):
 
-        self.storage = Storage()
+        self.storage = ConversationStorage()
         self.messages = self.storage.load_messages()
 
         if not self.messages:
