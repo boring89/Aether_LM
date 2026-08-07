@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 
-class tool(ABC):
+class Tool(ABC):
 
     @property
     @abstractmethod

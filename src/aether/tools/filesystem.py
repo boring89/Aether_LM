@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from .base import tool
+from .base import Tool
 
-class ReadFileTool(tool):
+class ReadFileTool(Tool):
 
     @property
     def name(self):
