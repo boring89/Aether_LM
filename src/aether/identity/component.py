@@ -64,8 +64,10 @@ class Identity(AbstractComponent):
     def __init__(self, directory: Path, *, name: str = "Aether", model_name: Callable[[], str] | None = None,
                  body: str = "", memory_digest: Callable[[], dict] | None = None,
                  stats: Callable[[], dict] | None = None, checkpoint_every: float = 3600.0,
-                 fingerprint: Callable[[], dict] = machine_fingerprint, clock=time.time):
+                 fingerprint: Callable[[], dict] = machine_fingerprint, clock=time.time,
+                 feelings: Callable[[], str | None] | None = None):
         super().__init__()
+        self.feelings = feelings  # M22: how Aether feels right now, from its drives
         self.dir = Path(directory)
         self.display_name = name
         self.model_name = model_name or (lambda: "unknown")
@@ -156,6 +158,13 @@ class Identity(AbstractComponent):
         if me["recent_changes"]:
             lines.append(f"Since you last woke, your {', '.join(me['recent_changes'])} changed.")
         lines.append("Your values: " + " ".join(me["values"]))
+        if self.feelings is not None:
+            try:
+                feeling = self.feelings()
+            except Exception:  # noqa: BLE001 - the self-model never fails for want of a mood
+                feeling = None
+            if feeling:
+                lines.append(feeling)
         return "\n".join(lines)
 
     # ------------------------------------------------------------------

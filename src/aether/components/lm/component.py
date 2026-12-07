@@ -7,6 +7,7 @@ allowed and the owning component executes (spec §50, principle 5).
 
 from __future__ import annotations
 
+import re
 import time
 
 from ...core import AbstractComponent, DataHandle, Schema
@@ -18,6 +19,19 @@ from .toolloop import ToolLoop
 MEMORY_SEARCH = "Memory.Search"
 MIND_ROUTE = "Mind.Route"
 IDENTITY_WHO = "Identity.Who"
+SIM_REHEARSE = "Sim.Rehearse"
+# M17: requests that would change files are rehearsed on a twin first
+CHANGES_FILES = re.compile(
+    r"\b(write|add|append|insert|create|make|save|delete|remove|erase|clean|tidy|rename|move|edit|fix|change|"
+    r"replace|update|correct|rewrite|organi[sz]e|merge|split)\b|寫|加|新增|建立|存|刪|移除|清|整理|改|修|替換|更新|"
+    r"重新命名|搬|合併|拆", re.I)
+ABOUT_FILES = re.compile(r"\b(files?|folders?|notes?|workspace|document|list|todo)\b|\.\w{1,5}\b|檔|文件|資料夾|工作區|筆記|清單",
+                         re.I)
+# losing something is what rehearsal is for: these verbs are rehearsed even when no file is named
+DESTRUCTIVE = re.compile(r"\b(delete|remove|erase|clean ?up|tidy|get rid of|rename|move|wipe|purge)\b|刪|移除|清掉|清理|"
+                         r"整理|重新命名|改名|搬", re.I)
+YES = re.compile(r"^\s*(yes|y|yeah|yep|ok|okay|sure|go ahead|do it|please do|confirm|好|好的|可以|是|對|確定|執行|"
+                 r"沒問題|行)\b", re.I)
 MIND_OBSERVE = "Mind.Observe"
 
 
@@ -26,6 +40,7 @@ STATUS_CHOICES = ("idle", "thinking", "error")
 
 class AetherLM(AbstractComponent):
     hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
+    tick_interval = 20.0  # M18: retry what was deferred while the model was offline
     name = "AetherLM"
 
     def __init__(
@@ -51,6 +66,8 @@ class AetherLM(AbstractComponent):
         self.last_route: dict | None = None
         self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout)
 
+        self.deferred: list[tuple[float, str]] = []  # M18: messages that arrived while the model was offline
+        self.max_deferred = 20
         self.response_type = f"{self.name}.Response"
         self.status_type = f"{self.name}.Current.Status"
 
@@ -92,13 +109,47 @@ class AetherLM(AbstractComponent):
             # The model backend being down is an operational condition, not a bug.
             self._error_count += 1
             self.log.warning("model unavailable: %s", exc)
-            self._report_error(exc)
+            self._defer(text, exc)
+            self.push(self.status_type, "error")
             return
         except Exception as exc:
             self._report_error(exc)
             raise
 
         self.push(self.response_type, {"text": reply, "actions": self.last_actions})
+        self.push(self.status_type, "idle")
+
+    # ------------------------------------------------------------------
+    # M18: the model is offline (restarting, swapped, the machine asleep): keep the message, answer later
+    # ------------------------------------------------------------------
+
+    def _defer(self, text: str, exc: Exception) -> None:
+        if self.memory is not None and self.memory.messages and self.memory.messages[-1] == {"role": "user",
+                                                                                            "content": text}:
+            self.memory.messages.pop()  # answered later, as one exchange
+        if len(self.deferred) < self.max_deferred:
+            self.deferred.append((time.time(), text))
+        zh = bool(re.search(r"[㐀-鿿]", text))
+        notice = (f"（我現在無法思考：語言模型離線中（{exc}）。等它回來我就回答這則訊息。）" if zh else
+                  f"(I can't think right now: the language model is offline ({exc}). "
+                  "I'll answer this when it's back.)")
+        self.push(self.response_type, {"text": notice, "actions": ["deferred"]})
+
+    def tick(self):
+        if not self.deferred:
+            return
+        when, text = self.deferred[0]
+        try:
+            reply = self.respond(text)
+        except ModelError:
+            if self.memory is not None and self.memory.messages and self.memory.messages[-1].get("content") == text:
+                self.memory.messages.pop()
+            return  # still offline: try again next tick
+        self.deferred.pop(0)
+        waited = int(time.time() - when)
+        prefix = (f"（{waited // 60} 分鐘前你問：{text[:60]}）\n" if re.search(r"[㐀-鿿]", text)
+                  else f"(You asked {waited // 60} min ago: {text[:60]})\n")
+        self.push(self.response_type, {"text": prefix + reply, "actions": self.last_actions})
         self.push(self.status_type, "idle")
 
     def _report_error(self, exc: Exception) -> None:
@@ -142,6 +193,13 @@ class AetherLM(AbstractComponent):
     def respond(self, text: str) -> str:
         assert self.memory is not None
 
+        pending, self._pending_plan = getattr(self, "_pending_plan", None), None
+        if pending is not None and YES.match(text):
+            self.memory.add_user(text)
+            reply = self._apply(pending, confirmed=True)
+            self.memory.add_assistant(reply)
+            return reply
+
         self.memory.add_user(text)
         route = self.route(text)
         self.last_route = route
@@ -153,6 +211,11 @@ class AetherLM(AbstractComponent):
                 return reply
             self._observe(text, route, [], expert_failed=True)
             route = {**route, "expert": None, "tools": None, "retrieve": self.retrieve, "max_rounds": None}
+
+        rehearsed = self.rehearse(text)
+        if rehearsed is not None:
+            self.memory.add_assistant(rehearsed)
+            return rehearsed
 
         messages = list(self.memory.get_messages())
 
@@ -177,6 +240,65 @@ class AetherLM(AbstractComponent):
         self.last_actions = [f"{capability}:{status}" for capability, status in result.tool_uses]
         self.memory.add_assistant(result.text)
         return result.text
+
+    # ------------------------------------------------------------------
+    # M17: rehearse, then act
+    # ------------------------------------------------------------------
+
+    def rehearse(self, text: str) -> str | None:
+        """Rehearse a file-changing request on a twin; the reply, or None to handle it the usual way."""
+        if (not ((CHANGES_FILES.search(text) and ABOUT_FILES.search(text)) or DESTRUCTIVE.search(text))
+                or not self._allowed(SIM_REHEARSE)):
+            return None
+        history = [m for m in self.memory.get_messages()[:-1] if m["role"] in ("user", "assistant")]
+        ticket = self.request(SIM_REHEARSE, {"text": text, "history": history[-8:]})
+        result = ticket.wait(900) if ticket.ok else ticket.result
+        if not result.ok:
+            self.log.info("rehearsal unavailable (%s %s); acting directly", result.code, result.message)
+            return None
+        plan = result.value
+        self.last_rehearsal = plan
+        if plan["verdict"] == "none":
+            self.last_actions = [f"(rehearsed) {a}" for a in plan["tool_uses"]]
+            return plan["reply"]
+        if plan["verdict"] == "apply":
+            return self._apply(plan)
+        self._pending_plan = plan
+        zh = bool(re.search(r"[㐀-鿿]", text))
+        flags = "\n".join(f"- {f}" for f in plan["flags"])
+        if zh:
+            return (f"我先在工作區的分身上預演了一次，結果有幾點需要你確認：\n{flags}\n\n"
+                    f"實際會造成的變更：\n{plan['describe']}\n\n要照這樣執行嗎？（好 / 不要）")
+        return (f"I rehearsed this on a copy of the workspace first, and something needs your OK:\n{flags}\n\n"
+                f"What it would change:\n{plan['describe']}\n\nShall I go ahead? (yes / no)")
+
+    def _apply(self, plan: dict, confirmed: bool = False) -> str:
+        """Make the rehearsed effects real through the FileSystem, exactly as rehearsed."""
+        effects, actions, problems = plan["effects_full"], [], []
+        for path, old in effects.get("before", {}).items():
+            ticket = self.request("FileSystem.ReadFile", {"path": path})
+            now = ticket.wait(self.capability_timeout) if ticket.ok else ticket.result
+            if not now.ok or now.value != old:
+                return ("The files changed since I rehearsed this, so I did nothing. Please ask again."
+                        if not re.search(r"[㐀-鿿]", plan.get("reply", "")) else
+                        "預演之後檔案已經有變動，所以我沒有執行。請再說一次。")
+        writes = [*effects["created"].items(), *effects["modified"].items()]
+        for path, content in writes:
+            ticket = self.request("FileSystem.WriteFile", {"path": path, "content": content})
+            outcome = ticket.wait(self.capability_timeout) if ticket.ok else ticket.result
+            actions.append(f"FileSystem.WriteFile:{outcome.status}")
+            if not outcome.ok:
+                problems.append(f"write {path}: {outcome.code} {outcome.message}")
+        for path in effects["deleted"]:
+            ticket = self.request("FileSystem.DeleteFile", {"path": path})
+            outcome = ticket.wait(max(self.capability_timeout, 180)) if ticket.ok else ticket.result
+            actions.append(f"FileSystem.DeleteFile:{outcome.status}")
+            if not outcome.ok:
+                problems.append(f"delete {path}: {outcome.code} {outcome.message}")
+        self.last_actions = actions
+        if problems:
+            return "Some changes did not go through:\n" + "\n".join(f"- {p}" for p in problems)
+        return plan["reply"] if not confirmed else ("Done. " + plan["describe"])
 
     def who_am_i(self) -> str:
         """The self-model (M14) as a prompt section, cached for a minute ("" without Identity)."""

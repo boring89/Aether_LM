@@ -1,0 +1,8 @@
+# Exact versions tested with Python 3.12.16 on macOS 26 (arm64), from `pip freeze`.
+# Install with: python3 -m pip install -r requirements.lock
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.21
+python-dotenv==1.2.4
+requests==2.34.2
+urllib3==2.8.0

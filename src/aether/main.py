@@ -1,7 +1,7 @@
 import logging
 
 from aether.app.application import Application
-from aether.config.settings import BODY, HABITAT, NETWORK, WORKSPACE_DIR
+from aether.config.settings import BODY, HABITAT, NETWORK, REHEARSE, SELFMOD, WORKSPACE_DIR
 from aether.habitat import sandbox_available
 from aether.infrastructure.logging import configure
 
@@ -12,6 +12,8 @@ HELP = """commands:
   /net             network gateway: rules and recent requests
   /mind            how requests were routed: reflex, focused tools, or the full LLM
   /identity        who Aether is: id, age, embodiments, and a check of the signed life log
+  /mood            how Aether feels: its needs (social, curiosity, integrity, energy, competence) and mood
+  /self            Aether's proposed changes to its own code (/self show|apply|discard <id>)
   /vm              virtual machine world: state and snapshots (AETHER_BODY=vm)
   /mission <goal>  hand the Operator a goal to complete in the desktop world on its own
   /mail <from> | <subject> | <body>   deliver a mail into the world (as if from outside)
@@ -110,7 +112,8 @@ def main():
     configure(logging.WARNING)
 
     habitat = HABITAT and sandbox_available()
-    app = Application(autonomy=True, habitat=habitat, network=NETWORK, body=BODY)
+    app = Application(autonomy=True, habitat=habitat, network=NETWORK, body=BODY, selfmod=SELFMOD,
+                      rehearse=REHEARSE)
     app.start()
 
     where = "inside the sandboxed habitat" if habitat else "UNSANDBOXED (AETHER_HABITAT=0 or no sandbox-exec)"
@@ -119,6 +122,7 @@ def main():
         print("world: a Linux VM with no network (/vm for its state)")
     print("network: " + ("on, through the gateway (/net for its log)" if NETWORK else "off (AETHER_NETWORK=1 to enable)"))
 
+    notes_seen = 0.0
     try:
         while True:
 
@@ -127,6 +131,11 @@ def main():
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
+
+            if app.drives is not None:  # M22: what Aether wanted to tell you while you were away
+                for note in [n for n in app.drives.notes if n["time"] > notes_seen]:
+                    print(f"  ✉ {note['text']}")
+                    notes_seen = note["time"]
 
             command, _, argument = msg.strip().partition(" ")
 
@@ -203,6 +212,38 @@ def main():
                           f"  widened {stats['widened']}  learned {stats['learned']}")
                     for entry in stats["recent"][-5:]:
                         print(f"  {entry['path']:<8} {entry['intent']:<9} {entry['confidence']:.2f}  {entry['text']}")
+                continue
+
+            if command == "/self":
+                if app.selfmod is None:
+                    print("  self-modification is off (AETHER_SELFMOD=0 or not a git checkout)")
+                    continue
+                action, _, pid = argument.strip().partition(" ")
+                if action == "show" and pid:
+                    proposal = app.selfmod.proposals.get(pid.strip())
+                    print(proposal.get("diff") or "  (no diff)" if proposal else f"  no proposal {pid.strip()}")
+                    continue
+                if action in ("apply", "discard") and pid:
+                    name = "Self.Apply" if action == "apply" else "Self.Discard"
+                    result = app.ui.request(name, {"id": pid.strip()}).wait(600)
+                    print(f"  {result.status} {result.message or ''} {result.value or ''}")
+                    continue
+                for p in app.selfmod.proposals.values():
+                    why = "; ".join(p.get("why") or [])[:100]
+                    print(f"  {p['id']}  {p['status']:<8} {p['goal'][:60]}  {why}")
+                continue
+
+            if command == "/mood":
+                if app.drives is None:
+                    print("  no drives (nothing is kept)")
+                else:
+                    status = app.ui.request("Drives.Status", None).wait(10).value or {}
+                    mood = status.get("mood", {})
+                    print(f"  {mood.get('label')}  (valence {mood.get('valence')}, arousal {mood.get('arousal')})")
+                    for need, level in sorted(status.get("needs", {}).items(), key=lambda kv: -kv[1]):
+                        print(f"  {need:<11} {'█' * round(level * 20):<20} {level:.2f}")
+                    print(f"  lessons drawn from surprises: {status.get('lessons', 0)}, "
+                          f"waiting to be thought over: {status.get('unresolved', 0)}")
                 continue
 
             if command == "/identity":

@@ -113,6 +113,22 @@ class AetherLMTest(unittest.TestCase):
             self.assertEqual(app.lm.read("AetherLM.Current.Status"), "error")
             self.assertEqual(app.core.health()["AetherLM"].error_count, 1)
 
+    def test_messages_wait_for_the_model_to_come_back(self):
+        """M18: a message that arrives while the model is offline is answered when it returns."""
+        model = ScriptedModel(ModelError("offline"), ModelError("still offline"), ModelReply("Here you go."))
+        app = Application(model, memory(), self.workspace, data_dir=":memory:")
+        app.lm.tick_interval = 0.05
+        with app:
+            with self.assertLogs("aether.AetherLM", "WARNING"):
+                notice = app.chat("what's in notes.txt?", timeout=2)
+            self.assertIn("answer this when it's back", notice)
+            late = app.ui.wait_reply(5)
+            self.assertIn("Here you go.", late)
+            self.assertIn("You asked", late)
+            self.assertEqual(app.lm.deferred, [])
+            users = [m for m in app.lm.memory.messages if m["role"] == "user"]
+            self.assertEqual(len(users), 1)  # one exchange, not a duplicate question
+
 
 class FileSystemTest(unittest.TestCase):
 

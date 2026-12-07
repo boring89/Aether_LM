@@ -7,12 +7,18 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 DATA_DIR = Path(os.environ.get("AETHER_DATA_DIR", PROJECT_ROOT / "data"))
 
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+# memories, keys and the life log live here: private to this user by default
+if DATA_DIR.stat().st_uid == os.getuid() and DATA_DIR.stat().st_mode & 0o077:
+    DATA_DIR.chmod(0o700)
 
 
 MODEL_URL = os.environ.get(
     "AETHER_MODEL_URL", "http://localhost:8080/v1/chat/completions"
 )
+
+# M20: more models to fall back on, in order, separated by spaces (e.g. a small local model, another machine).
+MODEL_FALLBACK_URLS = os.environ.get("AETHER_MODEL_FALLBACK_URLS", "").split()
 
 # Reasoning ("thinking") mode multiplies reply latency (146 s vs 4 s for a short
 # answer with Qwen3.5-9B on an M2 Pro), so Aether turns it off unless asked.
@@ -43,3 +49,13 @@ MODELS_DIR = Path(os.environ.get("AETHER_MODELS_DIR", Path.home() / "models"))
 WHISPER_MODEL = Path(os.environ.get("AETHER_WHISPER_MODEL", MODELS_DIR / "ggml-base.bin"))
 WHISPER_CLI = os.environ.get("AETHER_WHISPER_CLI", "whisper-cli")
 VISION_BIN = Path(os.environ.get("AETHER_VISION_BIN", DATA_DIR / "bin" / "aether-vision"))
+
+# Self-modification (M16): Aether may propose changes to its own code (applying one always asks the user).
+SELFMOD = os.environ.get("AETHER_SELFMOD", "1").lower() in ("1", "true", "yes") and (PROJECT_ROOT / ".git").exists()
+
+# Cognitive simulation (M17): rehearse file-changing requests on a twin of the workspace first.
+REHEARSE = os.environ.get("AETHER_REHEARSE", "1").lower() in ("1", "true", "yes")
+
+# Distributed Aether (M19): directories on other devices that each hold one sealed piece of Aether.
+NODES = [Path(p).expanduser() for p in os.environ.get("AETHER_NODES", "").split(os.pathsep) if p.strip()]
+NODES_K = int(os.environ.get("AETHER_NODES_K", "0")) or max(1, (len(NODES) + 1) // 2)

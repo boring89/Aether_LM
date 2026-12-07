@@ -79,6 +79,14 @@ class Signer:
                                data=base64.b64encode(data).decode(),
                                signature=base64.b64encode(signature).decode())["valid"])
 
+    def seal(self, key: bytes, data: bytes) -> bytes:
+        return base64.b64decode(self._call(op="seal", key=base64.b64encode(key).decode(),
+                                           data=base64.b64encode(data).decode())["sealed"])
+
+    def open(self, key: bytes, sealed: bytes) -> bytes:
+        return base64.b64decode(self._call(op="open", key=base64.b64encode(key).decode(),
+                                           sealed=base64.b64encode(sealed).decode())["data"])
+
     def close(self) -> None:
         if self._process is not None:
             try:

@@ -18,8 +18,11 @@ class ConversationMemory:
     def __init__(self, storage=None, system_prompt=DEFAULT_SYSTEM_PROMPT, max_messages=40):
 
         self.storage = storage if storage is not None else ConversationStorage()
-        self.messages = self.storage.load_messages()
         self.max_messages = max_messages
+        # M18: a long life has a long conversation. Only the recent part is held in RAM; all of it stays
+        # on disk, and what matters of it lives on as episodes in long-term memory (M12).
+        self.keep = max(2 * (max_messages or 40), 200)
+        self.messages = self.storage.load_messages(recent=self.keep)
 
         if not self.messages:
 
@@ -49,6 +52,10 @@ class ConversationMemory:
         })
 
         self.storage.save_message(role, content)
+
+        if len(self.messages) > 2 * self.keep:
+            system = [m for m in self.messages[:1] if m["role"] == "system"]
+            self.messages = system + self.messages[len(self.messages) - self.keep:]
 
     def get_messages(self):
         """System prompt plus the most recent ``max_messages`` messages."""

@@ -114,6 +114,7 @@ class AetherCore:
         self._unhealthy: set[str] = set()
         self._suspended: dict[str, str] = {}
         self.supervisor = Supervisor(restart_policy)
+        self._supervise_lock = threading.RLock()
         self.security.on_alert = self._on_security_alert
 
         self._dmz = DMZ(self.NAME)
@@ -328,12 +329,13 @@ class AetherCore:
         self._push(self.NAME, self.SECURITY_ALERT, {"component": name, "reason": reason, "action": "suspended"})
 
     def restart(self, name: str, *, by_user: bool = True) -> None:
-        component = self._component(name)
-        if by_user and name in self.supervisor.quarantined:
-            self.supervisor.release(name)
-            self.security.audit.record("released", component=name)
-        component.stop(timeout=1.0 if not by_user else 5.0)
-        self._start_component(component)
+        with self._supervise_lock:  # never at the same time as the Supervisor acting on it
+            component = self._component(name)
+            if by_user and name in self.supervisor.quarantined:
+                self.supervisor.release(name)
+                self.security.audit.record("released", component=name)
+            component.stop(timeout=1.0 if not by_user else 5.0)
+            self._start_component(component)
 
     def __enter__(self) -> AetherCore:
         self.start()
@@ -388,6 +390,12 @@ class AetherCore:
         """M15: restart with backoff; past the budget, quarantine (see ``Supervisor``)."""
         if not health.restartable or name in self._suspended or health.state is S.PAUSED:
             return
+        with self._supervise_lock:
+            self._supervise_locked(name, health)
+
+    def _supervise_locked(self, name: str, health: Health) -> None:
+        if self.components.get(name) is None or self.components.get(name).health(self.heartbeat_timeout).healthy:
+            return  # restarted by someone else meanwhile
         decision = self.supervisor.decide(name, health.reason)
         if decision == "restart":
             attempt = self.supervisor.attempts(name)

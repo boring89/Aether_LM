@@ -24,6 +24,7 @@ from .router import Router
 ROUTED = "Mind.Routed"
 PATH_COST = {"expert": 0.0, "focused": 0.1, "full": 0.2}
 SURPRISE = "Mind.Surprise"
+OUTCOME = "Mind.Outcome"
 INPUT = "User.Input"
 
 
@@ -55,6 +56,7 @@ class Mind(AbstractComponent):
                        "Report what handling a request actually used, so the router can learn", Risk.LOW)
         dmz.capability("Mind.Stats", None, "How requests were routed and how many needed the LLM", Risk.LOW)
         dmz.event(ROUTED, Schema.struct(intent=str, path=str, confidence=float), "A request was routed")
+        dmz.event(OUTCOME, Schema.struct(path=str, reward=float, predicted=float), "How a handled request went")
         dmz.event(SURPRISE, Schema.struct(text=str, path=str, reward=float, predicted=float, error=float),
                   "An outcome differed a lot from what the Mind expected")
         if self.feedback is not None:
@@ -98,6 +100,7 @@ class Mind(AbstractComponent):
         outcome = {"text": pending["text"][:80], "path": path, "feedback": label, "reward": round(reward, 2),
                    "predicted": round(predicted, 2), "error": round(error, 2)}
         self.outcomes.append(outcome)
+        self.push(OUTCOME, {"path": path, "reward": reward, "predicted": predicted})
         if abs(error) >= self.surprise_threshold:
             self.push(SURPRISE, {"text": pending["text"][:200], "path": path, "reward": reward,
                                  "predicted": predicted, "error": error})

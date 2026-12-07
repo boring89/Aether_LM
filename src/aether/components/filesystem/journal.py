@@ -44,7 +44,8 @@ class Journal:
 
     def record(self, op: str, path: str, previous: bytes | None, requester: str = "", note: str = "") -> JournalEntry:
         with self._lock:
-            entry = JournalEntry(max(self._entries, default=0) + 1, time.time(), op, path,
+            self._last_id = max(max(self._entries, default=0), getattr(self, "_last_id", 0)) + 1
+            entry = JournalEntry(self._last_id, time.time(), op, path,
                                  previous is not None, requester, note=note)
             if previous is not None:
                 if self.path is None:
@@ -75,6 +76,27 @@ class Journal:
     def recent(self, limit: int = 20) -> list[JournalEntry]:
         with self._lock:
             return sorted(self._entries.values(), key=lambda e: e.id, reverse=True)[:limit]
+
+    def prune(self, max_entries: int = 2000, max_age_days: float = 90.0) -> int:
+        """M18: forget undo history past a horizon (count and age); returns how many entries went."""
+        with self._lock:
+            cutoff = time.time() - max_age_days * 86400
+            ordered = sorted(self._entries.values(), key=lambda e: e.id)
+            keep = {e.id for e in ordered[-max_entries:] if e.time >= cutoff}
+            gone = [e.id for e in ordered if e.id not in keep]
+            for entry_id in gone:
+                self._entries.pop(entry_id, None)
+                self._blobs.pop(entry_id, None)
+                if self.path is not None:
+                    (self.path / "blobs" / str(entry_id)).unlink(missing_ok=True)
+            if gone and self.path is not None:
+                index = self.path / "journal.jsonl"
+                tmp = index.with_suffix(".tmp")
+                tmp.write_text("".join(json.dumps(e.as_dict(), ensure_ascii=False) + "\n"
+                                       for e in sorted(self._entries.values(), key=lambda e: e.id)),
+                               encoding="utf-8")
+                tmp.replace(index)
+            return len(gone)
 
     def _append(self, entry: JournalEntry) -> None:
         if self.path is None:

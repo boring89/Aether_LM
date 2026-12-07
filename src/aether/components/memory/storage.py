@@ -38,23 +38,22 @@ class ConversationStorage:
 
         self.conn.commit()
 
-    def load_messages(self):
+    def load_messages(self, recent=None):
+        """All messages, or (M18) the first one (the system prompt) plus the ``recent`` newest."""
 
-        cursor = self.conn.execute(
-            """
-            SELECT role, content
-            FROM messages
-            ORDER BY id
-            """
-        )
+        if recent is None:
+            rows = self.conn.execute("SELECT role, content FROM messages ORDER BY id").fetchall()
+        else:
+            first = self.conn.execute("SELECT id, role, content FROM messages ORDER BY id LIMIT 1").fetchall()
+            tail = self.conn.execute(
+                "SELECT id, role, content FROM messages WHERE id > ? ORDER BY id DESC LIMIT ?",
+                (first[0][0] if first else 0, recent)).fetchall()
+            rows = [(r, c) for _, r, c in first + tail[::-1]]
 
-        return [
-            {
-                "role": row[0],
-                "content": row[1]
-            }
-            for row in cursor.fetchall()
-        ]
+        return [{"role": row[0], "content": row[1]} for row in rows]
+
+    def count(self):
+        return self.conn.execute("SELECT count(*) FROM messages").fetchone()[0]
 
     def close(self):
         self.conn.close()

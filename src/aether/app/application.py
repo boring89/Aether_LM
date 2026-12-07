@@ -33,6 +33,19 @@ repaired from snapshots before anything opens them; a Maintenance component
 checks and snapshots Aether's state; the core's Supervisor restarts failed
 components with backoff and quarantines the ones that keep failing.
 
+Self-modification (M16, ``selfmod=True``): Aether may propose changes to its
+own code on a git branch; governance review and sandboxed tests decide if a
+proposal is ready, and only the user can apply one (HIGH risk).
+
+Cognitive simulation (M17, ``rehearse=True``): a request that would change
+files is first carried out by an isolated Aether on a copy-on-write twin of
+the workspace; its effects are judged and applied exactly as rehearsed, or
+shown to the user first when they look wrong.
+
+Distributed (M19, ``nodes`` or AETHER_NODES): a daily replica of Aether's
+state, sealed and erasure-coded across directories on other devices; any k
+of them bring Aether back (``python -m aether.distributed recover``).
+
 VM (M8 VM, ``body="vm"``): a Linux desktop in a Virtualization.framework VM
 with no network device; Eye reads its pixels with OCR and Body drives it.
 
@@ -49,6 +62,7 @@ from typing import Any, Callable
 
 from aether.components.autonomy import DEFAULT_RULES, WORLD_RULES, Attention, Reflection, WorkspaceWatcher
 from aether.components.filesystem import FileSystem, HabitatBackend, Journal
+from aether.drives import Drives
 from aether.components.lm import OPERATOR_PROMPT, AetherLM, Cognition, LlamaCppModel, ModelBackend
 from aether.components.memory import ConversationMemory, ConversationStorage, Memory, MemoryStore
 from aether.components.tasks import Executor, Tasks, TaskStore
@@ -65,6 +79,8 @@ from aether.vm import VirtualMachine, VMComponent, VMDriver
 from aether.mind import Mind, Router
 from aether.identity import Identity
 from aether.maintenance import Maintenance, StateKeeper
+from aether.selfmod import SelfMod, Workspace
+from aether.sim import Rehearsal, Sim
 from aether.mind.learning import SalienceModel, ValueModel
 from aether.components.memory.embed import Embedder
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
@@ -160,10 +176,27 @@ def default_policy() -> Policy:
         .allow("AetherLM", Operation.EXEC, "Identity.History")
         .allow("AetherLM", Operation.EXEC, "Identity.Verify")
         .allow("User", Operation.EXEC, "Identity.*")
+        # drives (M22): Aether's needs. It senses through events, may check itself and keep lessons,
+        # nothing else: no files, no network, no body
+        .allow("Drives", Operation.READ, INPUT)
+        .allow("Drives", Operation.READ, "Mind.Surprise")
+        .allow("Drives", Operation.READ, "Mind.Outcome")
+        .allow("Drives", Operation.READ, "Maintenance.Problem")
+        .allow("Drives", Operation.EXEC, "Maintenance.Check")
+        .allow("Drives", Operation.EXEC, "Memory.Store")
+        .allow("User", Operation.EXEC, "Drives.*")
+        .allow("User", Operation.READ, "Drives.Note")
+        .allow("AetherLM", Operation.EXEC, "Drives.Status")
         # self-maintenance (M15): chat may look and snapshot; a rollback is HIGH risk and asks the user
         .allow("AetherLM", Operation.EXEC, "Maintenance.*")
         .allow("User", Operation.EXEC, "Maintenance.*")
         .allow("Attention", Operation.READ, "Maintenance.Problem")
+        # self-modification (M16): chat may propose; applying is HIGH risk, so the user decides each time
+        .allow("AetherLM", Operation.EXEC, "Self.*")
+        .allow("User", Operation.EXEC, "Self.*")
+        # cognitive simulation (M17): chat rehearses file changes on a twin before making them
+        .allow("AetherLM", Operation.EXEC, "Sim.Rehearse")
+        .allow("User", Operation.EXEC, "Sim.*")
         # perception (M10): local and read-only, so chat and internal work may both use it
         .allow("AetherLM", Operation.EXEC, "Perception.*")
         .allow("Cognition", Operation.EXEC, "Perception.Look")
@@ -205,7 +238,10 @@ def encoder(model: ModelBackend):
 
 def model_name(model: ModelBackend) -> str:
     """What the model calls itself: llama-server's /v1/models id, else the backend's class."""
-    url = getattr(model, "url", None)
+    if getattr(model, "current", None):  # M20: a FallbackModel names the model that answered last
+        url = model.current
+    else:
+        url = getattr(model, "url", None)
     if url:
         import json
         import urllib.request
@@ -220,7 +256,13 @@ def model_name(model: ModelBackend) -> str:
 
 
 def default_model() -> ModelBackend:
-    return LlamaCppModel(settings.MODEL_URL, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING})
+    def backend(url):
+        return LlamaCppModel(url, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING})
+    if not settings.MODEL_FALLBACK_URLS:
+        return backend(settings.MODEL_URL)
+    from aether.components.lm import FallbackModel  # M20: no single model is required
+    urls = [settings.MODEL_URL, *settings.MODEL_FALLBACK_URLS]
+    return FallbackModel([backend(u) for u in urls], names=urls)
 
 
 class Application:
@@ -249,6 +291,11 @@ class Application:
         budgets: Budgets | None = None,
         identity: bool | str | Path | None = None,
         maintenance: bool | None = None,
+        selfmod: bool | str | Path = False,
+        rehearse: bool = False,
+        nodes: list | None = None,
+        nodes_k: int = 0,
+        drives: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -369,6 +416,7 @@ class Application:
                 self.mind = Mind(Router(mind_path, value=value))
             components.append(self.mind)
 
+        self.drives: Drives | None = None  # set below; the self-model asks it lazily
         self.identity: Identity | None = None
         if identity is None:
             identity = data_dir != ":memory:"
@@ -381,9 +429,20 @@ class Application:
                 directory, model_name=lambda: model_name(model),
                 body=body if isinstance(body, str) else ("vm" if self.vm else type(body).__name__ if body else ""),
                 memory_digest=store.digest,
+                feelings=lambda: self.drives.feeling() if self.drives is not None else None,
                 stats=lambda: {"memory": store.stats(),
                                **({"experience": mind_ref.value.experience} if mind_ref and mind_ref.value else {})})
             components.append(self.identity)
+
+        self.replicator = None
+        if nodes is None:
+            nodes = settings.NODES if data_dir is None else []
+        if nodes and self.keeper is not None and self.identity is not None:
+            from aether.distributed import Replicator
+            keeper = self.keeper
+            self.replicator = Replicator(keeper.data, self.identity.keys, list(nodes),
+                                         k=nodes_k or max(1, (len(nodes) + 1) // 2),
+                                         snapshot=lambda: keeper.root / keeper.snapshot("replica")["name"])
 
         self.maintenance: Maintenance | None = None
         if self.keeper is not None:
@@ -393,8 +452,49 @@ class Application:
                 model_url=getattr(model, "url", None),
                 verify_life=identity_ref.log.verify if identity_ref else None,
                 record=(lambda kind, data: identity_ref.log.append(kind, data)) if identity_ref else None,
-                boot=self.boot)
+                boot=self.boot, upkeep=self._upkeep_jobs())
             components.append(self.maintenance)
+
+        if drives is None:
+            drives = data_dir != ":memory:"
+        if drives:  # M22: needs, a mood, and behaviour that answers them
+            core, lm, maint = self.core, self.lm, self.maintenance
+
+            def health() -> dict:
+                states = core.health()
+                return {"total": len(states), "unhealthy": sum(not h.healthy for h in states.values()),
+                        "quarantined": len(core.supervisor.quarantined)}
+
+            def energy() -> float:
+                report = maint.report if maint is not None else {}
+                offline = 0.8 if report.get("model_server") is False else 0.0
+                return min(1.0, max(offline, len(lm.deferred) / max(1, lm.max_deferred))
+                           + 0.3 * bool(report.get("leaks")))
+
+            identity_ref = self.identity
+            self.drives = Drives(
+                model=model, health=health, energy=energy,
+                record=(lambda kind, value: identity_ref.log.append(kind, value)) if identity_ref else None,
+                path=None if mind_path is None else mind_path.with_name("drives.json"))
+            components.append(self.drives)
+
+        self.sim: Sim | None = None
+        if rehearse:  # the twin is a clone of the workspace directory, habitat or not
+            self.sim = Sim(Rehearsal(model, Path(workspace)))
+            components.append(self.sim)
+
+        self.selfmod: SelfMod | None = None
+        if selfmod:
+            repo = Path(selfmod) if not isinstance(selfmod, bool) else settings.PROJECT_ROOT
+            data = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            identity_log = self.identity
+            mind_ref = self.mind
+            self.selfmod = SelfMod(
+                Workspace(repo, data / "selfmod", settings.DATA_DIR / "bin"), model,
+                store=data / "selfmod" / "proposals.json",
+                record=(lambda kind, value: identity_log.log.append(kind, value)) if identity_log else None,
+                experts=(lambda: mind_ref.router.experts) if mind_ref else None)
+            components.append(self.selfmod)
 
         self.network: Network | None = None
         if network:
@@ -429,6 +529,21 @@ class Application:
 
         for component in components:
             self.core.register(component)
+
+    def _upkeep_jobs(self) -> dict:
+        """M18: daily housekeeping, so a life of weeks does not fill the disk or slow every start."""
+        def optimize():
+            store = self.memory.store
+            with store._lock:
+                store.conn.execute("PRAGMA optimize")
+            return "ok"
+        jobs = {
+            "journal_pruned": lambda: self.filesystem.journal.prune(),
+            "sqlite": optimize,
+        }
+        if self.replicator is not None:  # M19: a fresh sealed, erasure-coded replica on the nodes, daily
+            jobs["replicated"] = lambda: {k: v for k, v in self.replicator.replicate().items() if k != "failed"}
+        return jobs
 
     def start(self) -> None:
         self.core.start()

@@ -5,6 +5,8 @@
 //   {"op": "public", "private": b64}                  -> {"public": b64}
 //   {"op": "sign", "private": b64, "data": b64}       -> {"signature": b64}
 //   {"op": "verify", "public": b64, "data": b64, "signature": b64} -> {"valid": bool}
+//   {"op": "seal", "key": b64(32), "data": b64}    -> {"sealed": b64}   (ChaChaPoly, M19)
+//   {"op": "open", "key": b64(32), "sealed": b64}  -> {"data": b64} or {"error": ...}
 // Keys are raw 32-byte Curve25519 representations; nothing is stored here.
 
 import CryptoKit
@@ -35,6 +37,13 @@ while let line = readLine() {
             let key = try Curve25519.Signing.PublicKey(rawRepresentation: unb64(request["public"]) ?? Data())
             reply = ["valid": key.isValidSignature(unb64(request["signature"]) ?? Data(),
                                                    for: unb64(request["data"]) ?? Data())]
+        case "seal":
+            let key = SymmetricKey(data: unb64(request["key"]) ?? Data())
+            reply = ["sealed": b64(try ChaChaPoly.seal(unb64(request["data"]) ?? Data(), using: key).combined)]
+        case "open":
+            let key = SymmetricKey(data: unb64(request["key"]) ?? Data())
+            let box = try ChaChaPoly.SealedBox(combined: unb64(request["sealed"]) ?? Data())
+            reply = ["data": b64(try ChaChaPoly.open(box, using: key))]
         default:
             reply = ["error": "unknown op"]
         }
