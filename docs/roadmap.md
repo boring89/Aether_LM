@@ -12,13 +12,13 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 |---|---|---|---|---|---|
 | M0 | Basic AI Assistant | starting point | LLM core, memory, basic tools | already exists | ✅ Phase 1 (2026-08-07) |
 | M1 | Autonomous Runtime | Aether runs by itself | main loop, events, scheduler, timestamps, workers, state | keeps running with no user input | ✅ runtime-v2 ([m1.md](m1.md)) |
-| M2 | Internal Cognition | an internal cognitive loop | memory retrieval, background tasks, attention / router, internal events, task lifecycle | creates, runs and finishes internal tasks by itself | ⬜ next |
+| M2 | Internal Cognition | an internal cognitive loop | memory retrieval, background tasks, attention / router, internal events, task lifecycle | creates, runs and finishes internal tasks by itself | ✅ runtime-v2 ([m2.md](m2.md)) |
 
 ## Phase II — make it run safely
 
 | | Name | Goal | Contents | Done when | Status |
 |---|---|---|---|---|---|
-| M3 | Safety Core | a real safety boundary | permission, policy, resource limits, watchdog, action filter, audit log, rollback | Aether cannot bypass Safety to run high-risk actions | 🟡 permission, policy and denial audit exist |
+| M3 | Safety Core | a real safety boundary | permission, policy, resource limits, watchdog, action filter, audit log, rollback | Aether cannot bypass Safety to run high-risk actions | 🟡 permission, policy and denial audit exist · ⬜ next |
 | M4 | Sandbox / Habitat | a closed world | VM, virtual filesystem, virtual HID, virtual display, resource quota | runs autonomously without host privileges | ⬜ |
 | M5 | Aether HAL | abstract the "body" | HID, screen, input, output, device abstraction, hardware simulation | does not need to know the VM underneath | ⬜ |
 

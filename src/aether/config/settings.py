@@ -19,6 +19,9 @@ MODEL_URL = os.environ.get(
 MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "true", "yes")
 
 CONVERSATION_DB = DATA_DIR / "conversation.db"
+MEMORY_DB = DATA_DIR / "memory.db"
+TASKS_DB = DATA_DIR / "tasks.db"
+WORKSPACE_INDEX = DATA_DIR / "workspace_index.json"
 
 # The only directory the FileSystem component may read.
 WORKSPACE_DIR = Path(os.environ.get("AETHER_WORKSPACE", DATA_DIR / "workspace"))

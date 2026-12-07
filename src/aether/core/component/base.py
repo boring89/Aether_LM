@@ -93,6 +93,7 @@ class AbstractComponent:
         self._stopping = threading.Event()
 
         self._error_count = 0
+        self._requester: str | None = None
         self._started_ns: int | None = None
         self._heartbeat_ns: int | None = None
 
@@ -159,6 +160,11 @@ class AbstractComponent:
         """Read one of this component's own DataTypes without going through Core."""
         handle = self.dmz.slots[name].read()
         return None if handle is None else handle.value
+
+    @property
+    def requester(self) -> str | None:
+        """Inside on_request: the component that made the request (verified by Core)."""
+        return self._requester
 
     def reject(self, code: str, message: str = "") -> Result:
         return Result.rejected(code, message, source=self.name)
@@ -409,11 +415,14 @@ class AbstractComponent:
             self._client.route(handle)
 
     def _handle_request(self, message: CapabilityRequest) -> None:
+        self._requester = message.requester
         try:
             result = self.on_request(message.name, message.params)
         except Exception as exc:
             self._error("on_request", exc)
             result = Result.failed(ComponentError.INTERNAL_ERROR, str(exc), source=self.name)
+        finally:
+            self._requester = None
 
         if result is None:
             result = Result.completed(source=self.name)

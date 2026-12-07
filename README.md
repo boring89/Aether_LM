@@ -6,7 +6,8 @@ talks to the others through **AetherCore**, using Data, Current / Target
 State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
-What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md).
+What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
+[docs/m2.md](docs/m2.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -16,6 +17,11 @@ Milestone 1 (spec §91) is implemented and tested:
 register → DMZ discovery → registries and routing → push → route → get →
 set → Current State update → health → stop, plus Capability requests,
 SecurityCore permissions and AetherLM on top of llama.cpp.
+
+Milestone 2 (Internal Cognition) is implemented and tested. Aether notices
+events such as a new file in its workspace, turns them into tasks, runs the
+tasks with the model under a narrower identity (Cognition), stores what it
+learned in long-term memory, and recalls it in later conversations.
 
 ## Layout
 
@@ -32,10 +38,15 @@ src/aether/
 ├── security/             SecurityCore, Policy, Permission
 ├── components/           actual components
 │   ├── lm/               AetherLM + model backends (llama.cpp)
-│   ├── memory/           SQLite conversation memory (used inside AetherLM)
+│   ├── lm/cognition.py   Cognition: runs internal tasks; toolloop.py is shared
+│   ├── memory/           conversation memory + long-term Memory component
+│   ├── tasks/            Tasks: internal task lifecycle, persisted
+│   ├── autonomy/         Attention (event → task), Reflection, Workspace watcher
 │   ├── filesystem/       workspace-confined file Capabilities
 │   └── ui/               CLI user interface component
 ├── examples/m1.py        two dummy components running the M1 loop
+├── examples/m2.py        Aether runs a task by itself, then answers from memory
+├── evals/                model evaluation on Aether's own tasks
 ├── app/application.py    default wiring and security policy
 └── main.py               CLI
 ```
@@ -57,14 +68,27 @@ M1 prototype (no model needed):
 PYTHONPATH=src .venv/bin/python -m aether.examples.m1
 ```
 
-Chat CLI (needs `llama-server` on port 8080; start it with `--jinja` for tool calling):
+Both of the following need `llama-server` on port 8080, started with `--jinja` for tool calling:
+
+```bash
+llama-server -m ~/models/Qwen3.5-9B-Q4_K_M.gguf --jinja -c 16384 --port 8080
+```
+
+M2 demo (temporary data, does not touch `data/`):
+
+```bash
+PYTHONPATH=src .venv/bin/python -m aether.examples.m2
+```
+
+Chat CLI with autonomy on (`/tasks`, `/memory`, `/health`):
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m aether.main
 ```
 
 Environment variables: `AETHER_MODEL_URL`, `AETHER_DATA_DIR` (default `data/`),
-`AETHER_WORKSPACE` (the only directory AetherLM may read; default `data/workspace/`).
+`AETHER_WORKSPACE` (the only directory AetherLM may read, and the one Aether
+watches; default `data/workspace/`), `AETHER_MODEL_THINKING=1` (turn reasoning mode on).
 
 ## Test
 

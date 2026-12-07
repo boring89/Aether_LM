@@ -44,7 +44,7 @@ class AetherLMTest(unittest.TestCase):
     def test_plain_conversation_is_remembered(self):
         model = ScriptedModel(ModelReply("Hello!"), ModelReply("You said hi."))
         mem = memory()
-        with Application(model, mem, self.workspace) as app:
+        with Application(model, mem, self.workspace, data_dir=":memory:") as app:
             self.assertEqual(app.chat("hi", timeout=2), "Hello!")
             self.assertEqual(app.chat("what did I say?", timeout=2), "You said hi.")
 
@@ -57,11 +57,11 @@ class AetherLMTest(unittest.TestCase):
             ModelReply("", (ToolCall("c1", "FileSystem__ReadFile", {"path": "notes.txt"}, '{"path": "notes.txt"}'),)),
             ModelReply("The note says Aether M1 works."),
         )
-        with Application(model, memory(), self.workspace) as app:
+        with Application(model, memory(), self.workspace, data_dir=":memory:") as app:
             self.assertEqual(app.chat("read my note", timeout=2), "The note says Aether M1 works.")
 
         tool_names = {t["function"]["name"] for t in model.calls[0]["tools"]}
-        self.assertEqual(tool_names, {"FileSystem__ReadFile", "FileSystem__ListDir"})
+        self.assertEqual(tool_names, {"FileSystem__ReadFile", "FileSystem__ListDir", "Memory__Store", "Memory__Search"})
 
         tool_message = model.calls[1]["messages"][-1]
         self.assertEqual(tool_message["role"], "tool")
@@ -71,7 +71,7 @@ class AetherLMTest(unittest.TestCase):
         model = ScriptedModel(ModelReply("I cannot read files."))
         policy = default_policy()
         policy.revoke("AetherLM", "EXEC")
-        with Application(model, memory(), self.workspace, policy) as app:
+        with Application(model, memory(), self.workspace, policy, data_dir=":memory:") as app:
             app.chat("read my note", timeout=2)
             denied = app.lm.request(READ_FILE, {"path": "notes.txt"})
         self.assertIsNone(model.calls[0]["tools"])
@@ -86,7 +86,7 @@ class AetherLMTest(unittest.TestCase):
             )),
             ModelReply("done"),
         )
-        with Application(model, memory(), self.workspace) as app:
+        with Application(model, memory(), self.workspace, data_dir=":memory:") as app:
             app.chat("go", timeout=2)
 
         results = [json.loads(m["content"]) for m in model.calls[1]["messages"] if m["role"] == "tool"]
@@ -95,14 +95,14 @@ class AetherLMTest(unittest.TestCase):
     def test_tool_rounds_are_bounded(self):
         call = ToolCall("c", "FileSystem__ListDir", {}, "{}")
         model = ScriptedModel(*[ModelReply("", (call,))] * 2, ModelReply("gave up"))
-        with Application(model, memory(), self.workspace) as app:
+        with Application(model, memory(), self.workspace, data_dir=":memory:") as app:
             app.lm.max_tool_rounds = 2
             self.assertEqual(app.chat("loop", timeout=2), "gave up")
         self.assertIsNone(model.calls[-1]["tools"])
 
     def test_model_failure_is_reported(self):
         model = ScriptedModel(ModelError("cannot reach llama-server"))
-        with Application(model, memory(), self.workspace) as app:
+        with Application(model, memory(), self.workspace, data_dir=":memory:") as app:
             with self.assertLogs("aether.AetherLM", "WARNING"):
                 reply = app.chat("hi", timeout=2)
             self.assertIn("cannot reach llama-server", reply)

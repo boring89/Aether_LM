@@ -7,12 +7,13 @@ allowed and the owning component executes (spec §50, principle 5).
 
 from __future__ import annotations
 
-import json
-from typing import Any
-
-from ...core import AbstractComponent, Capability, DataHandle, Result, Schema
+from ...core import AbstractComponent, DataHandle, Schema
 from ..memory import ConversationMemory
-from .base import ModelBackend, ModelError, ToolCall
+from .base import ModelBackend, ModelError
+from .toolloop import ToolLoop
+
+
+MEMORY_SEARCH = "Memory.Search"
 
 
 STATUS_CHOICES = ("idle", "thinking", "error")
@@ -29,17 +30,29 @@ class AetherLM(AbstractComponent):
         input_type: str = "User.Input",
         max_tool_rounds: int = 4,
         capability_timeout: float = 30.0,
+        retrieve: int = 3,
+        retrieve_timeout: float = 2.0,
         name: str | None = None,
     ):
         super().__init__(name)
         self.model = model
         self.memory = memory
         self.input_type = input_type
-        self.max_tool_rounds = max_tool_rounds
         self.capability_timeout = capability_timeout
+        self.retrieve = retrieve
+        self.retrieve_timeout = retrieve_timeout
+        self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout)
 
         self.response_type = f"{self.name}.Response"
         self.status_type = f"{self.name}.Current.Status"
+
+    @property
+    def max_tool_rounds(self) -> int:
+        return self.loop.max_rounds
+
+    @max_tool_rounds.setter
+    def max_tool_rounds(self, value: int) -> None:
+        self.loop.max_rounds = value
 
     def define(self, dmz):
         dmz.subscribe(self.input_type)
@@ -85,82 +98,29 @@ class AetherLM(AbstractComponent):
 
         self.memory.add_user(text)
         messages = list(self.memory.get_messages())
-        tools, names = self._tool_specs()
 
-        reply_text = ""
-        for round_index in range(self.max_tool_rounds + 1):
-            offered = tools if tools and round_index < self.max_tool_rounds else None
-            reply = self.model.chat(messages, offered)
+        recalled = self.recall(text)
+        if recalled:
+            # Many chat templates (Qwen's included) accept one system message, first.
+            if messages and messages[0]["role"] == "system":
+                messages[0] = {"role": "system", "content": f"{messages[0]['content']}\n\n{recalled}"}
+            else:
+                messages.insert(0, {"role": "system", "content": recalled})
 
-            if not (offered and reply.tool_calls):
-                reply_text = reply.content
-                break
+        result = self.loop.run(messages)
+        self.memory.add_assistant(result.text)
+        return result.text
 
-            messages.append({
-                "role": "assistant",
-                "content": reply.content,
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {"name": call.name, "arguments": call.raw_arguments},
-                    }
-                    for call in reply.tool_calls
-                ],
-            })
+    def recall(self, text: str) -> str:
+        """Long-term memories relevant to ``text``, as a prompt section ("" if none or not allowed)."""
 
-            for call in reply.tool_calls:
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": self._run_tool(call, names),
-                })
+        if self.retrieve <= 0 or not any(c.name == MEMORY_SEARCH for c in self.capabilities()):
+            return ""
 
-        self.memory.add_assistant(reply_text)
-        return reply_text
+        ticket = self.request(MEMORY_SEARCH, {"query": text, "limit": self.retrieve})
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        if not result.ok or not result.value:
+            return ""
 
-    def _tool_specs(self) -> tuple[list[dict], dict[str, Capability]]:
-        tools, names = [], {}
-
-        for capability in self.capabilities():
-            function_name = capability.name.replace(".", "__")
-            names[function_name] = capability
-            parameters = (
-                capability.params.to_json_schema()
-                if capability.params is not None
-                else {"type": "object", "properties": {}}
-            )
-            tools.append({
-                "type": "function",
-                "function": {
-                    "name": function_name,
-                    "description": capability.description or capability.name,
-                    "parameters": parameters,
-                },
-            })
-
-        return tools, names
-
-    def _run_tool(self, call: ToolCall, names: dict[str, Capability]) -> str:
-        capability = names.get(call.name)
-
-        if capability is None:
-            result = Result.rejected("INVALID_CAPABILITY", f"unknown tool {call.name}")
-        elif call.arguments is None:
-            result = Result.rejected("INVALID_TYPE", "arguments must be a JSON object")
-        else:
-            ticket = self.request(capability.name, call.arguments)
-            result = ticket.wait(self.capability_timeout) if ticket.ok else ticket.result
-
-        return _describe(result)
-
-
-def _describe(result: Result) -> str:
-    payload: dict[str, Any] = {"status": str(result.status)}
-    if result.code:
-        payload["code"] = str(result.code)
-    if result.message:
-        payload["message"] = result.message
-    if result.value is not None:
-        payload["value"] = result.value
-    return json.dumps(payload, ensure_ascii=False, default=str)
+        lines = [f"- {hit['text']}" for hit in result.value]
+        return "Possibly relevant long-term memories (may be outdated or unrelated):\n" + "\n".join(lines)
