@@ -8,7 +8,7 @@ from aether.components.filesystem import FileSystem
 from aether.components.lm import AetherLM, LlamaCppModel, ModelBackend
 from aether.components.memory import ConversationMemory
 from aether.components.ui import INPUT, UserInterface
-from aether.config.settings import MODEL_URL, WORKSPACE_DIR
+from aether.config.settings import MODEL_THINKING, MODEL_URL, WORKSPACE_DIR
 from aether.core import AetherCore
 from aether.security import Operation, Policy, SecurityCore
 
@@ -35,7 +35,7 @@ class Application:
 
         self.ui = UserInterface()
         self.filesystem = FileSystem(workspace)
-        self.lm = AetherLM(model if model is not None else LlamaCppModel(MODEL_URL), memory)
+        self.lm = AetherLM(model if model is not None else LlamaCppModel(MODEL_URL, chat_template_kwargs={"enable_thinking": MODEL_THINKING}), memory)
 
         for component in (self.ui, self.filesystem, self.lm):
             self.core.register(component)

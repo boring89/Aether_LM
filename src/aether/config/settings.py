@@ -14,6 +14,10 @@ MODEL_URL = os.environ.get(
     "AETHER_MODEL_URL", "http://localhost:8080/v1/chat/completions"
 )
 
+# Reasoning ("thinking") mode multiplies reply latency (146 s vs 4 s for a short
+# answer with Qwen3.5-9B on an M2 Pro), so Aether turns it off unless asked.
+MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "true", "yes")
+
 CONVERSATION_DB = DATA_DIR / "conversation.db"
 
 # The only directory the FileSystem component may read.

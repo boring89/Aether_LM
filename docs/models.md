@@ -83,3 +83,24 @@ PYTHONPATH=src .venv/bin/python -m aether.evals.model_eval --compare data/evals/
 ```
 
 Results are saved in `data/evals/` (not committed).
+
+## Decision and results (2026-12-07)
+
+The main reasoner is **Qwen3.5-9B Q4_K_M** (5.7 GB, llama.cpp b12977, Metal).
+MiMo-V2.6-Distill and MiniCPM5 remain candidates for a later comparison.
+
+| Mode | Passed | Median latency | Decode | Malformed tool calls |
+|---|---|---|---|---|
+| thinking off (default) | 18/21 | 3.2 s | 26.9 tok/s | 0/15 |
+| thinking on (arithmetic + list_then_read only) | 4/4 | 5.5 s | 27.0 tok/s | 0/4 |
+
+- All tool tasks pass with thinking off. This covers reading, read-then-answer,
+  list-then-read, a rejected missing file, and no tools when none are allowed.
+- The only failure is `arithmetic`. With thinking off, 17×23 is answered "401"
+  three times out of three. With thinking on it is correct.
+- Thinking is unbounded on open questions. "用三句話介紹台灣的地理" generated
+  3,890 tokens (146 s) with thinking on, and 108 tokens (4.3 s) with it off.
+- Because of this, Aether sends `chat_template_kwargs: {enable_thinking: false}`
+  unless `AETHER_MODEL_THINKING=1` is set. The eval does the same unless
+  `--thinking` is passed. Exact calculations should go to a tool rather than
+  rely on the model.

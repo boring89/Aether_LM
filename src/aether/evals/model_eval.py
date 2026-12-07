@@ -202,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="runs per task")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds per task")
     parser.add_argument("--temperature", type=float, help="sampling temperature to send")
+    parser.add_argument("--thinking", action="store_true",
+                        help="leave the model's reasoning mode on (default: ask the template to turn it off)")
     parser.add_argument("--task", action="append", help="run only these tasks")
     parser.add_argument("--compare", nargs="+", type=Path, metavar="RESULT", help="compare saved result files")
     args = parser.parse_args(argv)
@@ -220,7 +222,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     label = args.label or Path(model_id).stem
-    options = {} if args.temperature is None else {"temperature": args.temperature}
+    options: dict = {"chat_template_kwargs": {"enable_thinking": args.thinking}}
+    if args.temperature is not None:
+        options["temperature"] = args.temperature
     backend = LlamaCppModel(args.url, timeout=args.timeout, **options)
 
     print(f"Evaluating {label} ({model_id}): {len(tasks)} tasks x {args.repeat}")
