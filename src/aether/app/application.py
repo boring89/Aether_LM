@@ -55,6 +55,7 @@ from aether.network import Firewall, Gateway, Network
 from aether.perception import DesktopAnalyzer, Perception, PerceptionRouter
 from aether.vm import VirtualMachine, VMComponent, VMDriver
 from aether.mind import Mind, Router
+from aether.mind.learning import SalienceModel, ValueModel
 from aether.components.memory.embed import Embedder
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
@@ -141,6 +142,9 @@ def default_policy() -> Policy:
         .allow("AetherLM", Operation.EXEC, "Mind.Route")
         .allow("AetherLM", Operation.EXEC, "Mind.Observe")
         .allow("User", Operation.EXEC, "Mind.Stats")
+        # cognitive learning (M13): the Mind reads the next message for praise or correction
+        .allow("Mind", Operation.READ, INPUT)
+        .allow("Attention", Operation.READ, "Mind.Surprise")
         # perception (M10): local and read-only, so chat and internal work may both use it
         .allow("AetherLM", Operation.EXEC, "Perception.*")
         .allow("Cognition", Operation.EXEC, "Perception.Look")
@@ -207,6 +211,7 @@ class Application:
         perception: bool | PerceptionRouter = True,
         mind: bool | Router = True,
         vectors: bool | None = None,
+        budgets: Budgets | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -241,7 +246,7 @@ class Application:
                 SizeFilter("Network.Fetch", "url", 2_000),
                 OverwriteFilter(workspace),
             ),
-            budgets=Budgets(DEFAULT_BUDGETS + (
+            budgets=budgets if budgets is not None else Budgets(DEFAULT_BUDGETS + (
                 BudgetRule("Operator", "Body.*", 300, 3600),
                 BudgetRule("*", "Network.Fetch", 120, 3600),
             )),
@@ -297,7 +302,8 @@ class Application:
         if vectors is None:
             vectors = data_dir != ":memory:"
         self.memory = Memory(MemoryStore(memory_db, embedder=Embedder() if vectors else None), episodes=True,
-                             summarize=consolidator(model), encode=encoder(model) if vectors else None)
+                             summarize=consolidator(model), encode=encoder(model) if vectors else None,
+                             salience_model=SalienceModel(mind_path.with_name("salience.json") if mind_path else None))
         self.lm = AetherLM(model, memory)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]
 
@@ -309,7 +315,11 @@ class Application:
 
         self.mind: Mind | None = None
         if mind:
-            self.mind = Mind(mind if isinstance(mind, Router) else Router(mind_path))
+            if isinstance(mind, Router):
+                self.mind = Mind(mind)
+            else:
+                value = ValueModel(mind_path.with_name("value.json") if mind_path else None)
+                self.mind = Mind(Router(mind_path, value=value))
             components.append(self.mind)
 
         self.network: Network | None = None

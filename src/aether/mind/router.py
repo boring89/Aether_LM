@@ -17,6 +17,7 @@ So requests the router got wrong once become cheap later.
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from collections import Counter, deque
@@ -63,12 +64,15 @@ class Route:
     max_rounds: int | None
     expert: dict | None = None
     took_ms: float = 0.0
+    value: float | None = None        # M13: predicted reward of the chosen path
+    escalated: str = ""               # M13: the path the value model talked the router out of
 
     def as_dict(self) -> dict:
         return {"intent": self.intent, "confidence": round(self.confidence, 3),
                 "probs": {k: round(v, 3) for k, v in sorted(self.probs.items(), key=lambda kv: -kv[1])[:4]},
                 "tools": list(self.tools) if self.tools is not None else None, "retrieve": self.retrieve,
-                "max_rounds": self.max_rounds, "expert": self.expert, "took_ms": round(self.took_ms, 2)}
+                "max_rounds": self.max_rounds, "expert": self.expert, "took_ms": round(self.took_ms, 2),
+                "value": None if self.value is None else round(self.value, 3), "escalated": self.escalated}
 
 
 @dataclass
@@ -78,6 +82,7 @@ class Stats:
     by_intent: Counter = field(default_factory=Counter)
     widened: int = 0
     learned: int = 0
+    escalated: int = 0
     expert_failures: int = 0
     recent: deque = field(default_factory=lambda: deque(maxlen=20))
 
@@ -86,14 +91,22 @@ class Stats:
         return {"routed": self.routed, "by_path": dict(self.by_path), "by_intent": dict(self.by_intent),
                 "llm_free_share": round(llm_free / self.routed, 3) if self.routed else 0.0,
                 "widened": self.widened, "learned": self.learned, "expert_failures": self.expert_failures,
+                "escalated": self.escalated,
                 "recent": list(self.recent)}
 
 
 class Router:
 
     def __init__(self, path: Path | None = None, *, confidence: float = 0.45, expert_confidence: float = 0.5,
-                 experts: dict[str, Expert] | None = None):
+                 experts: dict[str, Expert] | None = None, value=None, value_margin: float = 0.15,
+                 value_experience: int = 8, explore: float = 0.1, seed: int = 0):
+        """``value``: an M13 ``ValueModel``; a path it expects to go badly is escalated."""
         self.path = path
+        self.value = value
+        self.value_margin = value_margin
+        self.explore = explore
+        self._rng = random.Random(seed)
+        self.value_experience = value_experience
         self.confidence = confidence
         self.expert_confidence = expert_confidence
         self.experts = experts if experts is not None else EXPERTS
@@ -168,6 +181,7 @@ class Router:
         if route is None:
             route = Route(intent, confidence, probs, None, RETRIEVE["reason"], None)
             path = "full"
+        route, path = self._consult_value(text, route, path)
         route.took_ms = (time.perf_counter() - started) * 1000
         with self._lock:
             self.stats.routed += 1
@@ -176,6 +190,35 @@ class Router:
             self.stats.recent.append({"text": text[:60], "intent": intent, "confidence": round(confidence, 2),
                                       "path": path})
         return route
+
+    def _consult_value(self, text: str, route: Route, path: str) -> tuple[Route, str]:
+        """M13: of the chosen path and the richer ones (expert -> focused -> full), take the cheapest
+        whose expected reward is within ``value_margin`` of the best. Untried paths get the benefit
+        of the doubt, so a path that disappoints is left, and a cheap path that does well is kept."""
+        if self.value is None or self.value.experience < self.value_experience:
+            return route, path
+        from .learning import path_of
+        chain = [(route, path)]
+        tools = GROUPS.get(route.intent)
+        if path == "expert" and tools is not None:
+            chain.append((Route(route.intent, route.confidence, route.probs, tools, RETRIEVE.get(route.intent, 3),
+                                ROUNDS.get(route.intent)), "focused"))
+        if path != "full":
+            chain.append((Route(route.intent, route.confidence, route.probs, None, RETRIEVE["reason"], None), "full"))
+        for candidate, _ in chain:
+            candidate.value = self.value.hopeful(text, path_of(candidate.as_dict()))
+        best = max(candidate.value for candidate, _ in chain)
+        chosen, chosen_path = next((c, p) for c, p in chain if c.value >= best - self.value_margin)
+        cheapest = chain[0][0]
+        if chosen is not cheapest and cheapest.value > -0.3 and self._rng.random() < self.explore:
+            # explore: a cheap path that is not known to be bad gets another chance now and then,
+            # so one unlucky outcome does not retire it for good
+            chosen, chosen_path = chain[0]
+        if chosen is not route:
+            chosen.escalated = path_of(route.as_dict())
+            with self._lock:
+                self.stats.escalated += 1
+        return chosen, chosen_path
 
     # ------------------------------------------------------------------
     # Learning from the LLM

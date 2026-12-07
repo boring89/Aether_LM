@@ -113,10 +113,10 @@ class AetherLM(AbstractComponent):
         return result.value if result.ok else None
 
     def _observe(self, text: str, route: dict, used: list[str], widened: bool = False,
-                 expert_failed: bool = False) -> None:
+                 expert_failed: bool = False, failures: int = 0) -> None:
         if self._allowed(MIND_OBSERVE):
             self.request(MIND_OBSERVE, {"text": text, "route": route, "used": used, "widened": widened,
-                                        "expert_failed": expert_failed})
+                                        "expert_failed": expert_failed, "failures": failures})
 
     def _run_expert(self, text: str, route: dict) -> str | None:
         """Make the expert's calls as AetherLM; None (back to the LLM) if any fails."""
@@ -163,7 +163,9 @@ class AetherLM(AbstractComponent):
         if route:
             focus = tuple(route["tools"]) if route["tools"] is not None else None
             result = self.loop.run(messages, focus=focus, max_rounds=route["max_rounds"])
-            self._observe(text, route, [capability for capability, _ in result.tool_uses], result.widened)
+            failures = sum(1 for _, status in result.tool_uses if not status.startswith("COMPLETED"))
+            self._observe(text, route, [capability for capability, _ in result.tool_uses], result.widened,
+                          failures=failures)
         else:
             result = self.loop.run(messages)
         # Ground truth for the user, independent of what the model says it did.

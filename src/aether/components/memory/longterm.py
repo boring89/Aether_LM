@@ -350,6 +350,13 @@ class MemoryStore:
                     and (r.tier == "semantic" or r.importance >= 0.5)]
             return sorted(pool, key=lambda r: -r.created)[:limit]
 
+    def unrecalled(self, older_than_days: float = 7.0) -> list[MemoryRecord]:
+        """Live episodes nobody has needed since they were stored, at least this old (M13's negatives)."""
+        with self._lock:
+            cutoff = self.clock() - older_than_days * DAY
+            return [r for r in self._records.values()
+                    if r.tier == "episodic" and not r.archived and r.access_count == 0 and r.created < cutoff]
+
     def recent(self, limit: int = 10, *, deep: bool = False) -> list[MemoryRecord]:
         with self._lock:
             pool = [r for r in self._records.values() if deep or not r.archived]

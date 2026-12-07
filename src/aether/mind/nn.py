@@ -5,8 +5,10 @@ so a dense matrix library would buy little. Two module types:
 
 - ``Softmax``: one linear layer + softmax (multinomial logistic regression),
   trained by SGD; the workhorse for classification.
+- ``Linear``: one linear unit for regression; M13's value heads, where a
+  single (possibly noisy) outcome must move the estimate only in proportion;
 - ``MLP``: one hidden tanh layer over sparse input, for predictors that
-  need a non-linear boundary (used by M13's value model).
+  need a non-linear boundary (M13's salience module).
 
 Both learn online (``update`` takes one example) and serialise to plain
 JSON, so a module survives restarts and can be inspected.
@@ -120,6 +122,46 @@ class Softmax:
         return module
 
 
+class Linear:
+    """One linear unit over sparse input (regression, squared loss): stable, proportional updates."""
+
+    kind = "linear"
+
+    def __init__(self, outputs: int = 1, dim: int = 1 << 14, lr: float = 0.1, l2: float = 1e-4):
+        self.outputs, self.dim, self.lr, self.l2 = outputs, dim, lr, l2
+        self.weights: list[dict[int, float]] = [{} for _ in range(outputs)]
+        self.bias = [0.0] * outputs
+        self.updates = 0
+
+    def predict(self, x: Sparse) -> list[float]:
+        return [b + sum(w.get(i, 0.0) * v for i, v in x.items()) for w, b in zip(self.weights, self.bias)]
+
+    def update(self, x: Sparse, target: list[float], weight: float = 1.0) -> float:
+        out = self.predict(x)
+        errors = [o - t for o, t in zip(out, target)]
+        step = self.lr * weight
+        for k, err in enumerate(errors):
+            w = self.weights[k]
+            for i, v in x.items():
+                value = w.get(i, 0.0)
+                w[i] = value - step * (err * v + self.l2 * value)
+            self.bias[k] -= step * err
+        self.updates += 1
+        return sum(e * e for e in errors) / len(errors)
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "outputs": self.outputs, "dim": self.dim, "lr": self.lr, "l2": self.l2,
+                "bias": self.bias, "updates": self.updates,
+                "weights": [{str(i): round(v, 6) for i, v in w.items() if abs(v) > 1e-6} for w in self.weights]}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Linear:
+        module = cls(data["outputs"], data["dim"], data["lr"], data.get("l2", 1e-4))
+        module.bias, module.updates = list(data["bias"]), data.get("updates", 0)
+        module.weights = [{int(i): v for i, v in w.items()} for w in data["weights"]]
+        return module
+
+
 class MLP:
     """Sparse input -> tanh hidden layer -> linear outputs (regression, squared loss)."""
 
@@ -203,5 +245,5 @@ def save(module, path: Path, **extra) -> None:
 
 def load(path: Path):
     data = json.loads(path.read_text())
-    module = {"softmax": Softmax, "mlp": MLP}[data["kind"]].from_dict(data)
+    module = {"softmax": Softmax, "mlp": MLP, "linear": Linear}[data["kind"]].from_dict(data)
     return module, data

@@ -55,7 +55,9 @@ class Memory(AbstractComponent):
 
     def __init__(self, store: MemoryStore | None = None, max_chars: int = 2000, *, episodes: bool = False,
                  summarize: Callable[[list[str]], str] | None = None, upkeep_every: float = 3600.0,
-                 encode: Callable[[str], str] | None = None, encode_per_tick: int = 2, idle_seconds: float = 120.0):
+                 encode: Callable[[str], str] | None = None, encode_per_tick: int = 2, idle_seconds: float = 120.0,
+                 salience_model=None):
+        """``salience_model``: an M13 ``SalienceModel`` learning importance from recall and fading."""
         super().__init__()
         self.store = store
         self.max_chars = max_chars
@@ -64,6 +66,8 @@ class Memory(AbstractComponent):
         self.encode = encode
         self.encode_per_tick = encode_per_tick
         self.idle_seconds = idle_seconds
+        self.salience_model = salience_model
+        self._taught: set[int] = set()
         self._last_activity = time.monotonic()
         self.upkeep_every = upkeep_every
         self._last_upkeep = time.monotonic()
@@ -132,6 +136,9 @@ class Memory(AbstractComponent):
 
         if name == SEARCH:
             hits = self.store.search(params["query"], limit=params.get("limit", 5), deep=bool(params.get("deep")))
+            if self.salience_model is not None and hits and self.requester != "User":
+                for hit, weight in zip(hits, (1.0, 0.5)):  # it mattered: it was needed again
+                    self.salience_model.learn(hit.text, 1.0, weight)
             return Result.completed(source=self.name, value=[h.as_dict() for h in hits])
 
         if name == TIMELINE:
@@ -176,12 +183,27 @@ class Memory(AbstractComponent):
                 return
             heard, self._pending_input = self._pending_input, None
             text = f"User: {heard} → Aether: {reply[:400]}"
-            self.store.store(text, kind="episode", source="conversation", importance=salience(heard))
+            self.store.store(text, kind="episode", source="conversation", importance=self.importance(heard))
         elif handle.name in ("Tasks.Completed", "Tasks.Failed"):
             outcome = "done" if handle.name.endswith("Completed") else "failed"
             who = get("executor") or "Cognition"
             text = f"Task #{get('id')} ({who}, from {get('source')}) {outcome}: {get('goal')} → {str(get('result') or '')[:300]}"
             self.store.store(text, kind="episode", source=handle.name, importance=0.5 if outcome == "done" else 0.6)
+
+    def importance(self, text: str) -> float:
+        rule = salience(text)
+        return self.salience_model.blend(text, rule) if self.salience_model is not None else rule
+
+    def teach_salience(self, forgotten: list[int]) -> None:
+        """M13: what faded, and what nobody needed for a week, taught as unimportant (once each)."""
+        for record_id in forgotten:
+            if record_id not in self._taught:
+                self.salience_model.learn(self.store.get(record_id).text, 0.0)
+                self._taught.add(record_id)
+        for record in self.store.unrecalled(7.0):
+            if record.id not in self._taught:
+                self.salience_model.learn(record.text, 0.0, weight=0.5)
+                self._taught.add(record.id)
 
     def tick(self):
         idle = time.monotonic() - self._last_activity >= self.idle_seconds
@@ -209,6 +231,8 @@ class Memory(AbstractComponent):
         """Forget faded episodes, then consolidate old days."""
         self._last_upkeep = time.monotonic()
         forgotten = self.store.forget()
+        if self.salience_model is not None:
+            self.teach_salience(forgotten)
         try:
             summaries = self.store.consolidate(self.summarize)
         except Exception as exc:  # the LLM being down must not stop forgetting

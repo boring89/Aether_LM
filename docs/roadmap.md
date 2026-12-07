@@ -38,13 +38,13 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 | M10 | Multimodal Cognition | perception without the LLM | vision, audio, OCR, classifiers, predictors, router | most perception work needs no LLM | ✅ runtime-v2 ([m10.md](m10.md)); 91% LLM-free on a local corpus |
 | M11 | Modular Cognition | the LLM is no longer the whole brain | small NN modules, MoE-like routing, bandwidth control | the LLM only handles high-level language and reasoning | ✅ runtime-v2 ([m11.md](m11.md)); −69% prompt tokens, 4/10 requests LLM-free, same answers |
 | M12 | Persistent Memory | long-term memory | vector DB, episodic and semantic memory, compression, decay, importance | stores and retrieves its own history over the long term | ✅ runtime-v2 ([m12.md](m12.md)); recall@3 50% → 90% over a simulated 90 days, 428 → 129 live records |
-| M13 | Cognitive Learning | continual learning | reward, prediction error, module training, behaviour adaptation | improves behaviour from experience, not just longer prompts | ⬜ next |
+| M13 | Cognitive Learning | continual learning | reward, prediction error, module training, behaviour adaptation | improves behaviour from experience, not just longer prompts | ✅ runtime-v2 ([m13.md](m13.md)); reward-trained routing: satisfaction ~89% → 93–100%, learned salience ranks what gets recalled |
 
 ## Later
 
 | | Name | Goal | Contents | Done when | Status |
 |---|---|---|---|---|---|
-| M14 | Identity | persistent digital identity | cryptographic identity, history, provenance, self-model | identity survives a model or hardware change | ⬜ |
+| M14 | Identity | persistent digital identity | cryptographic identity, history, provenance, self-model | identity survives a model or hardware change | ⬜ next |
 | M15 | Self-maintenance | keeps itself healthy | health monitoring, module restart, snapshots, migration, rollback | one failing module does not take down the whole | 🟡 health checks and restart API exist |
 | M16 | Self-modification | controlled self-change | git branch, sandbox, tests, PR, human approval, hot swap | can propose changes but cannot break governance | ⬜ |
 | M17 | Cognitive Simulation | the "second line of thought" as a system | Aether-Sim, digital twin, failure simulation | tests hypothetical scenarios before deploying | ⬜ |
