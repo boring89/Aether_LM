@@ -20,6 +20,7 @@ ALERT = "Habitat.Alert"
 
 
 class HabitatComponent(AbstractComponent):
+    hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "Habitat"
     tick_interval = 1.0
 

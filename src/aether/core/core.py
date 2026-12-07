@@ -16,6 +16,7 @@ from .component.base import AbstractComponent, CapabilityRequest, Delivery, SetR
 from .component.capability import Capability
 from .component.dmz import DMZ
 from .component.health import Health
+from .supervisor import RestartPolicy, Supervisor
 from .component.lifecycle import ACTIVE, LifecycleState
 from .component.registry import ComponentRegistry
 from .data.handle import DataHandle
@@ -90,6 +91,7 @@ class AetherCore:
         tick_rate: float = 10.0,
         health_interval: float = 1.0,
         heartbeat_timeout: float = 30.0,
+        restart_policy: RestartPolicy | None = None,
     ):
         self.security = security if security is not None else SecurityCore()
         self.components = ComponentRegistry()
@@ -111,8 +113,7 @@ class AetherCore:
         self._health_task: ScheduledTask | None = None
         self._unhealthy: set[str] = set()
         self._suspended: dict[str, str] = {}
-        self._restarts: dict[str, int] = {}
-        self.max_restarts = 1
+        self.supervisor = Supervisor(restart_policy)
         self.security.on_alert = self._on_security_alert
 
         self._dmz = DMZ(self.NAME)
@@ -326,9 +327,12 @@ class AetherCore:
         self.log.warning("suspended %s: %s", name, reason)
         self._push(self.NAME, self.SECURITY_ALERT, {"component": name, "reason": reason, "action": "suspended"})
 
-    def restart(self, name: str) -> None:
+    def restart(self, name: str, *, by_user: bool = True) -> None:
         component = self._component(name)
-        component.stop()
+        if by_user and name in self.supervisor.quarantined:
+            self.supervisor.release(name)
+            self.security.audit.record("released", component=name)
+        component.stop(timeout=1.0 if not by_user else 5.0)
         self._start_component(component)
 
     def __enter__(self) -> AetherCore:
@@ -348,7 +352,18 @@ class AetherCore:
     def check_health(self) -> dict[str, Health]:
         report = self.health()
 
+        for name in self.supervisor.probation_due():
+            self.security.audit.record("probation", component=name)
+            self.log.warning("trying quarantined %s again", name)
+            try:
+                self.restart(name, by_user=False)
+            except Exception as exc:
+                self.log.error("restart of %s failed: %s", name, exc)
+            report[name] = self.components.get(name).health(self.heartbeat_timeout)
+
         for name, health in report.items():
+            if name in self.supervisor.quarantined:
+                continue
             if not health.healthy and name not in self._unhealthy:
                 self._unhealthy.add(name)
                 self.log.warning("%s is unhealthy: %s", name, health.reason)
@@ -359,24 +374,42 @@ class AetherCore:
                     "state": str(health.state),
                     "reason": health.reason,
                 })
-                self._maybe_restart(name, health)
-            elif health.healthy:
+            if not health.healthy:
+                self._supervise(name, health)
+            else:
                 self._unhealthy.discard(name)
+                if health.state is S.RUNNING:
+                    self.supervisor.healthy(name)
 
         self._push(self.NAME, self.HEALTH, {n: h.as_dict() for n, h in report.items()})
         return report
 
-    def _maybe_restart(self, name: str, health: Health) -> None:
-        """Restart a failed component once; if it fails again it stays down."""
-        if health.state is not S.ERROR or name in self._suspended:
+    def _supervise(self, name: str, health: Health) -> None:
+        """M15: restart with backoff; past the budget, quarantine (see ``Supervisor``)."""
+        if not health.restartable or name in self._suspended or health.state is S.PAUSED:
             return
-        if self._restarts.get(name, 0) >= self.max_restarts:
-            return
-        self._restarts[name] = self._restarts.get(name, 0) + 1
-        self.security.audit.record("restart", component=name, attempt=self._restarts[name])
-        self.log.warning("restarting %s (attempt %d)", name, self._restarts[name])
-        self.restart(name)
-        self._unhealthy.discard(name)
+        decision = self.supervisor.decide(name, health.reason)
+        if decision == "restart":
+            attempt = self.supervisor.attempts(name)
+            self.security.audit.record("restart", component=name, attempt=attempt, reason=health.reason)
+            self.log.warning("restarting %s (attempt %d): %s", name, attempt, health.reason)
+            try:
+                self.restart(name, by_user=False)
+            except Exception as exc:
+                self.log.error("restart of %s failed: %s", name, exc)
+            self._unhealthy.discard(name)
+        elif decision == "quarantine":
+            self.security.audit.record("quarantined", component=name, reason=health.reason)
+            self.log.error("quarantined %s after %d restarts: %s", name, self.supervisor.policy.max_restarts,
+                           health.reason)
+            component = self.components.get(name)
+            if component is not None:
+                try:
+                    component.stop(timeout=1.0)
+                except Exception as exc:
+                    self.log.error("failed to stop %s: %s", name, exc)
+            self._push(self.NAME, self.SECURITY_ALERT, {"component": name, "reason": health.reason,
+                                                        "action": "quarantined"})
 
     def _on_component_state(self, name: str, previous: LifecycleState, state: LifecycleState) -> None:
         self.log.debug("%s: %s -> %s", name, previous, state)
@@ -534,9 +567,10 @@ class AetherCore:
     def _capabilities_for(self, caller: str) -> list[Capability]:
         if caller in self._suspended:
             return []
+        down = self.supervisor.quarantined
         return [
             c for c in list(self._capabilities.values())
-            if c.provider != caller and self.security.visible(caller, c)
+            if c.provider != caller and c.provider not in down and self.security.visible(caller, c)
         ]
 
     def _enqueue(self, name: str, message: SetRequest | CapabilityRequest) -> bool:

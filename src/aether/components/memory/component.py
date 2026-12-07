@@ -49,6 +49,7 @@ def salience(text: str) -> float:
 
 
 class Memory(AbstractComponent):
+    hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "Memory"
 
     tick_interval = 60.0

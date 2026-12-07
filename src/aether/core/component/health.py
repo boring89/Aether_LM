@@ -18,6 +18,11 @@ class Health:
     pending: int
     reason: str = ""
 
+    @property
+    def restartable(self) -> bool:
+        """A failure a restart can fix (M15), as opposed to a slow heartbeat that is only reported."""
+        return not self.healthy and not self.reason.startswith("no heartbeat")
+
     def as_dict(self) -> dict:
         data = asdict(self)
         data["state"] = str(self.state)

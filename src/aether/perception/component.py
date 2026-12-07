@@ -23,6 +23,7 @@ RESULT = "Perception.Result"
 
 
 class Perception(AbstractComponent):
+    hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "Perception"
 
     def __init__(self, read_bytes: Callable[[str], bytes], router: PerceptionRouter | None = None,

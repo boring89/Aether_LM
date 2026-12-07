@@ -74,6 +74,13 @@ class AbstractComponent:
     #: longest the component thread blocks before refreshing its heartbeat.
     poll_interval: float = 0.2
 
+    #: M15: this many handler exceptions within ``error_window`` seconds make the component unhealthy.
+    error_storm: int = 8
+    error_window: float = 60.0
+    #: M15: a handler running longer than this counts as stuck and the component is restarted.
+    #: None for components whose work legitimately takes minutes (the LLM has its own timeouts).
+    hang_timeout: float | None = 120.0
+
     def __init__(self, name: str | None = None):
         self.name = name or type(self).name or type(self).__name__
         validate_component_name(self.name)
@@ -93,6 +100,9 @@ class AbstractComponent:
         self._stopping = threading.Event()
 
         self._error_count = 0
+        self._error_times: deque = deque(maxlen=64)
+        self._generation = 0
+        self._busy: tuple[Any, int] | None = None
         self._requester: str | None = None
         self._started_ns: int | None = None
         self._heartbeat_ns: int | None = None
@@ -201,10 +211,21 @@ class AbstractComponent:
         healthy, reason = True, ""
         thread = self._thread
 
+        busy = self._busy
+        recent_errors = sum(1 for t in list(self._error_times) if now - t <= self.error_window * 1e9)
         if state is S.ERROR:
             healthy, reason = False, "component is in ERROR state"
         elif state in ACTIVE and (thread is None or not thread.is_alive()):
             healthy, reason = False, "component thread is not running"
+        elif (
+            state is S.RUNNING
+            and busy is not None
+            and self.hang_timeout is not None
+            and (now - busy[1]) / 1e9 > self.hang_timeout
+        ):
+            healthy, reason = False, f"stuck in {_label(busy[0])} for {(now - busy[1]) / 1e9:.1f}s"
+        elif state in ACTIVE and recent_errors >= self.error_storm:
+            healthy, reason = False, f"{recent_errors} errors in {self.error_window:.0f}s"
         elif (
             state is S.RUNNING
             and heartbeat_age is not None
@@ -239,6 +260,7 @@ class AbstractComponent:
     def initialize(self) -> None:
         self._lifecycle.transition(S.INITIALIZING)
         self._error_count = 0
+        self._error_times.clear()
 
         try:
             self.on_initialize()
@@ -264,7 +286,10 @@ class AbstractComponent:
 
         self._lifecycle.transition(S.RUNNING)
 
-        self._thread = threading.Thread(target=self._run, name=f"aether-{self.name}", daemon=True)
+        self._generation += 1
+        self._busy = None
+        self._thread = threading.Thread(target=self._run, args=(self._generation,), name=f"aether-{self.name}",
+                                        daemon=True)
         self._thread.start()
 
     def pause(self) -> None:
@@ -291,7 +316,15 @@ class AbstractComponent:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
             if thread.is_alive():
+                # M15: stuck in a handler. Abandon that thread (it exits when the handler returns,
+                # see the generation check) and fail the request it holds instead of leaving it hanging.
                 self.log.warning("thread did not stop within %.1fs", timeout)
+                busy, self._busy = self._busy, None
+                self._generation += 1
+                if busy is not None and isinstance(busy[0], (SetRequest, CapabilityRequest)):
+                    busy[0].ticket.resolve(Result.failed(
+                        ComponentError.INTERNAL_ERROR, f"{self.name} was restarted while handling this",
+                        source=self.name))
         self._thread = None
 
         self._safe(self.on_stop, "on_stop")
@@ -334,11 +367,11 @@ class AbstractComponent:
     # Component thread
     # ------------------------------------------------------------------
 
-    def _run(self) -> None:
+    def _run(self, generation: int = 0) -> None:
         interval = self.tick_interval
         next_tick = time.monotonic() + interval if interval else None
 
-        while not self._stopping.is_set():
+        while not self._stopping.is_set() and generation == self._generation:
             if not self._not_paused.is_set():
                 self._beat()
                 self._not_paused.wait(self.poll_interval)
@@ -374,12 +407,26 @@ class AbstractComponent:
                 continue
 
             if message is not None:
-                self._dispatch(message)
+                self._busy = (message, Clock.get_current_time_nanosecond())
+                try:
+                    self._dispatch(message)
+                finally:
+                    if generation == self._generation:
+                        self._busy = None
+                if generation != self._generation:
+                    return  # abandoned while stuck: a newer thread owns the component now
 
             if next_tick is not None and interval is not None:
                 now = time.monotonic()
                 if now >= next_tick:
-                    self._safe(self.tick, "tick")
+                    self._busy = ("tick", Clock.get_current_time_nanosecond())
+                    try:
+                        self._safe(self.tick, "tick")
+                    finally:
+                        if generation == self._generation:
+                            self._busy = None
+                    if generation != self._generation:
+                        return
                     next_tick += interval
                     if next_tick < now:
                         next_tick = now + interval
@@ -444,6 +491,7 @@ class AbstractComponent:
 
     def _error(self, label: str, exc: BaseException) -> None:
         self._error_count += 1
+        self._error_times.append(Clock.get_current_time_nanosecond())
         self.log.error("%s failed: %s", label, exc, exc_info=exc)
 
     def _fail(self, label: str, exc: BaseException) -> None:
@@ -460,3 +508,10 @@ class AbstractComponent:
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.name} {self.state}>"
+
+
+def _label(message: Any) -> str:
+    if isinstance(message, str):
+        return message
+    name = getattr(message, "name", None) or getattr(getattr(message, "handle", None), "name", None)
+    return f"{type(message).__name__}({name})" if name else type(message).__name__

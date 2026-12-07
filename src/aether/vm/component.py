@@ -22,6 +22,7 @@ ALERT = "VM.Alert"
 
 
 class VMComponent(AbstractComponent):
+    hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "VM"
     tick_interval = 2.0
 

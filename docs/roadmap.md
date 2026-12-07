@@ -45,8 +45,8 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 | | Name | Goal | Contents | Done when | Status |
 |---|---|---|---|---|---|
 | M14 | Identity | persistent digital identity | cryptographic identity, history, provenance, self-model | identity survives a model or hardware change | ✅ runtime-v2 ([m14.md](m14.md)); signed life log, self-model in the prompt; live identity questions 1/4 → 4/4 after a simulated model and machine change |
-| M15 | Self-maintenance | keeps itself healthy | health monitoring, module restart, snapshots, migration, rollback | one failing module does not take down the whole | 🟡 next; health checks and restart API exist |
-| M16 | Self-modification | controlled self-change | git branch, sandbox, tests, PR, human approval, hot swap | can propose changes but cannot break governance | ⬜ |
+| M15 | Self-maintenance | keeps itself healthy | health monitoring, module restart, snapshots, migration, rollback | one failing module does not take down the whole | ✅ runtime-v2 ([m15.md](m15.md)); supervisor with backoff, hang/error-storm detection, quarantine; state snapshots and boot repair; chaos eval: 0/9 faults left unrecovered (M3: 4/9), damaged databases no longer stop Aether |
+| M16 | Self-modification | controlled self-change | git branch, sandbox, tests, PR, human approval, hot swap | can propose changes but cannot break governance | ⬜ next |
 | M17 | Cognitive Simulation | the "second line of thought" as a system | Aether-Sim, digital twin, failure simulation | tests hypothetical scenarios before deploying | ⬜ |
 | M18 | Long-term Autonomy | long-running operation | 24/7 runtime, resource management, maintenance, recovery | runs continuously for weeks | ⬜ |
 | M19 | Distributed Aether | distributed existence | distributed memory, erasure coding, identity replication | losing one node does not end Aether | ⬜ |

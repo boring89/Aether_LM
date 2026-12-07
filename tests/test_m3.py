@@ -468,7 +468,10 @@ class JournalTest(unittest.TestCase):
 
 class WatchdogRestartTest(unittest.TestCase):
 
-    def test_a_failed_component_is_restarted_once(self):
+    def test_a_failed_component_is_restarted_then_quarantined(self):
+        """M15 replaced "restart once": restarts with backoff, then quarantine past the budget."""
+        from aether.core.supervisor import RestartPolicy
+
         class Fragile(AbstractComponent):
             name = "Fragile"
             starts = 0
@@ -483,21 +486,29 @@ class WatchdogRestartTest(unittest.TestCase):
                 self._lifecycle.transition(LifecycleState.ERROR)
 
         audit = AuditLog()
-        core = AetherCore(SecurityCore(everything(), audit=audit), health_interval=0.05)
+        core = AetherCore(SecurityCore(everything(), audit=audit), health_interval=0.05,
+                          restart_policy=RestartPolicy(base=0.05, max_restarts=2))
         fragile = Fragile()
         probe = Probe("AetherLM")
         core.register(fragile)
         core.register(probe)
         with core:
+            for expected in (2, 3):
+                probe.request("Fragile.Break").wait(1)
+                self.assertTrue(wait_until(lambda: Fragile.starts == expected
+                                           and fragile.state is LifecycleState.RUNNING))
+            self.assertIn("Fragile.Break", [c.name for c in probe.capabilities()])
             probe.request("Fragile.Break").wait(1)
-            self.assertTrue(wait_until(lambda: Fragile.starts == 2 and fragile.state is LifecycleState.RUNNING))
-            probe.request("Fragile.Break").wait(1)
-            time.sleep(0.3)
-            final_state = fragile.state
+            self.assertTrue(wait_until(lambda: "Fragile" in core.supervisor.quarantined))
+            self.assertNotIn("Fragile.Break", [c.name for c in probe.capabilities()])  # callers route around it
+            core.restart("Fragile")  # the user lifts the quarantine
+            self.assertIs(fragile.state, LifecycleState.RUNNING)
+            self.assertIn("Fragile.Break", [c.name for c in probe.capabilities()])
 
-        self.assertEqual(Fragile.starts, 2)
-        self.assertIs(final_state, LifecycleState.ERROR)
-        self.assertEqual([e["kind"] for e in audit.entries() if e["kind"] == "restart"], ["restart"])
+        kinds = [e["kind"] for e in audit.entries()]
+        self.assertEqual(kinds.count("restart"), 2)
+        self.assertEqual(kinds.count("quarantined"), 1)
+        self.assertEqual(kinds.count("released"), 1)
 
 
 if __name__ == "__main__":

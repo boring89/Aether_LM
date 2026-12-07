@@ -143,6 +143,16 @@ def main():
                     print(f"  {name:<10} {health.state:<8} errors={health.error_count} {status}")
                 for name, reason in app.core.suspended().items():
                     print(f"  ⚠ {name} suspended: {reason}  (/resume {name})")
+                for name, reason in app.core.supervisor.quarantined.items():
+                    print(f"  ⚠ {name} quarantined: {reason}  (retried in {app.core.supervisor.cooloff(name):.0f}s)")
+                if app.maintenance is not None:
+                    report = app.maintenance.check()
+                    files = report["files"]
+                    print(f"  state: {'ok' if files['ok'] else files['problems']}  free {files['free_mb']} MB  "
+                          f"snapshots {files['snapshots']}  model server "
+                          f"{ {True: 'ok', False: 'DOWN', None: '-'}[report['model_server']] }")
+                    if app.boot.get("repaired") or app.boot.get("lost"):
+                        print(f"  repaired at start: {app.boot}")
                 continue
 
             if command == "/journal":

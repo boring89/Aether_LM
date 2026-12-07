@@ -47,6 +47,7 @@ OPERATOR_PROMPT = (
 
 
 class Cognition(AbstractComponent):
+    hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "Cognition"
 
     def __init__(self, model: ModelBackend, *, name: str | None = None, max_tool_rounds: int = 6,

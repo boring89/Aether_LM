@@ -25,6 +25,7 @@ STATUS_CHOICES = ("idle", "thinking", "error")
 
 
 class AetherLM(AbstractComponent):
+    hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "AetherLM"
 
     def __init__(

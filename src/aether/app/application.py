@@ -28,6 +28,11 @@ with everything, and learn from what the LLM does.
 Identity (M14, on unless nothing is kept): an Ed25519 key, a signed life log
 and a self-model, so Aether stays the same being across models and machines.
 
+Self-maintenance (M15, on unless nothing is kept): damaged state files are
+repaired from snapshots before anything opens them; a Maintenance component
+checks and snapshots Aether's state; the core's Supervisor restarts failed
+components with backoff and quarantines the ones that keep failing.
+
 VM (M8 VM, ``body="vm"``): a Linux desktop in a Virtualization.framework VM
 with no network device; Eye reads its pixels with OCR and Body drives it.
 
@@ -59,6 +64,7 @@ from aether.perception import DesktopAnalyzer, Perception, PerceptionRouter
 from aether.vm import VirtualMachine, VMComponent, VMDriver
 from aether.mind import Mind, Router
 from aether.identity import Identity
+from aether.maintenance import Maintenance, StateKeeper
 from aether.mind.learning import SalienceModel, ValueModel
 from aether.components.memory.embed import Embedder
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
@@ -154,6 +160,10 @@ def default_policy() -> Policy:
         .allow("AetherLM", Operation.EXEC, "Identity.History")
         .allow("AetherLM", Operation.EXEC, "Identity.Verify")
         .allow("User", Operation.EXEC, "Identity.*")
+        # self-maintenance (M15): chat may look and snapshot; a rollback is HIGH risk and asks the user
+        .allow("AetherLM", Operation.EXEC, "Maintenance.*")
+        .allow("User", Operation.EXEC, "Maintenance.*")
+        .allow("Attention", Operation.READ, "Maintenance.Problem")
         # perception (M10): local and read-only, so chat and internal work may both use it
         .allow("AetherLM", Operation.EXEC, "Perception.*")
         .allow("Cognition", Operation.EXEC, "Perception.Look")
@@ -238,6 +248,7 @@ class Application:
         vectors: bool | None = None,
         budgets: Budgets | None = None,
         identity: bool | str | Path | None = None,
+        maintenance: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -259,6 +270,14 @@ class Application:
             tasks_db, workspace_index = data / "tasks.db", data / "workspace_index.json"
             audit_path, journal_dir = data / "audit" / "audit.jsonl", data / "journal"
             snapshot_dir = data / "snapshots"
+        self.keeper: StateKeeper | None = None
+        self.boot: dict = {}
+        if maintenance is None:
+            maintenance = data_dir != ":memory:"
+        if maintenance and data_dir != ":memory:":
+            # M15: before any store opens its files, apply a staged rollback and repair damage
+            self.keeper = StateKeeper(Path(data_dir) if data_dir is not None else settings.DATA_DIR)
+            self.boot = self.keeper.preflight()
         mind_path = None if data_dir == ":memory:" else (Path(data_dir) if data_dir is not None
                                                           else settings.DATA_DIR) / "mind" / "intent.json"
 
@@ -365,6 +384,17 @@ class Application:
                 stats=lambda: {"memory": store.stats(),
                                **({"experience": mind_ref.value.experience} if mind_ref and mind_ref.value else {})})
             components.append(self.identity)
+
+        self.maintenance: Maintenance | None = None
+        if self.keeper is not None:
+            identity_ref = self.identity
+            self.maintenance = Maintenance(
+                self.keeper, supervisor_status=self.core.supervisor.status,
+                model_url=getattr(model, "url", None),
+                verify_life=identity_ref.log.verify if identity_ref else None,
+                record=(lambda kind, data: identity_ref.log.append(kind, data)) if identity_ref else None,
+                boot=self.boot)
+            components.append(self.maintenance)
 
         self.network: Network | None = None
         if network:

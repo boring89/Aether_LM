@@ -39,6 +39,7 @@ def destructive(before: str | None, after: str) -> bool:
 
 
 class Body(AbstractComponent):
+    hang_timeout = 300.0  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "Body"
 
     def __init__(self, driver: Driver, motor: Motor | None = None):
