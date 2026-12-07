@@ -1,4 +1,8 @@
-"""Policy: the set of granted permissions. Anything not granted is denied."""
+"""Policy: the set of granted permissions. Anything not granted is denied.
+
+A policy is frozen when Core starts (M3): from then on nothing at runtime,
+including code holding a reference to it, can grant or revoke anything.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +17,18 @@ class Policy:
     def __init__(self, grants: Iterable[Permission] = ()):
         self._grants: list[Permission] = list(grants)
         self._lock = threading.Lock()
+        self._frozen = False
+
+    def freeze(self) -> None:
+        self._frozen = True
+
+    @property
+    def frozen(self) -> bool:
+        return self._frozen
+
+    def _check_mutable(self) -> None:
+        if self._frozen:
+            raise PermissionError("the policy is frozen while Aether runs")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Mapping[str, Iterable[str]]]) -> Policy:
@@ -25,6 +41,7 @@ class Policy:
         return policy
 
     def allow(self, component: str, operation: Operation | str, *targets: str) -> Policy:
+        self._check_mutable()
         op = Operation(operation)
         with self._lock:
             for target in targets:
@@ -39,6 +56,7 @@ class Policy:
         operation: Operation | str | None = None,
         target: str | None = None,
     ) -> int:
+        self._check_mutable()
         op = None if operation is None else Operation(operation)
 
         with self._lock:

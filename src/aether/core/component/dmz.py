@@ -11,6 +11,7 @@ from ..data.types import (
     as_schema,
     validate_component_name,
 )
+from ...security.risk import Risk
 from .capability import Capability
 
 
@@ -83,10 +84,11 @@ class DMZ:
         """One-shot Data, only delivered through routing (get() cannot read it)."""
         return self._add(name, Kind.DATA, Lifetime.EVENT, schema, description)
 
-    def capability(self, name: str, params: Schema | None = None, description: str = "") -> Capability:
+    def capability(self, name: str, params: Schema | None = None, description: str = "",
+                   risk: Risk = Risk.MEDIUM) -> Capability:
         self._check_free(name)
 
-        capability = Capability(name, self.owner, params, description)
+        capability = Capability(name, self.owner, params, description, Risk(risk))
         self.capabilities[name] = capability
         return capability
 

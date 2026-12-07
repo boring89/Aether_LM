@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ...core import AbstractComponent, Result, Schema
+from ...security import Risk
 from .longterm import MemoryStore
 
 
@@ -30,6 +31,7 @@ class Memory(AbstractComponent):
                 importance=Schema(float, minimum=0, maximum=1, optional=True, description="0 to 1, default 0.5"),
             ),
             "Store something in Aether's long-term memory",
+            Risk.MEDIUM,
         )
         dmz.capability(
             SEARCH,
@@ -38,6 +40,7 @@ class Memory(AbstractComponent):
                 limit=Schema(int, minimum=1, maximum=20, optional=True),
             ),
             "Search Aether's long-term memory",
+            Risk.LOW,
         )
         dmz.event(STORED, Schema.struct(id=int, kind=str, source=str), "A memory was stored")
 

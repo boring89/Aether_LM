@@ -110,8 +110,15 @@ class ToolLoop:
             return capability.name, Result.rejected("INVALID_TYPE", "arguments must be a JSON object")
 
         ticket = self.component.request(capability.name, call.arguments)
-        outcome = ticket.wait(self.capability_timeout) if ticket.ok else ticket.result
-        return capability.name, outcome
+        if not ticket.ok:
+            return capability.name, ticket.result
+
+        timeout = self.capability_timeout
+        pending = ticket.result.value
+        if isinstance(pending, dict) and "approval_id" in pending:
+            # HIGH risk: SecurityCore holds the request until the user answers.
+            timeout += float(pending.get("timeout", 0))
+        return capability.name, ticket.wait(timeout)
 
 
 def describe(result: Result) -> str:

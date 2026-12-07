@@ -18,6 +18,7 @@ from collections import deque
 from typing import Any
 
 from ...core import AbstractComponent, ComponentError, CoreError, DataHandle, Result, Schema, Ticket
+from ...security import Risk
 from .store import OPEN, TaskRecord, TaskStatus, TaskStore
 
 
@@ -98,7 +99,7 @@ class Tasks(AbstractComponent):
             ),
             "Propose an internal task for Aether to run in the background",
         )
-        dmz.capability(CANCEL, Schema.struct(id=int), "Cancel a queued or running task")
+        dmz.capability(CANCEL, Schema.struct(id=int), "Cancel a queued or running task", Risk.MEDIUM)
         dmz.capability(
             LIST,
             Schema.struct(
@@ -106,6 +107,7 @@ class Tasks(AbstractComponent):
                 limit=Schema(int, minimum=1, maximum=100, optional=True),
             ),
             "List recent internal tasks",
+            Risk.LOW,
         )
         for name, description in (
             (CREATED, "A task was queued"),

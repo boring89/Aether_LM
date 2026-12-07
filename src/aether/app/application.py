@@ -3,21 +3,28 @@
 Always: User <-> AetherLM, FileSystem, Memory.
 With ``autonomy=True`` (M2): Tasks, Cognition, Attention, Reflection and the
 Workspace watcher, so Aether creates, runs and finishes tasks on its own.
+
+Safety (M3): risk levels, action filters, budgets, approvals for HIGH-risk
+requests, a hash-chained audit log, the watchdog and journaled rollback.
 """
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from typing import Any, Callable
 
 from aether.components.autonomy import Attention, Reflection, WorkspaceWatcher
-from aether.components.filesystem import FileSystem
+from aether.components.filesystem import FileSystem, Journal
 from aether.components.lm import AetherLM, Cognition, LlamaCppModel, ModelBackend
 from aether.components.memory import ConversationMemory, ConversationStorage, Memory, MemoryStore
 from aether.components.tasks import Tasks, TaskStore
 from aether.components.ui import INPUT, UserInterface
 from aether.config import settings
 from aether.core import AetherCore
-from aether.security import Operation, Policy, SecurityCore
+from aether.security import (
+    DEFAULT_BUDGETS, AuditLog, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
+)
 
 
 def default_policy() -> Policy:
@@ -25,7 +32,8 @@ def default_policy() -> Policy:
 
     Internal work may read the workspace and read/write its own memory, and
     propose subtasks. It may not write files, reach the network or use any
-    capability added later unless a rule here grants it.
+    capability added later unless a rule here grants it. Chat may write files;
+    deleting is HIGH risk, so SecurityCore asks the user every time.
     """
 
     return (
@@ -33,6 +41,9 @@ def default_policy() -> Policy:
         # chat
         .allow("AetherLM", Operation.READ, INPUT)
         .allow("User", Operation.READ, "AetherLM.Response")
+        .allow("User", Operation.READ, "Core.ApprovalRequested")
+        .allow("User", Operation.EXEC, "FileSystem.Rollback")
+        .allow("User", Operation.EXEC, "FileSystem.Journal")
         .allow("AetherLM", Operation.EXEC, "FileSystem.*")
         .allow("AetherLM", Operation.EXEC, "Memory.Search")
         .allow("AetherLM", Operation.EXEC, "Memory.Store")
@@ -71,29 +82,40 @@ class Application:
         autonomy: bool = False,
         reflection_idle: float = 120.0,
         max_internal_per_hour: int = 6,
+        approval_timeout: float = 120.0,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
-        self.core = AetherCore(SecurityCore(policy if policy is not None else default_policy()))
         model = model if model is not None else default_model()
 
         if data_dir == ":memory:":
             conversation_db = memory_db = tasks_db = ":memory:"
-            workspace_index = None
-        elif data_dir is not None:
-            data = Path(data_dir)
+            workspace_index = audit_path = journal_dir = None
+        else:
+            data = Path(data_dir) if data_dir is not None else settings.DATA_DIR
             data.mkdir(parents=True, exist_ok=True)
             conversation_db, memory_db = data / "conversation.db", data / "memory.db"
             tasks_db, workspace_index = data / "tasks.db", data / "workspace_index.json"
-        else:
-            conversation_db, memory_db = settings.CONVERSATION_DB, settings.MEMORY_DB
-            tasks_db, workspace_index = settings.TASKS_DB, settings.WORKSPACE_INDEX
+            audit_path, journal_dir = data / "audit" / "audit.jsonl", data / "journal"
+
+        self.security = SecurityCore(
+            policy if policy is not None else default_policy(),
+            audit=AuditLog(audit_path),
+            filters=(
+                PathFilter("FileSystem.*"),
+                SizeFilter("FileSystem.WriteFile", "content", 100_000),
+                OverwriteFilter(workspace),
+            ),
+            budgets=Budgets(DEFAULT_BUDGETS),
+            approval_timeout=approval_timeout,
+        )
+        self.core = AetherCore(self.security)
 
         if memory is None:
             memory = ConversationMemory(ConversationStorage(conversation_db))
 
         self.ui = UserInterface()
-        self.filesystem = FileSystem(workspace)
+        self.filesystem = FileSystem(workspace, journal=Journal(journal_dir))
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
         components = [self.ui, self.filesystem, self.memory, self.lm]
@@ -127,12 +149,30 @@ class Application:
     def __exit__(self, *exc_info: object) -> None:
         self.stop()
 
-    def chat(self, message: str, timeout: float | None = None) -> str:
+    def chat(self, message: str, timeout: float | None = None,
+             on_approval: Callable[[dict[str, Any]], bool] | None = None) -> str:
+        """Send a message and wait for the reply.
+
+        ``on_approval`` is asked about each HIGH-risk request made while
+        answering (True approves). Without it, such requests stay pending and
+        expire as denied.
+        """
+
         result = self.ui.say(message)
         if not result.ok:
             raise RuntimeError(f"input rejected: {result.code} {result.message}")
 
-        reply = self.ui.wait_reply(timeout)
-        if reply is None:
-            raise TimeoutError("no reply from AetherLM")
-        return reply
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if on_approval is not None:
+                request = self.ui.next_approval()
+                while request is not None:
+                    self.ui.approve(request["id"], bool(on_approval(request)))
+                    request = self.ui.next_approval()
+
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError("no reply from AetherLM")
+            reply = self.ui.wait_reply(0.1 if remaining is None else min(0.1, remaining))
+            if reply is not None:
+                return reply

@@ -6,6 +6,7 @@ AetherCore coordinates; it does not interpret what the data means
 
 from __future__ import annotations
 
+import json
 import threading
 from typing import Any
 
@@ -55,6 +56,9 @@ class CoreClient:
     def capabilities(self) -> list[Capability]:
         return self._core._capabilities_for(self._name)
 
+    def approve(self, approval_id: int, allow: bool = True) -> Result:
+        return self._core._approve(self._name, approval_id, allow)
+
     def route(self, handle: DataHandle) -> None:
         self._core._route(handle)
 
@@ -75,6 +79,9 @@ class AetherCore:
     HEALTH = "Core.Health"
     HEALTH_ALERT = "Core.HealthAlert"
     COMPONENT_STATE = "Core.ComponentState"
+    APPROVAL_REQUESTED = "Core.ApprovalRequested"
+    APPROVAL_RESOLVED = "Core.ApprovalResolved"
+    SECURITY_ALERT = "Core.SecurityAlert"
 
     def __init__(
         self,
@@ -103,6 +110,10 @@ class AetherCore:
         self._loop_thread: threading.Thread | None = None
         self._health_task: ScheduledTask | None = None
         self._unhealthy: set[str] = set()
+        self._suspended: dict[str, str] = {}
+        self._restarts: dict[str, int] = {}
+        self.max_restarts = 1
+        self.security.on_alert = self._on_security_alert
 
         self._dmz = DMZ(self.NAME)
         self._dmz.current(self.HEALTH, Schema(dict), "Health report of every component")
@@ -115,6 +126,21 @@ class AetherCore:
             self.COMPONENT_STATE,
             Schema.struct(component=str, previous=str, state=str),
             "A component changed lifecycle state",
+        )
+        self._dmz.event(
+            self.APPROVAL_REQUESTED,
+            Schema.struct(id=int, component=str, capability=str, params=str, reason=str, timeout=float),
+            "A HIGH-risk request is waiting for the user's approval",
+        )
+        self._dmz.event(
+            self.APPROVAL_RESOLVED,
+            Schema.struct(id=int, outcome=str),
+            "An approval was answered or expired",
+        )
+        self._dmz.event(
+            self.SECURITY_ALERT,
+            Schema.struct(component=str, reason=str, action=str),
+            "The watchdog acted on a component",
         )
         for name, data_type in self._dmz.types.items():
             self.data.register(data_type, self._dmz.slots[name])
@@ -200,6 +226,9 @@ class AetherCore:
             self._running = True
             components = self.components.all()
 
+        # Nothing at runtime may grant itself more (M3).
+        self.security.policy.freeze()
+
         for component in components:
             self._start_component(component)
 
@@ -226,6 +255,8 @@ class AetherCore:
         if self._loop_thread is not None:
             self._loop_thread.join()
             self._loop_thread = None
+
+        self.security.cancel_all()
 
         for component in components:
             try:
@@ -271,7 +302,29 @@ class AetherCore:
         self._component(name).pause()
 
     def resume(self, name: str) -> None:
-        self._component(name).resume()
+        """Resume a paused component; also lifts a watchdog suspension (the user's decision)."""
+        component = self._component(name)
+        if self._suspended.pop(name, None) is not None:
+            self.security.audit.record("resumed", component=name)
+        if component.state is S.PAUSED:
+            component.resume()
+
+    def suspended(self) -> dict[str, str]:
+        return dict(self._suspended)
+
+    def _on_security_alert(self, name: str, reason: str) -> None:
+        """Watchdog: stop a component that keeps being denied. Only the user can resume it."""
+        if name not in self.components or name in self._suspended:
+            return
+        self._suspended[name] = reason
+        self.scheduler.call_later(0, lambda: self._suspend(name, reason))
+
+    def _suspend(self, name: str, reason: str) -> None:
+        component = self.components.get(name)
+        if component is not None and component.state is S.RUNNING:
+            component.pause()
+        self.log.warning("suspended %s: %s", name, reason)
+        self._push(self.NAME, self.SECURITY_ALERT, {"component": name, "reason": reason, "action": "suspended"})
 
     def restart(self, name: str) -> None:
         component = self._component(name)
@@ -299,16 +352,31 @@ class AetherCore:
             if not health.healthy and name not in self._unhealthy:
                 self._unhealthy.add(name)
                 self.log.warning("%s is unhealthy: %s", name, health.reason)
+                self.security.audit.record("unhealthy", component=name, state=str(health.state),
+                                           reason=health.reason)
                 self._push(self.NAME, self.HEALTH_ALERT, {
                     "component": name,
                     "state": str(health.state),
                     "reason": health.reason,
                 })
+                self._maybe_restart(name, health)
             elif health.healthy:
                 self._unhealthy.discard(name)
 
         self._push(self.NAME, self.HEALTH, {n: h.as_dict() for n, h in report.items()})
         return report
+
+    def _maybe_restart(self, name: str, health: Health) -> None:
+        """Restart a failed component once; if it fails again it stays down."""
+        if health.state is not S.ERROR or name in self._suspended:
+            return
+        if self._restarts.get(name, 0) >= self.max_restarts:
+            return
+        self._restarts[name] = self._restarts.get(name, 0) + 1
+        self.security.audit.record("restart", component=name, attempt=self._restarts[name])
+        self.log.warning("restarting %s (attempt %d)", name, self._restarts[name])
+        self.restart(name)
+        self._unhealthy.discard(name)
 
     def _on_component_state(self, name: str, previous: LifecycleState, state: LifecycleState) -> None:
         self.log.debug("%s: %s -> %s", name, previous, state)
@@ -322,7 +390,16 @@ class AetherCore:
     # Core API (called through CoreClient)
     # ------------------------------------------------------------------
 
+    def _suspension(self, caller: str) -> Result | None:
+        reason = self._suspended.get(caller)
+        if reason is None:
+            return None
+        return Result.rejected("SUSPENDED", f"{caller} is suspended by the watchdog: {reason}", SECURITY)
+
     def _push(self, caller: str, name: str, value: Any) -> Result:
+        suspended = self._suspension(caller)
+        if suspended is not None:
+            return suspended
         entry = self.data.lookup(name)
         if entry is None:
             return Result.rejected(CoreError.UNKNOWN_DATA, f"unknown DataType {name}")
@@ -357,6 +434,9 @@ class AetherCore:
         return Result.completed(value=handle)
 
     def _set(self, caller: str, name: str, value: Any) -> Ticket:
+        suspended = self._suspension(caller)
+        if suspended is not None:
+            return Ticket(suspended)
         entry = self.data.lookup(name)
         if entry is None:
             return Ticket(Result.rejected(CoreError.UNKNOWN_DATA, f"unknown DataType {name}"))
@@ -389,8 +469,17 @@ class AetherCore:
         if error is not None:
             return Ticket(Result.rejected(*error))
 
-        if capability.provider != caller and not self.security.authorize(caller, Operation.EXEC, name):
-            return Ticket(Result.rejected(CoreError.NO_PERMISSION, f"{caller} may not EXEC {name}", SECURITY))
+        suspended = self._suspension(caller)
+        if suspended is not None:
+            return Ticket(suspended)
+
+        if capability.provider != caller:
+            decision = self.security.check_request(caller, capability, params)
+            if decision.outcome == "deny":
+                code = CoreError.NO_PERMISSION if decision.code == "NO_PERMISSION" else decision.code
+                return Ticket(Result.rejected(code, decision.reason, SECURITY))
+            if decision.outcome == "approval":
+                return self._await_approval(caller, capability, params, decision.reason)
 
         ticket = Ticket(Result.accepted(message=f"queued for {capability.provider}"))
         if not self._enqueue(capability.provider, CapabilityRequest(name, params, ticket, caller)):
@@ -399,10 +488,53 @@ class AetherCore:
             ))
         return ticket
 
+    def _await_approval(self, caller: str, capability: Capability, params: Any, reason: str) -> Ticket:
+        """Hold a HIGH-risk request until an approver answers, or deny it on timeout."""
+
+        holder: list[Ticket] = []
+        message_params = params
+
+        def decided(allowed: bool, why: str) -> None:
+            ticket = holder[0]
+            self._push(self.NAME, self.APPROVAL_RESOLVED, {"id": pending.id, "outcome": why})
+            if not allowed:
+                ticket.resolve(Result.rejected("NOT_APPROVED", why, SECURITY))
+                return
+            if not self._enqueue(capability.provider,
+                                 CapabilityRequest(capability.name, message_params, ticket, caller)):
+                ticket.resolve(Result.rejected(
+                    CoreError.COMPONENT_UNAVAILABLE, f"{capability.provider} is not running"))
+
+        pending = self.security.request_approval(caller, capability.name, params, reason, decided)
+        timeout = self.security.approval_timeout
+        holder.append(Ticket(Result.accepted(
+            message="waiting for the user's approval",
+            value={"approval_id": pending.id, "timeout": timeout},
+        )))
+        self.scheduler.call_later(timeout, lambda: self.security.expire(pending.id))
+        self.log.warning("approval #%d: %s wants %s (%s)", pending.id, caller, capability.name, reason)
+        self._push(self.NAME, self.APPROVAL_REQUESTED, {
+            "id": pending.id,
+            "component": caller,
+            "capability": capability.name,
+            "params": json.dumps(params, ensure_ascii=False, default=str),
+            "reason": reason,
+            "timeout": float(timeout),
+        })
+        return holder[0]
+
+    def _approve(self, caller: str, approval_id: int, allow: bool) -> Result:
+        ok, message = self.security.resolve_approval(caller, approval_id, allow)
+        if ok:
+            return Result.completed(message=message, source=SECURITY)
+        return Result.rejected(CoreError.NO_PERMISSION, message, SECURITY)
+
     def _capabilities_for(self, caller: str) -> list[Capability]:
+        if caller in self._suspended:
+            return []
         return [
             c for c in list(self._capabilities.values())
-            if c.provider != caller and self.security.is_allowed(caller, Operation.EXEC, c.name)
+            if c.provider != caller and self.security.visible(caller, c)
         ]
 
     def _enqueue(self, name: str, message: SetRequest | CapabilityRequest) -> bool:

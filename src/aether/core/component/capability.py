@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ...security.risk import Risk
 from ..data.types import Schema, validate_qualified_name
 from ..result import CoreError
 
@@ -15,6 +16,7 @@ class Capability:
     provider: str
     params: Schema | None = None
     description: str = ""
+    risk: Risk = Risk.MEDIUM
 
     def __post_init__(self) -> None:
         validate_qualified_name(self.name, self.provider)

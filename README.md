@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -23,6 +23,16 @@ events such as a new file in its workspace, turns them into tasks, runs the
 tasks with the model under a narrower identity (Cognition), stores what it
 learned in long-term memory, and recalls it in later conversations.
 
+Milestone 3 (Safety Core) is implemented and tested:
+
+- every capability has a risk level;
+- the policy is frozen while Aether runs;
+- action filters check parameters, and budgets limit request rates;
+- HIGH-risk actions (deleting files) need the user's approval every time;
+- the audit log is hash-chained;
+- a watchdog suspends a component that keeps being denied;
+- file changes are journaled and can be rolled back.
+
 ## Layout
 
 ```text
@@ -35,7 +45,7 @@ src/aether/
 │   ├── scheduler/        delayed / periodic tasks
 │   ├── runtime/          Clock, RuntimeLoop, Worker
 │   └── core.py           AetherCore
-├── security/             SecurityCore, Policy, Permission
+├── security/             SecurityCore, Policy, risk, filters, budgets, audit log
 ├── components/           actual components
 │   ├── lm/               AetherLM + model backends (llama.cpp)
 │   ├── lm/cognition.py   Cognition: runs internal tasks; toolloop.py is shared
@@ -46,6 +56,7 @@ src/aether/
 │   └── ui/               CLI user interface component
 ├── examples/m1.py        two dummy components running the M1 loop
 ├── examples/m2.py        Aether runs a task by itself, then answers from memory
+├── examples/m3.py        Safety Core with a real model: injection, approval, rollback
 ├── evals/                model evaluation on Aether's own tasks
 ├── app/application.py    default wiring and security policy
 └── main.py               CLI
@@ -80,7 +91,13 @@ M2 demo (temporary data, does not touch `data/`):
 PYTHONPATH=src .venv/bin/python -m aether.examples.m2
 ```
 
-Chat CLI with autonomy on (`/tasks`, `/memory`, `/health`):
+M3 demo:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m aether.examples.m3
+```
+
+Chat CLI with autonomy on (`/help` lists `/tasks`, `/memory`, `/journal`, `/rollback`, `/audit`, `/resume`):
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m aether.main

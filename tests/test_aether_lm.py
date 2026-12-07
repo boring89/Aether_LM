@@ -61,7 +61,10 @@ class AetherLMTest(unittest.TestCase):
             self.assertEqual(app.chat("read my note", timeout=2), "The note says Aether M1 works.")
 
         tool_names = {t["function"]["name"] for t in model.calls[0]["tools"]}
-        self.assertEqual(tool_names, {"FileSystem__ReadFile", "FileSystem__ListDir", "Memory__Store", "Memory__Search"})
+        self.assertEqual(tool_names, {
+            "FileSystem__ReadFile", "FileSystem__ListDir", "FileSystem__WriteFile", "FileSystem__DeleteFile",
+            "FileSystem__Rollback", "FileSystem__Journal", "Memory__Store", "Memory__Search",
+        })
 
         tool_message = model.calls[1]["messages"][-1]
         self.assertEqual(tool_message["role"], "tool")
