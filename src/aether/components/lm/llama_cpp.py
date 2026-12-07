@@ -1,24 +1,69 @@
+"""llama-server backend via its OpenAI-compatible chat completions API.
+
+Tool calling needs llama-server started with ``--jinja``.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
 import requests
+
+from .base import ModelError, ModelReply, ToolCall
 
 
 class LlamaCppModel:
-    """llama-server backend via its OpenAI-compatible chat completions API."""
 
-    def __init__(self, url: str):
+    def __init__(self, url: str, timeout: float = 300.0, **options: Any):
         self.url = url
+        self.timeout = timeout
+        #: extra request fields, e.g. temperature=0.7
+        self.options = options
 
-    def chat(self, messages):
+    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> ModelReply:
+        body: dict[str, Any] = {"messages": messages, **self.options}
+        if tools:
+            body["tools"] = tools
 
-        response = requests.post(
-            self.url,
-            json={
-                "messages": messages
-            }
-        )
+        try:
+            response = requests.post(self.url, json=body, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise ModelError(f"cannot reach llama-server at {self.url} ({type(exc).__name__})") from exc
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ModelError(f"llama-server returned HTTP {response.status_code}") from exc
 
         if "error" in data:
-            raise Exception(data["error"])
+            raise ModelError(str(data["error"]))
 
-        return data["choices"][0]["message"]["content"]
+        try:
+            message = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ModelError(f"unexpected response: {data!r}") from exc
+
+        return parse_message(message)
+
+
+def parse_message(message: dict) -> ModelReply:
+    calls = []
+
+    for index, call in enumerate(message.get("tool_calls") or []):
+        function = call.get("function") or {}
+        raw = function.get("arguments") or "{}"
+
+        if isinstance(raw, dict):
+            arguments: dict | None = raw
+            raw = json.dumps(raw, ensure_ascii=False)
+        else:
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            arguments = parsed if isinstance(parsed, dict) else None
+
+        calls.append(ToolCall(call.get("id") or f"call_{index}", function.get("name", ""), arguments, raw))
+
+    return ModelReply(message.get("content") or "", tuple(calls))

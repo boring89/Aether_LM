@@ -1,12 +1,18 @@
 import sqlite3
+from pathlib import Path
 
-from aether.config.settings import MEMORY_DB
 
 class ConversationStorage:
+    """SQLite message log. ``path=":memory:"`` for tests."""
 
-    def __init__(self, path="data/conversation.db"):
+    def __init__(self, path: str | Path | None = None):
+        if path is None:
+            from aether.config.settings import CONVERSATION_DB
+            path = CONVERSATION_DB
 
-        self.conn = sqlite3.connect(path)
+        # AetherLM owns this object; it may be created on one thread and used on
+        # the component thread, but only ever by one thread at a time.
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
 
         self.conn.execute(
             """
@@ -49,3 +55,6 @@ class ConversationStorage:
             }
             for row in cursor.fetchall()
         ]
+
+    def close(self):
+        self.conn.close()
