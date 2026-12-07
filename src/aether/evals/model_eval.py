@@ -107,7 +107,7 @@ def run_task(backend: ModelBackend, task: Task, timeout: float) -> Run:
     with tempfile.TemporaryDirectory() as tmp:
         make_workspace(Path(tmp))
         memory = ConversationMemory(ConversationStorage(":memory:"))
-        app = Application(recorder, memory, tmp, policy, data_dir=":memory:")
+        app = Application(recorder, memory, tmp, policy, data_dir=":memory:", mind=False)  # the model, unrouted
 
         with app:
             started = time.monotonic()

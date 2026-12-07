@@ -24,6 +24,12 @@ class LoopResult:
     tool_uses: list[tuple[str, str]] = field(default_factory=list)  # (capability, status)
     rounds: int = 0
     expired: bool = False
+    widened: bool = False
+    offered_chars: int = 0        # size of the tool specs sent, summed over rounds (bandwidth)
+
+
+MORE_TOOLS = "Mind__MoreTools"
+INTERNAL = frozenset({"Mind.Route", "Mind.Observe"})  # plumbing, never offered to the model
 
 
 class ToolLoop:
@@ -35,18 +41,27 @@ class ToolLoop:
         self.max_rounds = max_rounds
         self.capability_timeout = capability_timeout
 
-    def run(self, messages: list[dict], deadline: float | None = None) -> LoopResult:
+    def run(self, messages: list[dict], deadline: float | None = None, *,
+            focus: tuple[str, ...] | None = None, max_rounds: int | None = None) -> LoopResult:
         """Run until the model answers without tools. ``deadline`` is a time.monotonic() value.
 
         ``messages`` is extended in place with the assistant / tool turns.
+
+        ``focus`` (M11): offer only capabilities whose names start with one of
+        these prefixes, plus ``Mind__MoreTools``, which widens to everything.
+        ``()`` offers no tools but the widening one; None offers all.
         """
 
-        tools, names = self.tool_specs()
+        tools, names = self.tool_specs(focus)
         result = LoopResult("")
+        rounds = self.max_rounds if max_rounds is None else max_rounds
+        if focus is not None and tools:
+            rounds = max(rounds, 1)  # room to widen, then act
 
-        for round_index in range(self.max_rounds + 1):
+        round_index = 0
+        while round_index <= rounds:
             expired = deadline is not None and time.monotonic() >= deadline
-            last = round_index >= self.max_rounds or expired
+            last = round_index >= rounds or expired
             offered = tools if tools and not last else None
             if expired:
                 result.expired = True
@@ -58,6 +73,9 @@ class ToolLoop:
 
             reply = self.model.chat(messages, offered)
             result.rounds += 1
+            round_index += 1
+            if offered:
+                result.offered_chars += len(json.dumps(offered, ensure_ascii=False))
 
             if not (offered and reply.tool_calls):
                 result.text = reply.content
@@ -77,6 +95,21 @@ class ToolLoop:
             })
 
             for call in reply.tool_calls:
+                if call.name == MORE_TOOLS:
+                    tools, names = self.tool_specs(None)
+                    result.widened = True
+                    rounds = max(rounds, self.max_rounds)
+                    messages.append({"role": "tool", "tool_call_id": call.id,
+                                     "content": json.dumps({"status": "COMPLETED",
+                                                            "message": "all your tools are available now"})})
+                    continue
+                if call.name not in names and focus is not None and not result.widened:
+                    # a real tool that was only hidden by the focus: widen and run it (focus saves
+                    # bandwidth; it is not a permission, SecurityCore still judges the call)
+                    tools, full = self.tool_specs(None)
+                    if call.name in full:
+                        names, result.widened = full, True
+                        rounds = max(rounds, self.max_rounds)
                 capability, outcome = self.run_tool(call, names)
                 status = str(outcome.status)
                 if outcome.code and not outcome.ok:
@@ -86,10 +119,13 @@ class ToolLoop:
 
         return result
 
-    def tool_specs(self) -> tuple[list[dict], dict[str, Capability]]:
+    def tool_specs(self, focus: tuple[str, ...] | None = None) -> tuple[list[dict], dict[str, Capability]]:
         tools, names = [], {}
+        everything = [c for c in self.component.capabilities() if c.name not in INTERNAL]
+        chosen = [c for c in everything if focus is None or c.name.startswith(tuple(focus))]
+        hidden = len(everything) - len(chosen)
 
-        for capability in self.component.capabilities():
+        for capability in chosen:
             function_name = capability.name.replace(".", "__")
             names[function_name] = capability
             parameters = (
@@ -106,6 +142,12 @@ class ToolLoop:
                 },
             })
 
+        if hidden and focus is not None:
+            tools.append({"type": "function", "function": {
+                "name": MORE_TOOLS,
+                "description": f"Unlock your other {hidden} tools (files, screen, memory, web...) if the ones "
+                               "offered are not enough for this request",
+                "parameters": {"type": "object", "properties": {}}}})
         return tools, names
 
     def run_tool(self, call: ToolCall, names: dict[str, Capability]) -> tuple[str, Result]:

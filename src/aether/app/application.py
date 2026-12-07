@@ -21,6 +21,10 @@ world, with a checkpoint of the habitat before each task.
 Network (M9, ``network=True``): a read-only gateway with firewall and DNS
 control. Only chat may use it; internal identities stay offline.
 
+Mind (M11, on by default): small neural modules route each chat request to a
+reflex expert (no LLM), to the LLM with only the relevant tools, or to the LLM
+with everything, and learn from what the LLM does.
+
 VM (M8 VM, ``body="vm"``): a Linux desktop in a Virtualization.framework VM
 with no network device; Eye reads its pixels with OCR and Body drives it.
 
@@ -50,6 +54,7 @@ from aether.eye import Eye
 from aether.network import Firewall, Gateway, Network
 from aether.perception import DesktopAnalyzer, Perception, PerceptionRouter
 from aether.vm import VirtualMachine, VMComponent, VMDriver
+from aether.mind import Mind, Router
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, BudgetRule, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
@@ -123,6 +128,10 @@ def default_policy() -> Policy:
         # stays offline, so memory and files cannot leak out through URLs on their own.
         .allow("AetherLM", Operation.EXEC, "Network.*")
         .allow("User", Operation.EXEC, "Network.Status")
+        # modular cognition (M11): the router decides how much LLM a request needs
+        .allow("AetherLM", Operation.EXEC, "Mind.Route")
+        .allow("AetherLM", Operation.EXEC, "Mind.Observe")
+        .allow("User", Operation.EXEC, "Mind.Stats")
         # perception (M10): local and read-only, so chat and internal work may both use it
         .allow("AetherLM", Operation.EXEC, "Perception.*")
         .allow("Cognition", Operation.EXEC, "Perception.Look")
@@ -158,6 +167,7 @@ class Application:
         operator_rounds: int = 14,
         network: bool | Gateway = False,
         perception: bool | PerceptionRouter = True,
+        mind: bool | Router = True,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
@@ -174,6 +184,8 @@ class Application:
             tasks_db, workspace_index = data / "tasks.db", data / "workspace_index.json"
             audit_path, journal_dir = data / "audit" / "audit.jsonl", data / "journal"
             snapshot_dir = data / "snapshots"
+        mind_path = None if data_dir == ":memory:" else (Path(data_dir) if data_dir is not None
+                                                          else settings.DATA_DIR) / "mind" / "intent.json"
 
         self.security = SecurityCore(
             policy if policy is not None else default_policy(),
@@ -249,6 +261,11 @@ class Application:
             router = perception if isinstance(perception, PerceptionRouter) else PerceptionRouter()
             self.perception = Perception(self.filesystem.backend.read_bytes, router)
             components.append(self.perception)
+
+        self.mind: Mind | None = None
+        if mind:
+            self.mind = Mind(mind if isinstance(mind, Router) else Router(mind_path))
+            components.append(self.mind)
 
         self.network: Network | None = None
         if network:

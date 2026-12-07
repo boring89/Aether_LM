@@ -10,6 +10,7 @@ HELP = """commands:
   /health          component health (and components suspended by the watchdog)
   /tasks           recent internal tasks
   /net             network gateway: rules and recent requests
+  /mind            how requests were routed: reflex, focused tools, or the full LLM
   /vm              virtual machine world: state and snapshots (AETHER_BODY=vm)
   /mission <goal>  hand the Operator a goal to complete in the desktop world on its own
   /mail <from> | <subject> | <body>   deliver a mail into the world (as if from outside)
@@ -177,6 +178,17 @@ def main():
                     print(f"  allow {status['allow_domains']} deny {status['deny_domains']} ports {status['ports']}")
                     for entry in status["recent"]:
                         print(f"  {entry['outcome']:<16} {entry['requester']:<9} {entry['url'][:70]}")
+                continue
+
+            if command == "/mind":
+                if app.mind is None:
+                    print("  the Mind is off")
+                else:
+                    stats = app.mind.router.stats.as_dict()
+                    print(f"  routed {stats['routed']}: {stats['by_path']}  LLM-free {stats['llm_free_share']:.0%}"
+                          f"  widened {stats['widened']}  learned {stats['learned']}")
+                    for entry in stats["recent"][-5:]:
+                        print(f"  {entry['path']:<8} {entry['intent']:<9} {entry['confidence']:.2f}  {entry['text']}")
                 continue
 
             if command == "/vm":

@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m8-vm.md](docs/m8-vm.md), [docs/m9.md](docs/m9.md), [docs/m10.md](docs/m10.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m8-vm.md](docs/m8-vm.md), [docs/m9.md](docs/m9.md), [docs/m10.md](docs/m10.md), [docs/m11.md](docs/m11.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -116,6 +116,7 @@ src/aether/
 ├── eye/                  perception: analyzer, scene diff, importance, Eye component
 ├── body/                 acting: PID pointer control, verified actions, Body component
 ├── vm/                   Debian VM world: Swift host, guest agent, provisioning, VM component
+├── mind/                 modular cognition: small NN modules, intent router, reflex experts
 ├── network/              gateway: firewall, DNS control, read-only fetch, Network component
 ├── perception/           Vision OCR (Swift helper), Whisper, router, pixel screens, Perception
 ├── components/           actual components

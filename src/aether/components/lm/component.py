@@ -14,6 +14,8 @@ from .toolloop import ToolLoop
 
 
 MEMORY_SEARCH = "Memory.Search"
+MIND_ROUTE = "Mind.Route"
+MIND_OBSERVE = "Mind.Observe"
 
 
 STATUS_CHOICES = ("idle", "thinking", "error")
@@ -42,6 +44,7 @@ class AetherLM(AbstractComponent):
         self.retrieve = retrieve
         self.retrieve_timeout = retrieve_timeout
         self.last_actions: list[str] = []
+        self.last_route: dict | None = None
         self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout)
 
         self.response_type = f"{self.name}.Response"
@@ -98,13 +101,58 @@ class AetherLM(AbstractComponent):
         self.push(self.status_type, "error")
         self.push(self.response_type, {"text": f"[AetherLM error] {exc}"})
 
+    def _allowed(self, capability: str) -> bool:
+        return any(c.name == capability for c in self.capabilities())
+
+    def route(self, text: str) -> dict | None:
+        """Ask the Mind (M11) how to handle ``text``; None when there is no Mind."""
+        if not self._allowed(MIND_ROUTE):
+            return None
+        ticket = self.request(MIND_ROUTE, {"text": text})
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        return result.value if result.ok else None
+
+    def _observe(self, text: str, route: dict, used: list[str], widened: bool = False,
+                 expert_failed: bool = False) -> None:
+        if self._allowed(MIND_OBSERVE):
+            self.request(MIND_OBSERVE, {"text": text, "route": route, "used": used, "widened": widened,
+                                        "expert_failed": expert_failed})
+
+    def _run_expert(self, text: str, route: dict) -> str | None:
+        """Make the expert's calls as AetherLM; None (back to the LLM) if any fails."""
+        from ...mind.experts import render
+
+        plan = route["expert"]
+        results, actions = [], []
+        for call in plan["calls"]:
+            ticket = self.request(call["capability"], call["params"])
+            outcome = ticket.wait(self.capability_timeout) if ticket.ok else ticket.result
+            actions.append(f"{call['capability']}:{outcome.status}")
+            if not outcome.ok:
+                self.log.info("expert %s fell back to the LLM: %s %s", plan["expert"], outcome.code, outcome.message)
+                return None
+            results.append(outcome.value)
+        self.last_actions = actions
+        return render(plan["expert"], text, plan, results)
+
     def respond(self, text: str) -> str:
         assert self.memory is not None
 
         self.memory.add_user(text)
+        route = self.route(text)
+        self.last_route = route
+        if route and route.get("expert"):
+            reply = self._run_expert(text, route)
+            if reply is not None:
+                self._observe(text, route, [a.split(":")[0] for a in self.last_actions])
+                self.memory.add_assistant(reply)
+                return reply
+            self._observe(text, route, [], expert_failed=True)
+            route = {**route, "expert": None, "tools": None, "retrieve": self.retrieve, "max_rounds": None}
+
         messages = list(self.memory.get_messages())
 
-        recalled = self.recall(text)
+        recalled = self.recall(text, route["retrieve"] if route else None)
         if recalled:
             # Many chat templates (Qwen's included) accept one system message, first.
             if messages and messages[0]["role"] == "system":
@@ -112,19 +160,25 @@ class AetherLM(AbstractComponent):
             else:
                 messages.insert(0, {"role": "system", "content": recalled})
 
-        result = self.loop.run(messages)
+        if route:
+            focus = tuple(route["tools"]) if route["tools"] is not None else None
+            result = self.loop.run(messages, focus=focus, max_rounds=route["max_rounds"])
+            self._observe(text, route, [capability for capability, _ in result.tool_uses], result.widened)
+        else:
+            result = self.loop.run(messages)
         # Ground truth for the user, independent of what the model says it did.
         self.last_actions = [f"{capability}:{status}" for capability, status in result.tool_uses]
         self.memory.add_assistant(result.text)
         return result.text
 
-    def recall(self, text: str) -> str:
+    def recall(self, text: str, limit: int | None = None) -> str:
         """Long-term memories relevant to ``text``, as a prompt section ("" if none or not allowed)."""
 
-        if self.retrieve <= 0 or not any(c.name == MEMORY_SEARCH for c in self.capabilities()):
+        limit = self.retrieve if limit is None else min(limit, max(self.retrieve, limit))
+        if self.retrieve <= 0 or limit <= 0 or not self._allowed(MEMORY_SEARCH):
             return ""
 
-        ticket = self.request(MEMORY_SEARCH, {"query": text, "limit": self.retrieve})
+        ticket = self.request(MEMORY_SEARCH, {"query": text, "limit": limit})
         result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
         if not result.ok or not result.value:
             return ""
