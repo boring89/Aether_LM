@@ -29,6 +29,7 @@ from aether.components.ui import INPUT, UserInterface
 from aether.config import settings
 from aether.core import AetherCore
 from aether.habitat import Habitat, HabitatComponent, Limits
+from aether.eye import Eye
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
@@ -59,6 +60,11 @@ def default_policy() -> Policy:
         .allow("AetherLM", Operation.EXEC, "Keyboard.*")
         .allow("AetherLM", Operation.EXEC, "Mouse.*")
         .allow("Cognition", Operation.EXEC, "Screen.Capture")
+        # perception (M6)
+        .allow("Eye", Operation.READ, "Screen.Current.Frame")
+        .allow("AetherLM", Operation.EXEC, "Eye.*")
+        .allow("Cognition", Operation.EXEC, "Eye.*")
+        .allow("Attention", Operation.READ, "Eye.Event")
         .allow("AetherLM", Operation.EXEC, "FileSystem.*")
         .allow("AetherLM", Operation.EXEC, "Memory.Search")
         .allow("AetherLM", Operation.EXEC, "Memory.Store")
@@ -158,6 +164,10 @@ class Application:
             body = SimulatedDriver()
         self.driver: Driver | None = body
         self.devices = build_devices(body) if body is not None else []
+        self.eye: Eye | None = None
+        if body is not None:
+            self.eye = Eye()
+            self.devices.append(self.eye)
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]

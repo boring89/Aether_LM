@@ -27,7 +27,9 @@ def describe(frame: Frame) -> dict:
         "height": frame.height,
         "frame": frame.number,
         "focus": frame.focus,
-        "note": "row number, then '|', then the row; x is the column within the row (0-based)",
+        "cursor": list(frame.cursor) if frame.cursor else None,
+        "note": "row number, then '|', then the row; x is the column within the row (0-based); "
+                "'_' at the cursor position is the drawn cursor, not text",
     }
 
 

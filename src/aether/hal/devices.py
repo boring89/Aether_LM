@@ -36,6 +36,7 @@ class Frame:
     number: int               # increases whenever the picture may have changed
     lines: tuple[str, ...] = ()
     focus: str = ""           # the foreground app, when the driver knows it
+    cursor: tuple[int, int] | None = None   # (x, y) of the text cursor, when there is one
     timestamp: float = field(default_factory=time.time)
 
     def text(self) -> str:
@@ -44,7 +45,14 @@ class Frame:
     def as_dict(self) -> dict:
         data = asdict(self)
         data["lines"] = list(self.lines)
+        data["cursor"] = list(self.cursor) if self.cursor else None
         return data
+
+
+def frame_from(raw: dict) -> Frame:
+    cursor = raw.get("cursor")
+    return Frame("text", raw["width"], raw["height"], raw["frame"], tuple(raw["lines"]), raw.get("app", ""),
+                 tuple(cursor) if cursor else None)
 
 
 class Driver(Protocol):
@@ -84,8 +92,7 @@ class HabitatDriver:
             raise DeviceError(exc.code, str(exc)) from exc
 
     def capture(self) -> Frame:
-        raw = self._call("display.capture")
-        return Frame("text", raw["width"], raw["height"], raw["frame"], tuple(raw["lines"]), raw.get("app", ""))
+        return frame_from(self._call("display.capture"))
 
     def key(self, key: str) -> None:
         check_key(key)
@@ -138,8 +145,7 @@ class SimulatedDriver:
                 raise DeviceError(exc.code, str(exc)) from exc
 
     def capture(self) -> Frame:
-        raw = self._run(self.desktop.capture)
-        return Frame("text", raw["width"], raw["height"], raw["frame"], tuple(raw["lines"]), raw.get("app", ""))
+        return frame_from(self._run(self.desktop.capture))
 
     def key(self, key: str) -> None:
         check_key(key)

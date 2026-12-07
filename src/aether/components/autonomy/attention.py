@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from ...core import AbstractComponent, DataHandle
 
@@ -25,9 +25,17 @@ class Rule:
     goal: str
     priority: int = 5
     context: str = ""
+    when: Callable[[Mapping], bool] | None = None   # extra condition on the event's value
 
-    def matches(self, name: str) -> bool:
-        return fnmatchcase(name, self.pattern)
+    def matches(self, name: str, value: Any = None) -> bool:
+        if not fnmatchcase(name, self.pattern):
+            return False
+        if self.when is None:
+            return True
+        try:
+            return bool(self.when(value))
+        except (KeyError, TypeError, ValueError):
+            return False
 
     def proposal(self, name: str, value: Any) -> dict:
         fields = dict(value) if isinstance(value, Mapping) else {"value": value}
@@ -61,6 +69,13 @@ DEFAULT_RULES = (
         priority=2,
         context="{transcript}",
     ),
+    Rule(
+        "Eye.Event",
+        "螢幕上出現了重要狀況：「{summary}」。先用 Eye.Describe 看清楚現在的畫面，"
+        "再用 Memory.Store 記下發生了什麼、在哪個 app、可能的原因（kind 用 event）。不要操作畫面。",
+        priority=6,
+        when=lambda value: value["importance"] >= 0.8,
+    ),
 )
 
 
@@ -79,7 +94,7 @@ class Attention(AbstractComponent):
 
     def on_data(self, handle: DataHandle):
         for rule in self.rules:
-            if not rule.matches(handle.name):
+            if not rule.matches(handle.name, handle.value):
                 continue
             try:
                 proposal = rule.proposal(handle.name, handle.value)

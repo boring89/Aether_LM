@@ -139,6 +139,8 @@ class Desktop:
         self.status = "ready"
         self.frame = 0
         self.listing: list[str] = []
+        self.cursor: tuple[int, int] | None = None
+        self._last_lines: list[str] | None = None
 
     # --- rendering ---------------------------------------------------
 
@@ -154,6 +156,7 @@ class Desktop:
         return spans
 
     def lines(self) -> list[str]:
+        self.cursor = None
         body: list[str] = []
         if self.app == "Notes":
             body.append(f"Notes - {self.document}")
@@ -163,7 +166,8 @@ class Desktop:
                     body.append(raw[: self.width])
                     raw = raw[self.width:]
                 body.append(raw)
-            body[-1] = body[-1] + "_"  # cursor
+            body[-1] = body[-1] + "_"  # drawn cursor; its position is also reported
+            self.cursor = (len(body[-1]) - 1, len(body))  # row: task bar + body index
         else:
             self.listing = [e for e in self.files.list(".")["entries"] if not e.endswith("/")]
             body.append("Files - click a file to open it in Notes")
@@ -171,14 +175,22 @@ class Desktop:
             body.extend(f"  {name}" for name in self.listing)
 
         rows = [self._taskbar()] + body
+        if self.cursor is not None and (self.cursor[1] >= self.height - 1 or self.cursor[0] >= self.width):
+            self.cursor = None  # scrolled or wrapped off the visible area
         rows = rows[: self.height - 1]
         rows += [""] * (self.height - 1 - len(rows))
         rows.append(f"status: {self.status}")
         return [row[: self.width].ljust(self.width) for row in rows]
 
     def capture(self) -> dict:
+        lines = self.lines()
+        if lines != self._last_lines:
+            # The picture changed without input (e.g. a file appeared in Files): a new frame.
+            if self._last_lines is not None:
+                self.frame += 1
+            self._last_lines = lines
         return {"width": self.width, "height": self.height, "frame": self.frame, "app": self.app,
-                "lines": self.lines()}
+                "lines": lines, "cursor": list(self.cursor) if self.cursor else None}
 
     # --- input -------------------------------------------------------
 
@@ -197,7 +209,10 @@ class Desktop:
             self.text = self.text[:-1]
         elif key == "Ctrl+S":
             data = base64.b64encode(self.text.encode("utf-8")).decode("ascii")
-            self.files.write(self.document, data)
+            try:
+                self.files.write(self.document, data)
+            except (Fault, OSError) as exc:
+                return self._changed(f"error: could not save {self.document}: {exc}")
             return self._changed(f"saved {self.document}")
         elif key == "Ctrl+N":
             self.text, self.document = "", f"note-{int(time.time())}.txt"
