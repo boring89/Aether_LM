@@ -23,6 +23,8 @@ class ToolCall:
 class ModelReply:
     content: str = ""
     tool_calls: tuple[ToolCall, ...] = field(default_factory=tuple)
+    #: backend-specific numbers, e.g. llama-server "usage" and "timings"
+    stats: dict[str, Any] = field(default_factory=dict)
 
 
 class ModelBackend(Protocol):

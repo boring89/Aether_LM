@@ -7,6 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md).
+Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 
 ## Status
 

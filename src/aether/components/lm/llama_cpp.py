@@ -6,6 +6,7 @@ Tool calling needs llama-server started with ``--jinja``.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import requests
@@ -44,7 +45,9 @@ class LlamaCppModel:
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelError(f"unexpected response: {data!r}") from exc
 
-        return parse_message(message)
+        reply = parse_message(message)
+        stats = {key: data[key] for key in ("usage", "timings", "model") if key in data}
+        return replace(reply, stats=stats) if stats else reply
 
 
 def parse_message(message: dict) -> ModelReply:
