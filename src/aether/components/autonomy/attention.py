@@ -14,6 +14,12 @@ from fnmatch import fnmatchcase
 from typing import Any, Callable, Mapping
 
 from ...core import AbstractComponent, DataHandle
+from ...perception.router import media_kind
+
+
+def _not_media(value) -> bool:
+    """Images and recordings go to Perception (M10), which needs no LLM task."""
+    return media_kind(value["path"]) is None
 
 
 PROPOSE = "Tasks.Propose"
@@ -58,12 +64,14 @@ DEFAULT_RULES = (
         "讀取 workspace 中新加入的檔案 {path}，然後用 Memory.Store 存一則摘要（kind 用 summary）。"
         "摘要以「檔案 {path}：」開頭，寫出重點：主題、人、時間、數字、待辦。",
         priority=5,
+        when=_not_media,
     ),
     Rule(
         "Workspace.FileChanged",
         "workspace 中的檔案 {path} 內容有更新。讀取它，然後用 Memory.Store 存一則新的摘要（kind 用 summary），"
         "以「檔案 {path}（更新）：」開頭。",
         priority=4,
+        when=_not_media,
     ),
     Rule(
         "Reflection.Due",

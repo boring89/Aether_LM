@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m9.md](docs/m9.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m9.md](docs/m9.md), [docs/m10.md](docs/m10.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -86,6 +86,18 @@ gateway:
 
 Internal work stays offline.
 
+Milestone 10 (Multimodal Cognition) is implemented and tested. Images and
+recordings are perceived on-device:
+
+- macOS Vision OCR;
+- Whisper for speech;
+- an energy detector for silence;
+- OCR plus the Eye's rules for pixel screenshots.
+
+Qwen's vision is the fallback. On a locally generated corpus, 91% of
+perception work needed no LLM. New media in the workspace goes straight into
+memory with no LLM task.
+
 ## Layout
 
 ```text
@@ -104,6 +116,7 @@ src/aether/
 ├── eye/                  perception: analyzer, scene diff, importance, Eye component
 ├── body/                 acting: PID pointer control, verified actions, Body component
 ├── network/              gateway: firewall, DNS control, read-only fetch, Network component
+├── perception/           Vision OCR (Swift helper), Whisper, router, pixel screens, Perception
 ├── components/           actual components
 │   ├── lm/               AetherLM + model backends (llama.cpp)
 │   ├── lm/cognition.py   Cognition: runs internal tasks; toolloop.py is shared
@@ -120,6 +133,7 @@ src/aether/
 ├── examples/m7.py        the model completes a GUI task on a world that drops input
 ├── examples/m8.py        mail arrives in the closed world; Aether acts on it or refuses
 ├── examples/m9.py        chat reads the web; the gateway refuses the host and the LAN
+├── examples/m10.py       images and speech become memory on-device; the LLM only for pictures
 ├── evals/                model evaluation; world_eval.py scores autonomous work in the world
 ├── app/application.py    default wiring and security policy
 └── main.py               CLI
@@ -145,7 +159,7 @@ PYTHONPATH=src .venv/bin/python -m aether.examples.m1
 Both of the following need `llama-server` on port 8080, started with `--jinja` for tool calling:
 
 ```bash
-llama-server -m ~/models/Qwen3.5-9B-Q4_K_M.gguf --jinja -c 16384 --port 8080
+llama-server -m ~/models/Qwen3.5-9B-Q4_K_M.gguf --mmproj ~/models/mmproj-Qwen3.5-9B-F16.gguf --jinja -c 16384 --port 8080
 ```
 
 M2 demo (temporary data, does not touch `data/`):

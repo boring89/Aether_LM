@@ -35,8 +35,8 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 
 | | Name | Goal | Contents | Done when | Status |
 |---|---|---|---|---|---|
-| M10 | Multimodal Cognition | perception without the LLM | vision, audio, OCR, classifiers, predictors, router | most perception work needs no LLM | ⬜ next |
-| M11 | Modular Cognition | the LLM is no longer the whole brain | small NN modules, MoE-like routing, bandwidth control | the LLM only handles high-level language and reasoning | ⬜ |
+| M10 | Multimodal Cognition | perception without the LLM | vision, audio, OCR, classifiers, predictors, router | most perception work needs no LLM | ✅ runtime-v2 ([m10.md](m10.md)); 91% LLM-free on a local corpus |
+| M11 | Modular Cognition | the LLM is no longer the whole brain | small NN modules, MoE-like routing, bandwidth control | the LLM only handles high-level language and reasoning | ⬜ next |
 | M12 | Persistent Memory | long-term memory | vector DB, episodic and semantic memory, compression, decay, importance | stores and retrieves its own history over the long term | ⬜ |
 | M13 | Cognitive Learning | continual learning | reward, prediction error, module training, behaviour adaptation | improves behaviour from experience, not just longer prompts | ⬜ |
 

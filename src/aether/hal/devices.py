@@ -30,7 +30,7 @@ KEYS = ("Enter", "Backspace", "Ctrl+S", "Ctrl+N")  # plus any single character
 
 @dataclass(frozen=True)
 class Frame:
-    kind: str                 # "text" (lines) or, later, "pixels"
+    kind: str                 # "text" (lines) or "pixels" (image, M10)
     width: int
     height: int
     number: int               # increases whenever the picture may have changed
@@ -39,6 +39,7 @@ class Frame:
     cursor: tuple[int, int] | None = None   # (x, y) of the text cursor, when there is one
     pointer: tuple[int, int] | None = None  # (x, y) of the mouse pointer, when the world has one
     timestamp: float = field(default_factory=time.time)
+    image: bytes | None = None                # PNG bytes when kind == "pixels"
 
     def text(self) -> str:
         return "\n".join(line.rstrip() for line in self.lines)
@@ -48,6 +49,7 @@ class Frame:
         data["lines"] = list(self.lines)
         data["cursor"] = list(self.cursor) if self.cursor else None
         data["pointer"] = list(self.pointer) if self.pointer else None
+        data["image"] = len(self.image) if self.image else None  # bytes stay out of JSON
         return data
 
 

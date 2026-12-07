@@ -11,7 +11,7 @@ STORE = "Memory.Store"
 SEARCH = "Memory.Search"
 STORED = "Memory.Stored"
 
-KINDS = ("note", "fact", "summary", "preference", "event")
+KINDS = ("note", "fact", "summary", "preference", "event", "perception")
 
 
 class Memory(AbstractComponent):

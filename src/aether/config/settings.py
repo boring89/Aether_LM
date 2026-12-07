@@ -35,3 +35,9 @@ WORKSPACE_INDEX = DATA_DIR / "workspace_index.json"
 
 # The only directory the FileSystem component may read.
 WORKSPACE_DIR = Path(os.environ.get("AETHER_WORKSPACE", DATA_DIR / "workspace"))
+
+# M10: perception without the LLM
+MODELS_DIR = Path(os.environ.get("AETHER_MODELS_DIR", Path.home() / "models"))
+WHISPER_MODEL = Path(os.environ.get("AETHER_WHISPER_MODEL", MODELS_DIR / "ggml-base.bin"))
+WHISPER_CLI = os.environ.get("AETHER_WHISPER_CLI", "whisper-cli")
+VISION_BIN = Path(os.environ.get("AETHER_VISION_BIN", DATA_DIR / "bin" / "aether-vision"))

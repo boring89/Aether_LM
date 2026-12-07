@@ -20,6 +20,10 @@ world, with a checkpoint of the habitat before each task.
 
 Network (M9, ``network=True``): a read-only gateway with firewall and DNS
 control. Only chat may use it; internal identities stay offline.
+
+Perception (M10, on by default): images and recordings are read on-device
+(Vision OCR and classification, Whisper); the LLM only when they are not
+enough. New media in the workspace goes to memory with no LLM task.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from aether.habitat import Habitat, HabitatComponent, Limits
 from aether.body import Body
 from aether.eye import Eye
 from aether.network import Firewall, Gateway, Network
+from aether.perception import Perception, PerceptionRouter
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, BudgetRule, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
@@ -110,6 +115,13 @@ def default_policy() -> Policy:
         # stays offline, so memory and files cannot leak out through URLs on their own.
         .allow("AetherLM", Operation.EXEC, "Network.*")
         .allow("User", Operation.EXEC, "Network.Status")
+        # perception (M10): local and read-only, so chat and internal work may both use it
+        .allow("AetherLM", Operation.EXEC, "Perception.*")
+        .allow("Cognition", Operation.EXEC, "Perception.Look")
+        .allow("Cognition", Operation.EXEC, "Perception.Listen")
+        .allow("User", Operation.EXEC, "Perception.Stats")
+        .allow("Perception", Operation.READ, "Workspace.FileAdded")
+        .allow("Perception", Operation.EXEC, "Memory.Store")
     )
 
 
@@ -137,6 +149,7 @@ class Application:
         task_timeout: float = 300.0,
         operator_rounds: int = 14,
         network: bool | Gateway = False,
+        perception: bool | PerceptionRouter = True,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
@@ -159,6 +172,7 @@ class Application:
             audit=AuditLog(audit_path),
             filters=(
                 PathFilter("FileSystem.*"),
+                PathFilter("Perception.*"),
                 SizeFilter("FileSystem.WriteFile", "content", 100_000),
                 SizeFilter("Keyboard.Type", "text", 1_000),
                 SizeFilter("Body.Type", "text", 1_000),
@@ -208,6 +222,12 @@ class Application:
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]
+
+        self.perception: Perception | None = None
+        if perception:
+            router = perception if isinstance(perception, PerceptionRouter) else PerceptionRouter()
+            self.perception = Perception(self.filesystem.backend.read_bytes, router)
+            components.append(self.perception)
 
         self.network: Network | None = None
         if network:

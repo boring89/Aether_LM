@@ -64,6 +64,7 @@ class AetherLMTest(unittest.TestCase):
         self.assertEqual(tool_names, {
             "FileSystem__ReadFile", "FileSystem__ListDir", "FileSystem__WriteFile", "FileSystem__DeleteFile",
             "FileSystem__Rollback", "FileSystem__Journal", "Memory__Store", "Memory__Search",
+            "Perception__Look", "Perception__Listen", "Perception__Stats",
         })
 
         tool_message = model.calls[1]["messages"][-1]
