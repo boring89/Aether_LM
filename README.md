@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -56,6 +56,12 @@ continuously:
 - important events (such as an error on screen) become internal tasks,
   without any user input.
 
+Milestone 7 (Body) is implemented and tested. Aether acts through verified
+actions: the pointer is steered by PID on its observed position, and every
+click, key and character is checked on screen and retried if it was lost. On
+a world that drops 15% of input, a four-step GUI task succeeds 100% of the
+time, against 12% when acting without checking.
+
 ## Layout
 
 ```text
@@ -72,6 +78,7 @@ src/aether/
 ├── habitat/              sandboxed world: server.py (inside), host.py, component
 ├── hal/                  body: Frame, drivers (habitat, simulated), Screen/Keyboard/Mouse
 ├── eye/                  perception: analyzer, scene diff, importance, Eye component
+├── body/                 acting: PID pointer control, verified actions, Body component
 ├── components/           actual components
 │   ├── lm/               AetherLM + model backends (llama.cpp)
 │   ├── lm/cognition.py   Cognition: runs internal tasks; toolloop.py is shared
@@ -85,6 +92,7 @@ src/aether/
 ├── examples/m3.py        Safety Core with a real model: injection, approval, rollback
 ├── examples/m5.py        the model operates the desktop through the HAL
 ├── examples/m6.py        an error on screen becomes a task without user input
+├── examples/m7.py        the model completes a GUI task on a world that drops input
 ├── evals/                model evaluation on Aether's own tasks
 ├── app/application.py    default wiring and security policy
 └── main.py               CLI

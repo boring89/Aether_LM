@@ -37,6 +37,7 @@ class Frame:
     lines: tuple[str, ...] = ()
     focus: str = ""           # the foreground app, when the driver knows it
     cursor: tuple[int, int] | None = None   # (x, y) of the text cursor, when there is one
+    pointer: tuple[int, int] | None = None  # (x, y) of the mouse pointer, when the world has one
     timestamp: float = field(default_factory=time.time)
 
     def text(self) -> str:
@@ -46,13 +47,15 @@ class Frame:
         data = asdict(self)
         data["lines"] = list(self.lines)
         data["cursor"] = list(self.cursor) if self.cursor else None
+        data["pointer"] = list(self.pointer) if self.pointer else None
         return data
 
 
 def frame_from(raw: dict) -> Frame:
-    cursor = raw.get("cursor")
-    return Frame("text", raw["width"], raw["height"], raw["frame"], tuple(raw["lines"]), raw.get("app", ""),
-                 tuple(cursor) if cursor else None)
+    cursor, pointer = raw.get("cursor"), raw.get("pointer")
+    return Frame(kind="text", width=raw["width"], height=raw["height"], number=raw["frame"],
+                 lines=tuple(raw["lines"]), focus=raw.get("app", ""),
+                 cursor=tuple(cursor) if cursor else None, pointer=tuple(pointer) if pointer else None)
 
 
 class Driver(Protocol):
@@ -64,6 +67,8 @@ class Driver(Protocol):
     def key(self, key: str) -> None: ...
     def type(self, text: str) -> None: ...
     def click(self, x: int, y: int) -> None: ...
+    def move(self, dx: int, dy: int) -> tuple[int, int]: ...   # relative; returns where the pointer is
+    def button(self) -> None: ...                              # click where the pointer is
 
 
 def check_key(key: str) -> None:
@@ -104,19 +109,28 @@ class HabitatDriver:
     def click(self, x: int, y: int) -> None:
         self._call("hid.click", x=x, y=y)
 
+    def move(self, dx: int, dy: int) -> tuple[int, int]:
+        return tuple(self._call("hid.move", dx=dx, dy=dy)["pointer"])
+
+    def button(self) -> None:
+        self._call("hid.button")
+
 
 class SimulatedDriver:
     """An in-process world with the same desktop, for tests and dry runs.
 
     ``latency`` delays every operation; ``drop_rate`` makes input events get
-    lost (the call succeeds, nothing happens), like a flaky device. Both let
-    the layers above be tested against imperfect hardware.
+    lost (the call succeeds, nothing happens), like a flaky device;
+    ``pointer_noise`` scales each relative move by a random error (0.3 means
+    up to ±30%), like mouse acceleration. They let the layers above be tested
+    against imperfect hardware.
     """
 
     name = "simulated"
 
     def __init__(self, root: str | Path | None = None, width: int = 64, height: int = 20,
-                 latency: float = 0.0, drop_rate: float = 0.0, seed: int | None = None):
+                 latency: float = 0.0, drop_rate: float = 0.0, seed: int | None = None,
+                 pointer_noise: float = 0.0):
         from aether.habitat.server import Desktop, Fault, Files
 
         self._fault = Fault
@@ -128,6 +142,7 @@ class SimulatedDriver:
         self.desktop = Desktop(self.files, width, height)
         self.latency = latency
         self.drop_rate = drop_rate
+        self.pointer_noise = pointer_noise
         self._random = random.Random(seed)
         self._lock = threading.Lock()
         self.dropped = 0
@@ -157,3 +172,13 @@ class SimulatedDriver:
 
     def click(self, x: int, y: int) -> None:
         self._run(self.desktop.click, x, y, input_event=True)
+
+    def move(self, dx: int, dy: int) -> tuple[int, int]:
+        if self.pointer_noise:
+            dx = round(dx * (1 + self._random.uniform(-self.pointer_noise, self.pointer_noise)))
+            dy = round(dy * (1 + self._random.uniform(-self.pointer_noise, self.pointer_noise)))
+        self._run(self.desktop.move, dx, dy, input_event=True)
+        return tuple(self.desktop.pointer)
+
+    def button(self) -> None:
+        self._run(self.desktop.button, input_event=True)

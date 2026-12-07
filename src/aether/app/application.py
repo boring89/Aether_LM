@@ -29,6 +29,7 @@ from aether.components.ui import INPUT, UserInterface
 from aether.config import settings
 from aether.core import AetherCore
 from aether.habitat import Habitat, HabitatComponent, Limits
+from aether.body import Body
 from aether.eye import Eye
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
@@ -55,10 +56,10 @@ def default_policy() -> Policy:
         .allow("User", Operation.EXEC, "FileSystem.Journal")
         .allow("User", Operation.EXEC, "Habitat.*")
         .allow("AetherLM", Operation.EXEC, "Habitat.*")
-        # the body (M5): chat may look and act, internal work may only look
+        # the body: chat acts through verified Body actions (M7), not raw devices (M5);
+        # internal work may only look
         .allow("AetherLM", Operation.EXEC, "Screen.Capture")
-        .allow("AetherLM", Operation.EXEC, "Keyboard.*")
-        .allow("AetherLM", Operation.EXEC, "Mouse.*")
+        .allow("AetherLM", Operation.EXEC, "Body.*")
         .allow("Cognition", Operation.EXEC, "Screen.Capture")
         # perception (M6)
         .allow("Eye", Operation.READ, "Screen.Current.Frame")
@@ -131,6 +132,7 @@ class Application:
                 PathFilter("FileSystem.*"),
                 SizeFilter("FileSystem.WriteFile", "content", 100_000),
                 SizeFilter("Keyboard.Type", "text", 1_000),
+                SizeFilter("Body.Type", "text", 1_000),
                 OverwriteFilter(workspace),
             ),
             budgets=Budgets(DEFAULT_BUDGETS),
@@ -165,9 +167,11 @@ class Application:
         self.driver: Driver | None = body
         self.devices = build_devices(body) if body is not None else []
         self.eye: Eye | None = None
+        self.body: Body | None = None
         if body is not None:
             self.eye = Eye()
-            self.devices.append(self.eye)
+            self.body = Body(body)
+            self.devices += [self.eye, self.body]
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]

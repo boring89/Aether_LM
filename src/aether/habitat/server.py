@@ -138,6 +138,7 @@ class Desktop:
         self.document = "untitled.txt"
         self.status = "ready"
         self.frame = 0
+        self.pointer = [width // 2, height // 2]
         self.listing: list[str] = []
         self.cursor: tuple[int, int] | None = None
         self._last_lines: list[str] | None = None
@@ -190,7 +191,8 @@ class Desktop:
                 self.frame += 1
             self._last_lines = lines
         return {"width": self.width, "height": self.height, "frame": self.frame, "app": self.app,
-                "lines": lines, "cursor": list(self.cursor) if self.cursor else None}
+                "lines": lines, "cursor": list(self.cursor) if self.cursor else None,
+                "pointer": list(self.pointer)}
 
     # --- input -------------------------------------------------------
 
@@ -228,9 +230,20 @@ class Desktop:
             self.key("Enter" if char == "\n" else char)
         return {"frame": self.frame}
 
+    def move(self, dx: int, dy: int) -> dict:
+        """Relative pointer motion, clamped to the screen (like a real mouse)."""
+        self.pointer = [min(max(self.pointer[0] + int(dx), 0), self.width - 1),
+                        min(max(self.pointer[1] + int(dy), 0), self.height - 1)]
+        return {"pointer": list(self.pointer)}
+
+    def button(self) -> dict:
+        """Press the button wherever the pointer is."""
+        return self.click(*self.pointer)
+
     def click(self, x: int, y: int) -> dict:
         if not (0 <= x < self.width and 0 <= y < self.height):
             raise Fault("OUT_OF_BOUNDS", f"({x}, {y}) is off screen")
+        self.pointer = [x, y]
         if y == 0:
             for start, end, name in self._tab_spans():
                 if start <= x < end:
@@ -288,6 +301,8 @@ def main() -> int:
         "hid.key": desktop.key,
         "hid.type": desktop.type,
         "hid.click": desktop.click,
+        "hid.move": desktop.move,
+        "hid.button": desktop.button,
     }
     if args.allow_probe:
         ops["probe"] = probe

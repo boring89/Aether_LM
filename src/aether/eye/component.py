@@ -42,9 +42,11 @@ class FrameBuffer:
 
 
 def _frame(value) -> Frame:
-    cursor = value.get("cursor")
-    return Frame(value["kind"], value["width"], value["height"], value["number"], tuple(value["lines"]),
-                 value.get("focus", ""), tuple(cursor) if cursor else None, value.get("timestamp", time.time()))
+    cursor, pointer = value.get("cursor"), value.get("pointer")
+    return Frame(kind=value["kind"], width=value["width"], height=value["height"], number=value["number"],
+                 lines=tuple(value["lines"]), focus=value.get("focus", ""),
+                 cursor=tuple(cursor) if cursor else None, pointer=tuple(pointer) if pointer else None,
+                 timestamp=value.get("timestamp", time.time()))
 
 
 class Eye(AbstractComponent):

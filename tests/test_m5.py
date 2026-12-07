@@ -192,8 +192,13 @@ class ApplicationBodyTest(unittest.TestCase):
                 ModelReply("Saved a note."),
             ],
         )
+        from aether.app.application import default_policy
+
+        policy = default_policy()  # raw devices are not granted to chat by default since M7
+        policy.allow("AetherLM", Operation.EXEC, "Keyboard.*", "Mouse.*")
         with tempfile.TemporaryDirectory() as tmp:
-            app = Application(model, workspace=Path(tmp) / "ws", data_dir=":memory:", body="simulated", autonomy=True)
+            app = Application(model, workspace=Path(tmp) / "ws", data_dir=":memory:", body="simulated",
+                              autonomy=True, policy=policy)
             with app:
                 reply = app.chat("write 'buy milk' in Notes and save it", timeout=5)
                 actions = list(app.ui.last_actions)
