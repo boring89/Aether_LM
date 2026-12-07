@@ -1,11 +1,11 @@
-from aether.models.llama_cpp import LlamaCppModel
-from aether.memory import ConversationMemory
+from aether.components.lm.llama_cpp import LlamaCppModel
+from aether.components.memory import ConversationMemory
 from aether.core.agent import Agent
 
 from aether.config.settings import MODEL_URL
 
-from aether.tools.registry import ToolRegistry
-from aether.tools.filesystem import ReadFileTool
+from aether.components.tools.registry import ToolRegistry
+from aether.components.tools.filesystem import ReadFileTool
 
 
 class Application:

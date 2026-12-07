@@ -87,7 +87,7 @@ logs/
 # =====================================
 
 # Local LLM models
-models/
+/models/
 
 *.gguf
 *.bin

@@ -1,6 +1,3 @@
-from aether.tools.registry import ToolRegistry
-from aether.tools.filesystem import ReadFileTool
-
 class Agent:
 
     def __init__(
