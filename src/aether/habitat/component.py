@@ -1,4 +1,9 @@
-"""Habitat component: lifecycle, limits and snapshots of the sandboxed world (M4)."""
+"""Habitat component: lifecycle, limits and snapshots of the sandboxed world (M4).
+
+M8: ``Habitat.Checkpoint`` snapshots the world as ``task-<id>`` before an
+autonomous task acts in it, keeping the most recent ``keep_checkpoints``.
+Any of them can be restored with ``Habitat.Restore`` (HIGH: user approval).
+"""
 
 from __future__ import annotations
 
@@ -18,9 +23,10 @@ class HabitatComponent(AbstractComponent):
     name = "Habitat"
     tick_interval = 1.0
 
-    def __init__(self, habitat: Habitat, max_restarts_per_hour: int = 3):
+    def __init__(self, habitat: Habitat, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5):
         super().__init__()
         self.habitat = habitat
+        self.keep_checkpoints = keep_checkpoints
         self.max_restarts_per_hour = max_restarts_per_hour
         self._restarts: deque[float] = deque()
         self._given_up = False
@@ -33,6 +39,8 @@ class HabitatComponent(AbstractComponent):
         dmz.capability("Habitat.Snapshots", None, "List habitat snapshots", Risk.LOW)
         dmz.capability("Habitat.Restore", Schema.struct(name=name),
                        "Replace the whole habitat with a snapshot (discards later changes)", Risk.HIGH)
+        dmz.capability("Habitat.Checkpoint", Schema.struct(task_id=int),
+                       "Snapshot the world as task-<id> before a task acts in it", Risk.LOW)
         dmz.capability("Habitat.Status", None, "Habitat state and resource use", Risk.LOW)
 
     def on_initialize(self):
@@ -83,6 +91,15 @@ class HabitatComponent(AbstractComponent):
     def _publish(self) -> None:
         self.push(STATUS, self.status())
 
+    def _checkpoint(self, task_id: int) -> Result:
+        name = f"task-{task_id}"
+        self.habitat.snapshot(name)
+        ours = sorted((n for n in self.habitat.snapshots() if n.startswith("task-") and n[5:].isdigit()),
+                      key=lambda n: int(n[5:]))
+        for old in ours[: max(0, len(ours) - self.keep_checkpoints)]:
+            self.habitat.drop_snapshot(old)
+        return Result.completed(source=self.name, message=f"checkpoint {name}", value={"snapshot": name})
+
     def on_request(self, name, params):
         try:
             if name == "Habitat.Status":
@@ -92,6 +109,8 @@ class HabitatComponent(AbstractComponent):
             if name == "Habitat.Snapshot":
                 self.habitat.snapshot(params["name"])
                 return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
+            if name == "Habitat.Checkpoint":
+                return self._checkpoint(params["task_id"])
             if name == "Habitat.Restore":
                 self.habitat.restore(params["name"])
                 self._given_up = False

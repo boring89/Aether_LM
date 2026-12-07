@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -62,6 +62,18 @@ click, key and character is checked on screen and retried if it was lost. On
 a world that drops 15% of input, a four-step GUI task succeeds 100% of the
 time, against 12% when acting without checking.
 
+Milestone 8 (Controlled World) is implemented and tested. The sandboxed
+habitat is a closed world with Notes, Files and Mail apps, where Aether works
+on its own:
+
+- a mail arriving from outside, or a `/mission` from the user, becomes a task
+  for the Operator, an identity that may only look (Eye) and act through
+  verified Body actions;
+- the world is checkpointed before each task;
+- hostile mail is refused.
+
+`python -m aether.evals.world_eval` scores this on the world's own state.
+
 ## Layout
 
 ```text
@@ -93,7 +105,8 @@ src/aether/
 ├── examples/m5.py        the model operates the desktop through the HAL
 ├── examples/m6.py        an error on screen becomes a task without user input
 ├── examples/m7.py        the model completes a GUI task on a world that drops input
-├── evals/                model evaluation on Aether's own tasks
+├── examples/m8.py        mail arrives in the closed world; Aether acts on it or refuses
+├── evals/                model evaluation; world_eval.py scores autonomous work in the world
 ├── app/application.py    default wiring and security policy
 └── main.py               CLI
 ```

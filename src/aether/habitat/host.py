@@ -314,6 +314,11 @@ class Habitat:
             shutil.copytree(self.root, target, symlinks=True)
         return target
 
+    def drop_snapshot(self, name: str) -> None:
+        _check_name(name)
+        with self._lock:
+            shutil.rmtree(self.snapshot_dir / name, ignore_errors=True)
+
     def snapshots(self) -> list[str]:
         if not self.snapshot_dir.is_dir():
             return []

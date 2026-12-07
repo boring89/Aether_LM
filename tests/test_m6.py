@@ -39,7 +39,7 @@ class AnalyzerTest(unittest.TestCase):
         self.assertEqual((scene.app, scene.title, scene.status), ("Notes", "untitled.txt", "ready"))
         self.assertEqual(scene.body, ("snake_case_name", "second"))  # cursor removed, underscores kept
         tabs = [(e.text, e.x, e.selected) for e in scene.elements if e.kind == "tab"]
-        self.assertEqual(tabs, [("Notes", 1, True), ("Files", 9, False)])
+        self.assertEqual(tabs, [("Notes", 1, True), ("Files", 9, False), ("Mail", 17, False)])
 
         self.driver.key("Ctrl+S")
         self.driver.files.write("b.txt", base64.b64encode(b"x").decode())

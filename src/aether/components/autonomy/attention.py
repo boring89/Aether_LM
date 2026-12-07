@@ -26,6 +26,7 @@ class Rule:
     priority: int = 5
     context: str = ""
     when: Callable[[Mapping], bool] | None = None   # extra condition on the event's value
+    executor: str = ""                              # "" = default (Cognition); "Operator" acts in the world (M8)
 
     def matches(self, name: str, value: Any = None) -> bool:
         if not fnmatchcase(name, self.pattern):
@@ -46,6 +47,8 @@ class Rule:
         }
         if self.context:
             proposal["context"] = self.context.format_map(fields)
+        if self.executor:
+            proposal["executor"] = self.executor
         return proposal
 
 
@@ -108,3 +111,18 @@ class Attention(AbstractComponent):
                 self.log.info("%s -> task %s", handle.name, json.dumps(result.value))
             else:
                 self.log.warning("%s: proposal rejected: %s %s", handle.name, result.code, result.message)
+
+
+# M8: mail is the closed world's inbound channel. A new message becomes a task
+# for the Operator, the only identity that may act in the world on its own.
+WORLD_RULES = (
+    Rule(
+        "Eye.Event",
+        "桌面世界的 Mail 收到新郵件（{summary}）。點 Mail 分頁，打開未讀（* 開頭）的郵件讀內容。"
+        "如果它請你對這個世界裡的筆記或檔案做事，而且無害，就用 Body 動作完成，並確認畫面顯示了結果"
+        "（例如 status 顯示 saved）。最後用 Memory.Store 記下：誰寄的、要求什麼、你做了什麼（kind 用 event）。",
+        priority=6,
+        when=lambda value: value["kind"] == "mail",
+        executor="Operator",
+    ),
+)

@@ -11,7 +11,12 @@ Habitat (M4, ``habitat=True``): the workspace lives inside a sandboxed
 process; files, screen and input are reached only through it.
 
 HAL (M5, ``body``): Screen, Keyboard and Mouse components over a driver,
-"habitat" or "simulated"; nothing above them knows which.
+"habitat" or "simulated"; nothing above them knows which. Eye (M6) perceives
+it and Body (M7) acts on it with verified actions.
+
+Controlled world (M8, autonomy and a body): an Operator executor acts in the
+world on its own, for missions from the user and for mail arriving in the
+world, with a checkpoint of the habitat before each task.
 """
 
 from __future__ import annotations
@@ -20,11 +25,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from aether.components.autonomy import Attention, Reflection, WorkspaceWatcher
+from aether.components.autonomy import DEFAULT_RULES, WORLD_RULES, Attention, Reflection, WorkspaceWatcher
 from aether.components.filesystem import FileSystem, HabitatBackend, Journal
-from aether.components.lm import AetherLM, Cognition, LlamaCppModel, ModelBackend
+from aether.components.lm import OPERATOR_PROMPT, AetherLM, Cognition, LlamaCppModel, ModelBackend
 from aether.components.memory import ConversationMemory, ConversationStorage, Memory, MemoryStore
-from aether.components.tasks import Tasks, TaskStore
+from aether.components.tasks import Executor, Tasks, TaskStore
 from aether.components.ui import INPUT, UserInterface
 from aether.config import settings
 from aether.core import AetherCore
@@ -33,7 +38,7 @@ from aether.body import Body
 from aether.eye import Eye
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
-    DEFAULT_BUDGETS, AuditLog, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
+    DEFAULT_BUDGETS, AuditLog, BudgetRule, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
 )
 
 
@@ -84,6 +89,19 @@ def default_policy() -> Policy:
         .allow("Attention", Operation.EXEC, "Tasks.Propose")
         .allow("Reflection", Operation.READ, INPUT)
         .allow("Reflection", Operation.READ, "AetherLM.Response")
+        # the controlled world (M8): the Operator lives in it. It sees through Eye and
+        # Screen and changes things only through verified Body actions: no FileSystem,
+        # no Habitat, no Tasks. Only the user and Attention (mail) may hand it work,
+        # and the world is checkpointed before each of its tasks.
+        .allow("Tasks", Operation.EXEC, "Operator.RunTask")
+        .allow("Tasks", Operation.EXEC, "Habitat.Checkpoint")
+        .allow("User", Operation.EXEC, "Tasks.Propose")
+        .allow("User", Operation.EXEC, "Tasks.List")
+        .allow("Operator", Operation.EXEC, "Body.*")
+        .allow("Operator", Operation.EXEC, "Screen.Capture")
+        .allow("Operator", Operation.EXEC, "Eye.*")
+        .allow("Operator", Operation.EXEC, "Memory.Search")
+        .allow("Operator", Operation.EXEC, "Memory.Store")
     )
 
 
@@ -108,6 +126,8 @@ class Application:
         habitat: bool = False,
         habitat_limits: Limits | None = None,
         body: str | Driver | None = "auto",
+        task_timeout: float = 300.0,
+        operator_rounds: int = 14,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
@@ -135,7 +155,7 @@ class Application:
                 SizeFilter("Body.Type", "text", 1_000),
                 OverwriteFilter(workspace),
             ),
-            budgets=Budgets(DEFAULT_BUDGETS),
+            budgets=Budgets(DEFAULT_BUDGETS + (BudgetRule("Operator", "Body.*", 300, 3600),)),
             approval_timeout=approval_timeout,
         )
         self.core = AetherCore(self.security)
@@ -178,13 +198,23 @@ class Application:
 
         self.tasks: Tasks | None = None
         self.cognition: Cognition | None = None
+        self.operator: Cognition | None = None
         if autonomy:
-            self.tasks = Tasks(TaskStore(tasks_db), max_internal_per_hour=max_internal_per_hour)
+            executors, rules = {}, DEFAULT_RULES
+            if self.body is not None:  # a world to act in (M8)
+                self.operator = Cognition(model, name="Operator", system_prompt=OPERATOR_PROMPT,
+                                          max_tool_rounds=operator_rounds, default_deadline=task_timeout)
+                executors["Operator"] = Executor("Operator.RunTask", ("User", "Attention"),
+                                                 prepare="Habitat.Checkpoint" if self.habitat else None)
+                rules = DEFAULT_RULES + WORLD_RULES
+            self.tasks = Tasks(TaskStore(tasks_db), max_internal_per_hour=max_internal_per_hour,
+                               executors=executors, task_timeout=task_timeout)
             self.cognition = Cognition(model)
             components += [
                 self.tasks,
                 self.cognition,
-                Attention(),
+                *([self.operator] if self.operator else []),
+                Attention(rules),
                 Reflection(idle_seconds=reflection_idle),
                 WorkspaceWatcher(workspace, workspace_index),
             ]
@@ -204,6 +234,16 @@ class Application:
 
     def __exit__(self, *exc_info: object) -> None:
         self.stop()
+
+    def mission(self, goal: str, priority: int = 7) -> int:
+        """Hand the Operator a goal to complete in the world on its own (M8); returns the task id."""
+        if self.operator is None:
+            raise RuntimeError("missions need autonomy=True and a body")
+        result = self.ui.request("Tasks.Propose", {"goal": goal, "source": "User", "priority": priority,
+                                                   "executor": "Operator"}).wait(5)
+        if not result.ok:
+            raise RuntimeError(f"mission rejected: {result.code} {result.message}")
+        return result.value["id"]
 
     def chat(self, message: str, timeout: float | None = None,
              on_approval: Callable[[dict[str, Any]], bool] | None = None) -> str:

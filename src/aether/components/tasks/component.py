@@ -9,13 +9,21 @@ a task. Tasks dispatches one task at a time, in priority order, to an
 executor capability (``Cognition.RunTask``), and only when the conversation
 is idle: user input always comes first. Internal tasks are also capped per
 hour; the cap delays them, it does not drop them.
+
+M8: a task may name an executor other than the default (``executor``:
+"Operator"). Each extra executor lists who may route work to it, so a
+component cannot hand a task to a more powerful identity than its own
+unless the policy here says so. An executor may also name a ``prepare``
+capability (the world's checkpoint) that must succeed before the task is
+dispatched; if it fails, the task fails without anything having acted.
 """
 
 from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Mapping
 
 from ...core import AbstractComponent, ComponentError, CoreError, DataHandle, Result, Schema, Ticket
 from ...security import Risk
@@ -36,7 +44,15 @@ QUEUE = "Tasks.Current.Queue"
 TASK_EVENT = Schema.struct(
     id=int, goal=str, source=str, status=str,
     result=Schema(str, optional=True),
+    executor=Schema(str, optional=True),
 )
+
+@dataclass(frozen=True)
+class Executor:
+    capability: str                     # e.g. "Operator.RunTask"
+    requesters: tuple[str, ...]         # who may route tasks to it
+    prepare: str | None = None          # called with {task_id} before dispatch; must succeed
+
 
 _EVENT_FOR = {
     TaskStatus.COMPLETED: COMPLETED,
@@ -54,6 +70,7 @@ class Tasks(AbstractComponent):
         store: TaskStore | None = None,
         *,
         executor: str = "Cognition.RunTask",
+        executors: Mapping[str, Executor] | None = None,
         busy_status: str = "AetherLM.Current.Status",
         user_input: str = "User.Input",
         user_requesters: tuple[str, ...] = ("User",),
@@ -67,6 +84,7 @@ class Tasks(AbstractComponent):
         super().__init__()
         self.store = store
         self.executor = executor
+        self.executors = dict(executors or {})
         self.busy_status = busy_status
         self.user_input = user_input
         self.user_requesters = user_requesters
@@ -96,6 +114,7 @@ class Tasks(AbstractComponent):
                 priority=Schema(int, minimum=0, maximum=10, optional=True, description="0-10, default 5"),
                 context=Schema(str, optional=True, description="Extra information for the executor"),
                 parent=Schema(int, optional=True, description="Id of the task this one is part of"),
+                executor=Schema(str, optional=True, description="Who runs it; default Cognition"),
             ),
             "Propose an internal task for Aether to run in the background",
         )
@@ -179,6 +198,12 @@ class Tasks(AbstractComponent):
                 return self.reject("TOO_DEEP", f"subtasks may nest at most {self.max_depth} deep")
 
         requester = self.requester or "unknown"
+        executor = params.get("executor", "")
+        if executor:
+            if executor not in self.executors:
+                return self.reject(ComponentError.NOT_FOUND, f"no executor {executor!r}")
+            if requester not in self.executors[executor].requesters:
+                return self.reject(CoreError.NO_PERMISSION, f"{requester} may not hand tasks to {executor}")
         record = self.store.create(
             goal,
             source=params.get("source", requester),
@@ -187,6 +212,7 @@ class Tasks(AbstractComponent):
             context=params.get("context", ""),
             parent=parent,
             depth=depth,
+            executor=executor,
         )
         self.log.info("task %d queued from %s: %s", record.id, record.source, _short(goal))
         self._emit(CREATED, record)
@@ -239,7 +265,15 @@ class Tasks(AbstractComponent):
         if record is None:
             return
 
-        ticket = self.request(self.executor, {
+        executor = self.executors.get(record.executor)
+        if executor is not None and executor.prepare:
+            prepared = self.request(executor.prepare, {"task_id": record.id}).wait(30)
+            if not prepared.ok:
+                self._finish(record, TaskStatus.FAILED,
+                             f"not started: {executor.prepare} failed ({prepared.code}: {prepared.message})")
+                return
+        capability = executor.capability if executor is not None else self.executor
+        ticket = self.request(capability, {
             "task_id": record.id,
             "goal": record.goal,
             "context": record.context,
@@ -297,6 +331,8 @@ class Tasks(AbstractComponent):
         payload = {"id": record.id, "goal": record.goal, "source": record.source, "status": str(record.status)}
         if record.result:
             payload["result"] = record.result
+        if record.executor:
+            payload["executor"] = record.executor
         self.push(name, payload)
 
     def _publish_queue(self) -> None:

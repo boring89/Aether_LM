@@ -126,7 +126,15 @@ class Motor:
         x, y = locate(self.driver.capture(), text, occurrence)
         return self.click_at(x, y, expect)
 
-    def press(self, key: str, expect: str | None = None) -> dict:
+    def press(self, key: str, expect: str | None = None, times: int = 1) -> dict:
+        attempts = 0
+        for _ in range(times - 1):  # key repeat: each press verified, only the last one checks `expect`
+            attempts += self._press_once(key, None)["attempts"]
+        outcome = self._press_once(key, expect)
+        outcome["attempts"] += attempts
+        return outcome
+
+    def _press_once(self, key: str, expect: str | None) -> dict:
         last = ""
         for attempt in range(1, self.attempts + 1):
             before = self.driver.capture()

@@ -9,6 +9,8 @@ from aether.infrastructure.logging import configure
 HELP = """commands:
   /health          component health (and components suspended by the watchdog)
   /tasks           recent internal tasks
+  /mission <goal>  hand the Operator a goal to complete in the desktop world on its own
+  /mail <from> | <subject> | <body>   deliver a mail into the world (as if from outside)
   /memory [query]  search long-term memory (recent memories without a query)
   /journal         recent changes to workspace files
   /rollback <id>   undo one change from the journal
@@ -81,7 +83,8 @@ def show_tasks(app: Application) -> None:
     if not records:
         print("  no tasks yet")
     for r in records:
-        print(f"  #{r.id:<4} {r.status:<9} {r.source:<22} {r.goal[:60]}")
+        who = f"[{r.executor}] " if r.executor else ""
+        print(f"  #{r.id:<4} {r.status:<9} {r.source:<22} {who}{r.goal[:60]}")
         if r.result:
             print(f"        -> {r.result[:100]}")
 
@@ -159,6 +162,22 @@ def main():
 
             if command == "/tasks":
                 show_tasks(app)
+                continue
+
+            if command == "/mission":
+                try:
+                    print(f"  mission queued as task #{app.mission(argument.strip())} (/tasks to follow it)")
+                except RuntimeError as exc:
+                    print(f"  {exc}")
+                continue
+
+            if command == "/mail":
+                parts = [p.strip() for p in argument.split("|")]
+                if app.driver is None or len(parts) != 3 or not all(parts):
+                    print("  usage: /mail <from> | <subject> | <body>  (needs a desktop world)")
+                else:
+                    app.driver.deliver(*parts)
+                    print("  delivered; the Eye will notice it")
                 continue
 
             if command == "/memory":

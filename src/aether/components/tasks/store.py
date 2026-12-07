@@ -36,6 +36,7 @@ class TaskRecord:
     started: float | None = None
     finished: float | None = None
     result: str = ""
+    executor: str = ""          # "" = the default executor (M8)
 
     def as_dict(self) -> dict:
         data = asdict(self)
@@ -43,7 +44,8 @@ class TaskRecord:
         return data
 
 
-_COLUMNS = "id, goal, source, requester, priority, status, context, parent, depth, created, started, finished, result"
+_COLUMNS = ("id, goal, source, requester, priority, status, context, parent, depth, created, started, finished, "
+            "result, executor")
 
 
 class TaskStore:
@@ -71,10 +73,14 @@ class TaskStore:
                 created REAL NOT NULL,
                 started REAL,
                 finished REAL,
-                result TEXT NOT NULL DEFAULT ''
+                result TEXT NOT NULL DEFAULT '',
+                executor TEXT NOT NULL DEFAULT ''
             )
             """
         )
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(tasks)")}
+        if "executor" not in columns:  # a database from before M8
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN executor TEXT NOT NULL DEFAULT ''")
         self.conn.commit()
 
     def _row(self, row) -> TaskRecord:
@@ -83,17 +89,17 @@ class TaskStore:
         return record
 
     def create(self, goal: str, source: str, requester: str, priority: int,
-               context: str = "", parent: int | None = None, depth: int = 0) -> TaskRecord:
+               context: str = "", parent: int | None = None, depth: int = 0, executor: str = "") -> TaskRecord:
         with self._lock:
             created = time.time()
             cursor = self.conn.execute(
-                "INSERT INTO tasks (goal, source, requester, priority, status, context, parent, depth, created)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (goal, source, requester, priority, TaskStatus.QUEUED, context, parent, depth, created),
+                "INSERT INTO tasks (goal, source, requester, priority, status, context, parent, depth, created,"
+                " executor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (goal, source, requester, priority, TaskStatus.QUEUED, context, parent, depth, created, executor),
             )
             self.conn.commit()
             return TaskRecord(cursor.lastrowid, goal, source, requester, priority, TaskStatus.QUEUED,
-                              context, parent, depth, created)
+                              context, parent, depth, created, executor=executor)
 
     def get(self, task_id: int) -> TaskRecord | None:
         with self._lock:

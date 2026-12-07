@@ -17,7 +17,7 @@ from ..hal import Frame
 
 @dataclass(frozen=True)
 class Element:
-    kind: str          # tab | file | status | text
+    kind: str          # tab | file | message | status | text
     text: str
     x: int
     y: int
@@ -34,6 +34,7 @@ class Scene:
     cursor: tuple[int, int] | None = None
     body: tuple[str, ...] = ()           # visible content, cursor removed, trailing blanks dropped
     elements: tuple[Element, ...] = ()
+    unread: int = 0                      # unread mail, from the task bar
 
     def files(self) -> list[str]:
         return [e.text for e in self.elements if e.kind == "file"]
@@ -48,7 +49,7 @@ class Scene:
 
 @dataclass(frozen=True)
 class Change:
-    kind: str           # app | document | status | content | files
+    kind: str           # app | document | status | content | files | mail
     summary: str
     importance: float   # 0..1
     frame: int
@@ -63,7 +64,7 @@ class Analyzer(Protocol):
     def analyze(self, frame: Frame) -> Scene: ...
 
 
-_TAB = re.compile(r"\[([^\]]+)\]|(?<=\s)([A-Z][A-Za-z]+)(?=\s|$)|^([A-Z][A-Za-z]+)(?=\s|$)")
+_TAB = re.compile(r"(\[)?\b([A-Z][A-Za-z]+)(?:\((\d+)\))?\]?(?=\s|$)")
 _TITLE = re.compile(r"^(\w+) - (.+)$")
 
 
@@ -76,11 +77,13 @@ class TextScreenAnalyzer:
         lines = list(frame.lines)
         elements: list[Element] = []
 
+        unread = 0
         if lines:
             for match in _TAB.finditer(lines[0]):
-                name = match.group(1) or match.group(2) or match.group(3)
-                x = match.start(1) if match.group(1) else match.start()
-                elements.append(Element("tab", name, x, 0, selected=bool(match.group(1))))
+                name = match.group(2)
+                elements.append(Element("tab", name, match.start(2), 0, selected=bool(match.group(1))))
+                if name == "Mail" and match.group(3):
+                    unread = int(match.group(3))
 
         title_line = lines[1].rstrip() if len(lines) > 1 else ""
         app, title = frame.focus, ""
@@ -104,10 +107,13 @@ class TextScreenAnalyzer:
             body.append(row.rstrip())
             if app == "Files" and row.startswith("  ") and row.strip():
                 elements.append(Element("file", row.strip(), 2, y))
+            if app == "Mail" and title.startswith("inbox") and row[:2] in ("* ", "  ") and ": " in row:
+                elements.append(Element("message", row[2:].rstrip(), 2, y, selected=row.startswith("*")))
         while body and not body[-1]:
             body.pop()
 
-        return Scene(frame.number, frame.timestamp, app, title, status, frame.cursor, tuple(body), tuple(elements))
+        return Scene(frame.number, frame.timestamp, app, title, status, frame.cursor, tuple(body), tuple(elements),
+                     unread)
 
 
 # ----------------------------------------------------------------------
@@ -145,6 +151,10 @@ def diff(previous: Scene | None, current: Scene) -> list[Change]:
     if current.status != previous.status and current.status:
         changes.append(change("status", f"status: {current.status}", status_importance(current.status),
                               status=current.status))
+
+    if current.unread > previous.unread:
+        news = current.status if current.status.startswith("new mail") else "new mail"
+        changes.append(change("mail", f"{news} ({current.unread} unread)", 0.7, unread=current.unread))
 
     if current.app == previous.app == "Files":
         added = sorted(set(current.files()) - set(previous.files()))

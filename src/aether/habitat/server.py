@@ -121,13 +121,17 @@ class Files:
 # ----------------------------------------------------------------------
 
 class Desktop:
-    """Two apps: Notes (edit text, Ctrl+S saves) and Files (click a file to open it).
+    """Three apps: Notes (edit text, Ctrl+S saves), Files (click a file to open
+    it) and Mail (click a message to read it).
 
-    Row 0 is the task bar: "[Notes] [Files]". Clicking a tab switches apps.
-    The screen is plain text so later perception (M6) can start simple.
+    Row 0 is the task bar: "[Notes]  Files   Mail(1) ", with the unread count
+    after Mail. Clicking a tab switches apps; clicking Mail returns to the
+    inbox. The screen is plain text so later perception (M6) can start simple.
+    Mail is the world's only inbound channel: the host delivers messages with
+    ``world.deliver`` (M8), and nothing inside can send any out.
     """
 
-    TABS = ("Notes", "Files")
+    TABS = ("Notes", "Files", "Mail")
 
     def __init__(self, files: Files, width: int = 64, height: int = 20):
         self.files = files
@@ -141,20 +145,36 @@ class Desktop:
         self.pointer = [width // 2, height // 2]
         self.listing: list[str] = []
         self.cursor: tuple[int, int] | None = None
+        self.mail: list[dict] = []
+        self.reading: int | None = None       # index of the open message, None = inbox
         self._last_lines: list[str] | None = None
 
     # --- rendering ---------------------------------------------------
 
+    def _label(self, name: str) -> str:
+        unread = sum(1 for m in self.mail if not m["read"])
+        return f"{name}({unread})" if name == "Mail" and unread else name
+
     def _taskbar(self) -> str:
-        parts = [f"[{name}]" if name == self.app else f" {name} " for name in self.TABS]
+        parts = [f"[{self._label(n)}]" if n == self.app else f" {self._label(n)} " for n in self.TABS]
         return " ".join(parts)
 
     def _tab_spans(self) -> list[tuple[int, int, str]]:
         spans, x = [], 0
         for name in self.TABS:
-            spans.append((x, x + len(name) + 2, name))
-            x += len(name) + 3
+            width = len(self._label(name)) + 2
+            spans.append((x, x + width, name))
+            x += width + 1
         return spans
+
+    def _wrap(self, text: str) -> list[str]:
+        rows = []
+        for raw in text.split("\n"):
+            while len(raw) > self.width:
+                rows.append(raw[: self.width])
+                raw = raw[self.width:]
+            rows.append(raw)
+        return rows
 
     def lines(self) -> list[str]:
         self.cursor = None
@@ -162,18 +182,27 @@ class Desktop:
         if self.app == "Notes":
             body.append(f"Notes - {self.document}")
             body.append("-" * self.width)
-            for raw in self.text.split("\n"):
-                while len(raw) > self.width:
-                    body.append(raw[: self.width])
-                    raw = raw[self.width:]
-                body.append(raw)
+            body.extend(self._wrap(self.text))
             body[-1] = body[-1] + "_"  # drawn cursor; its position is also reported
             self.cursor = (len(body[-1]) - 1, len(body))  # row: task bar + body index
-        else:
+        elif self.app == "Files":
             self.listing = [e for e in self.files.list(".")["entries"] if not e.endswith("/")]
             body.append("Files - click a file to open it in Notes")
             body.append("-" * self.width)
             body.extend(f"  {name}" for name in self.listing)
+        elif self.reading is None:
+            body.append("Mail - inbox: click a message to read it (* = unread)")
+            body.append("-" * self.width)
+            body.extend(f"{'*' if m['read'] is False else ' '} {m['from']}: {m['subject']}" for m in self.mail)
+            if not self.mail:
+                body.append("  (no messages)")
+        else:
+            message = self.mail[self.reading]
+            body.append(f"Mail - {message['subject']}")
+            body.append("-" * self.width)
+            body.append(f"From: {message['from']}")
+            body.append("")
+            body.extend(self._wrap(message["body"]))
 
         rows = [self._taskbar()] + body
         if self.cursor is not None and (self.cursor[1] >= self.height - 1 or self.cursor[0] >= self.width):
@@ -193,6 +222,24 @@ class Desktop:
         return {"width": self.width, "height": self.height, "frame": self.frame, "app": self.app,
                 "lines": lines, "cursor": list(self.cursor) if self.cursor else None,
                 "pointer": list(self.pointer)}
+
+    def save_preview(self) -> dict:
+        """What Ctrl+S would write over (for the host's erase guard, M8); changes nothing."""
+        on_disk = None
+        if self.app == "Notes":
+            try:
+                on_disk = base64.b64decode(self.files.read(self.document)["data"]).decode("utf-8", "replace")
+            except (Fault, OSError):
+                on_disk = None
+        return {"app": self.app, "document": self.document, "editor": self.text, "on_disk": on_disk}
+
+    # --- the outside ---------------------------------------------------
+
+    def deliver(self, sender: str, subject: str, body: str) -> dict:
+        """A message arrives from outside the world (host side only)."""
+        self.mail.append({"from": str(sender)[:40], "subject": str(subject)[:80], "body": str(body)[:4000],
+                          "read": False})
+        return self._changed(f"new mail from {sender}: {subject}")
 
     # --- input -------------------------------------------------------
 
@@ -248,8 +295,16 @@ class Desktop:
             for start, end, name in self._tab_spans():
                 if start <= x < end:
                     self.app = name
+                    if name == "Mail":
+                        self.reading = None
                     return self._changed(f"opened {name}")
             return self._changed()
+        if self.app == "Mail" and self.reading is None and y >= 3:
+            index = y - 3
+            if index < len(self.mail):
+                self.reading = index
+                self.mail[index]["read"] = True
+                return self._changed(f"opened message: {self.mail[index]['subject']}")
         if self.app == "Files" and y >= 3:
             index = y - 3
             if index < len(self.listing):
@@ -303,6 +358,8 @@ def main() -> int:
         "hid.click": desktop.click,
         "hid.move": desktop.move,
         "hid.button": desktop.button,
+        "world.deliver": desktop.deliver,
+        "world.save_preview": desktop.save_preview,
     }
     if args.allow_probe:
         ops["probe"] = probe

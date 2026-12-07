@@ -460,6 +460,8 @@ class AetherCore:
         return ticket
 
     def _request(self, caller: str, name: str, params: Any) -> Ticket:
+        if not self._running:  # a component still finishing work after stop() gets nothing more done
+            return Ticket(Result.rejected(CoreError.COMPONENT_UNAVAILABLE, "Aether is stopped"))
         capability = self._capabilities.get(name)
         if capability is None:
             return Ticket(Result.rejected(CoreError.INVALID_CAPABILITY, f"unknown capability {name}"))

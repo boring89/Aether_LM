@@ -115,6 +115,14 @@ class HabitatDriver:
     def button(self) -> None:
         self._call("hid.button")
 
+    def deliver(self, sender: str, subject: str, body: str) -> None:
+        """Bring a message into the world's Mail app (the host side of M8's inbound channel)."""
+        self._call("world.deliver", sender=sender, subject=subject, body=body)
+
+    def save_preview(self) -> dict:
+        """What saving now would overwrite: {app, document, editor, on_disk}. Optional driver method."""
+        return self._call("world.save_preview")
+
 
 class SimulatedDriver:
     """An in-process world with the same desktop, for tests and dry runs.
@@ -182,3 +190,9 @@ class SimulatedDriver:
 
     def button(self) -> None:
         self._run(self.desktop.button, input_event=True)
+
+    def deliver(self, sender: str, subject: str, body: str) -> None:
+        self._run(self.desktop.deliver, sender, subject, body)  # not input: never dropped
+
+    def save_preview(self) -> dict:
+        return self._run(self.desktop.save_preview)

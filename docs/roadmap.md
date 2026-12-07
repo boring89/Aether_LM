@@ -28,8 +28,8 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 |---|---|---|---|---|---|
 | M6 | Aether Eye | perception | screenshot pipeline, vision model, frame buffer, temporal context, importance tagging | continuously perceives the VM screen | ✅ runtime-v2 ([m6.md](m6.md)); text screens, no VLM yet |
 | M7 | Aether Body | acting | mouse trajectory, PID controller, keyboard, HID output, action verification | reliably completes GUI operations | ✅ runtime-v2 ([m7.md](m7.md)); 100% vs 12% raw on a lossy world |
-| M8 | Controlled World | a complete virtual world | VM + Eye + Body + Memory + Safety | completes tasks autonomously inside a closed VM | ⬜ next |
-| M9 | Networked Aether | controlled contact with the outside | network gateway, firewall, DNS control, proxy, capabilities | uses the Internet but cannot reach the host or LAN at will | ⬜ |
+| M8 | Controlled World | a complete virtual world | VM + Eye + Body + Memory + Safety | completes tasks autonomously inside a closed VM | ✅ runtime-v2 ([m8.md](m8.md)); the habitat is the closed world, no VM image yet |
+| M9 | Networked Aether | controlled contact with the outside | network gateway, firewall, DNS control, proxy, capabilities | uses the Internet but cannot reach the host or LAN at will | ⬜ next |
 
 ## Phase IV — more than an LLM
 
