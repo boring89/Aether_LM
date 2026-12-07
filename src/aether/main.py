@@ -1,7 +1,7 @@
 import logging
 
 from aether.app.application import Application
-from aether.config.settings import HABITAT, WORKSPACE_DIR
+from aether.config.settings import HABITAT, NETWORK, WORKSPACE_DIR
 from aether.habitat import sandbox_available
 from aether.infrastructure.logging import configure
 
@@ -9,6 +9,7 @@ from aether.infrastructure.logging import configure
 HELP = """commands:
   /health          component health (and components suspended by the watchdog)
   /tasks           recent internal tasks
+  /net             network gateway: rules and recent requests
   /mission <goal>  hand the Operator a goal to complete in the desktop world on its own
   /mail <from> | <subject> | <body>   deliver a mail into the world (as if from outside)
   /memory [query]  search long-term memory (recent memories without a query)
@@ -103,11 +104,12 @@ def main():
     configure(logging.WARNING)
 
     habitat = HABITAT and sandbox_available()
-    app = Application(autonomy=True, habitat=habitat)
+    app = Application(autonomy=True, habitat=habitat, network=NETWORK)
     app.start()
 
     where = "inside the sandboxed habitat" if habitat else "UNSANDBOXED (AETHER_HABITAT=0 or no sandbox-exec)"
     print(f"Aether started; workspace {WORKSPACE_DIR} {where}  (/help for commands)")
+    print("network: " + ("on, through the gateway (/net for its log)" if NETWORK else "off (AETHER_NETWORK=1 to enable)"))
 
     try:
         while True:
@@ -162,6 +164,16 @@ def main():
 
             if command == "/tasks":
                 show_tasks(app)
+                continue
+
+            if command == "/net":
+                if app.network is None:
+                    print("  network is off (AETHER_NETWORK=1 to enable)")
+                else:
+                    status = app.network.on_request("Network.Status", None).value
+                    print(f"  allow {status['allow_domains']} deny {status['deny_domains']} ports {status['ports']}")
+                    for entry in status["recent"]:
+                        print(f"  {entry['outcome']:<16} {entry['requester']:<9} {entry['url'][:70]}")
                 continue
 
             if command == "/mission":

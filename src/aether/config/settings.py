@@ -23,6 +23,11 @@ HABITAT = os.environ.get("AETHER_HABITAT", "1").lower() in ("1", "true", "yes")
 HABITAT_MEMORY_MB = int(os.environ.get("AETHER_HABITAT_MEMORY_MB", "512"))
 HABITAT_DISK_MB = int(os.environ.get("AETHER_HABITAT_DISK_MB", "256"))
 
+# M9: the network gateway is off unless asked for; domains are fnmatch patterns, comma-separated.
+NETWORK = os.environ.get("AETHER_NETWORK", "0").lower() in ("1", "true", "yes")
+NET_ALLOW = tuple(d.strip() for d in os.environ.get("AETHER_NET_ALLOW", "*").split(",") if d.strip())
+NET_DENY = tuple(d.strip() for d in os.environ.get("AETHER_NET_DENY", "").split(",") if d.strip())
+
 CONVERSATION_DB = DATA_DIR / "conversation.db"
 MEMORY_DB = DATA_DIR / "memory.db"
 TASKS_DB = DATA_DIR / "tasks.db"

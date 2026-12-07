@@ -17,6 +17,9 @@ it and Body (M7) acts on it with verified actions.
 Controlled world (M8, autonomy and a body): an Operator executor acts in the
 world on its own, for missions from the user and for mail arriving in the
 world, with a checkpoint of the habitat before each task.
+
+Network (M9, ``network=True``): a read-only gateway with firewall and DNS
+control. Only chat may use it; internal identities stay offline.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from aether.core import AetherCore
 from aether.habitat import Habitat, HabitatComponent, Limits
 from aether.body import Body
 from aether.eye import Eye
+from aether.network import Firewall, Gateway, Network
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, BudgetRule, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
@@ -102,6 +106,10 @@ def default_policy() -> Policy:
         .allow("Operator", Operation.EXEC, "Eye.*")
         .allow("Operator", Operation.EXEC, "Memory.Search")
         .allow("Operator", Operation.EXEC, "Memory.Store")
+        # the network (M9): chat only, where the user sees what is fetched. Internal work
+        # stays offline, so memory and files cannot leak out through URLs on their own.
+        .allow("AetherLM", Operation.EXEC, "Network.*")
+        .allow("User", Operation.EXEC, "Network.Status")
     )
 
 
@@ -128,6 +136,7 @@ class Application:
         body: str | Driver | None = "auto",
         task_timeout: float = 300.0,
         operator_rounds: int = 14,
+        network: bool | Gateway = False,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
@@ -153,9 +162,13 @@ class Application:
                 SizeFilter("FileSystem.WriteFile", "content", 100_000),
                 SizeFilter("Keyboard.Type", "text", 1_000),
                 SizeFilter("Body.Type", "text", 1_000),
+                SizeFilter("Network.Fetch", "url", 2_000),
                 OverwriteFilter(workspace),
             ),
-            budgets=Budgets(DEFAULT_BUDGETS + (BudgetRule("Operator", "Body.*", 300, 3600),)),
+            budgets=Budgets(DEFAULT_BUDGETS + (
+                BudgetRule("Operator", "Body.*", 300, 3600),
+                BudgetRule("*", "Network.Fetch", 120, 3600),
+            )),
             approval_timeout=approval_timeout,
         )
         self.core = AetherCore(self.security)
@@ -195,6 +208,13 @@ class Application:
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]
+
+        self.network: Network | None = None
+        if network:
+            gateway = network if isinstance(network, Gateway) else Gateway(
+                Firewall(allow_domains=settings.NET_ALLOW, deny_domains=settings.NET_DENY))
+            self.network = Network(gateway)
+            components.append(self.network)
 
         self.tasks: Tasks | None = None
         self.cognition: Cognition | None = None
