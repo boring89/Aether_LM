@@ -51,6 +51,10 @@ class ToolLoop:
             if expired:
                 result.expired = True
                 messages.append({"role": "user", "content": "Time is up. Reply now with what you have."})
+            elif last and tools and round_index > 0:
+                messages.append({"role": "user", "content": (
+                    "No more tool calls are possible now. Answer in plain text with what you have "
+                    "done and found so far; do not write tool calls.")})
 
             reply = self.model.chat(messages, offered)
             result.rounds += 1
@@ -74,7 +78,10 @@ class ToolLoop:
 
             for call in reply.tool_calls:
                 capability, outcome = self.run_tool(call, names)
-                result.tool_uses.append((capability, str(outcome.status)))
+                status = str(outcome.status)
+                if outcome.code and not outcome.ok:
+                    status += f"({outcome.code})"
+                result.tool_uses.append((capability, status))
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": describe(outcome)})
 
         return result

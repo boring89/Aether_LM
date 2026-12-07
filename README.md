@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -43,6 +43,11 @@ lives inside a separate process under a deny-by-default Seatbelt sandbox:
 
 Every reply also lists the actions that actually ran.
 
+Milestone 5 (HAL) is implemented and tested. Aether's body (Screen, Keyboard,
+Mouse) runs over a driver, the habitat or a simulator, and nothing above it
+knows which. The model operates the desktop with `Mouse.ClickText`, typing
+and screen capture.
+
 ## Layout
 
 ```text
@@ -57,6 +62,7 @@ src/aether/
 │   └── core.py           AetherCore
 ├── security/             SecurityCore, Policy, risk, filters, budgets, audit log
 ├── habitat/              sandboxed world: server.py (inside), host.py, component
+├── hal/                  body: Frame, drivers (habitat, simulated), Screen/Keyboard/Mouse
 ├── components/           actual components
 │   ├── lm/               AetherLM + model backends (llama.cpp)
 │   ├── lm/cognition.py   Cognition: runs internal tasks; toolloop.py is shared
@@ -68,6 +74,7 @@ src/aether/
 ├── examples/m1.py        two dummy components running the M1 loop
 ├── examples/m2.py        Aether runs a task by itself, then answers from memory
 ├── examples/m3.py        Safety Core with a real model: injection, approval, rollback
+├── examples/m5.py        the model operates the desktop through the HAL
 ├── evals/                model evaluation on Aether's own tasks
 ├── app/application.py    default wiring and security policy
 └── main.py               CLI

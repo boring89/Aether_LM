@@ -28,7 +28,7 @@ class AetherLM(AbstractComponent):
         memory: ConversationMemory | None = None,
         *,
         input_type: str = "User.Input",
-        max_tool_rounds: int = 4,
+        max_tool_rounds: int = 8,
         capability_timeout: float = 30.0,
         retrieve: int = 3,
         retrieve_timeout: float = 2.0,

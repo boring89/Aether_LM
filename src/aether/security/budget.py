@@ -25,7 +25,7 @@ class BudgetRule:
 
 
 DEFAULT_BUDGETS = (
-    BudgetRule("*", "*", 30, 60),                        # any capability: 30 per minute per identity
+    BudgetRule("*", "*", 60, 60),                        # any capability: 60 per minute per identity
     BudgetRule("*", "FileSystem.WriteFile", 60, 3600),
     BudgetRule("*", "FileSystem.DeleteFile", 10, 3600),
     BudgetRule("*", "Memory.Store", 60, 3600),

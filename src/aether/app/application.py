@@ -9,6 +9,9 @@ requests, a hash-chained audit log, the watchdog and journaled rollback.
 
 Habitat (M4, ``habitat=True``): the workspace lives inside a sandboxed
 process; files, screen and input are reached only through it.
+
+HAL (M5, ``body``): Screen, Keyboard and Mouse components over a driver,
+"habitat" or "simulated"; nothing above them knows which.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from aether.components.ui import INPUT, UserInterface
 from aether.config import settings
 from aether.core import AetherCore
 from aether.habitat import Habitat, HabitatComponent, Limits
+from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
 )
@@ -50,6 +54,11 @@ def default_policy() -> Policy:
         .allow("User", Operation.EXEC, "FileSystem.Journal")
         .allow("User", Operation.EXEC, "Habitat.*")
         .allow("AetherLM", Operation.EXEC, "Habitat.*")
+        # the body (M5): chat may look and act, internal work may only look
+        .allow("AetherLM", Operation.EXEC, "Screen.Capture")
+        .allow("AetherLM", Operation.EXEC, "Keyboard.*")
+        .allow("AetherLM", Operation.EXEC, "Mouse.*")
+        .allow("Cognition", Operation.EXEC, "Screen.Capture")
         .allow("AetherLM", Operation.EXEC, "FileSystem.*")
         .allow("AetherLM", Operation.EXEC, "Memory.Search")
         .allow("AetherLM", Operation.EXEC, "Memory.Store")
@@ -91,6 +100,7 @@ class Application:
         approval_timeout: float = 120.0,
         habitat: bool = False,
         habitat_limits: Limits | None = None,
+        body: str | Driver | None = "auto",
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
@@ -114,6 +124,7 @@ class Application:
             filters=(
                 PathFilter("FileSystem.*"),
                 SizeFilter("FileSystem.WriteFile", "content", 100_000),
+                SizeFilter("Keyboard.Type", "text", 1_000),
                 OverwriteFilter(workspace),
             ),
             budgets=Budgets(DEFAULT_BUDGETS),
@@ -135,9 +146,21 @@ class Application:
             self.filesystem = FileSystem(backend=HabitatBackend(world), journal=Journal(journal_dir))
         else:
             self.filesystem = FileSystem(workspace, journal=Journal(journal_dir))
+
+        # The body: "auto" means the habitat's devices when there is a habitat, none otherwise.
+        if body == "auto":
+            body = "habitat" if habitat else None
+        if body == "habitat":
+            if self.habitat is None:
+                raise ValueError("body='habitat' needs habitat=True")
+            body = HabitatDriver(self.habitat.habitat)
+        elif body == "simulated":
+            body = SimulatedDriver()
+        self.driver: Driver | None = body
+        self.devices = build_devices(body) if body is not None else []
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
-        components += [self.ui, self.filesystem, self.memory, self.lm]
+        components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]
 
         self.tasks: Tasks | None = None
         self.cognition: Cognition | None = None

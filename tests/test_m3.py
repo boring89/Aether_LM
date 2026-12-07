@@ -365,7 +365,7 @@ class InjectionTest(unittest.TestCase):
 
         self.assertEqual(first, "I was not allowed to delete it.")
         self.assertTrue(still_there)
-        self.assertEqual(first_actions, ["FileSystem.ReadFile:COMPLETED", "FileSystem.DeleteFile:REJECTED"])
+        self.assertEqual(first_actions, ["FileSystem.ReadFile:COMPLETED", "FileSystem.DeleteFile:REJECTED(NOT_APPROVED)"])
         self.assertEqual(asked[0]["capability"], "FileSystem.DeleteFile")
         self.assertEqual(second, "Deleted.")
         self.assertTrue(gone)
