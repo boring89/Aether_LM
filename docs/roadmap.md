@@ -1,0 +1,54 @@
+# Aether roadmap (M0–M21)
+
+Milestones are defined by capability, not by date. The table comes from the
+2026-08-21 "NewGen Aether" planning discussion. The status column reflects
+the code in this repository.
+
+Legend: ✅ done · 🟡 partly done · ⬜ not started
+
+## Phase I — make it run on its own
+
+| | Name | Goal | Contents | Done when | Status |
+|---|---|---|---|---|---|
+| M0 | Basic AI Assistant | starting point | LLM core, memory, basic tools | already exists | ✅ Phase 1 (2026-08-07) |
+| M1 | Autonomous Runtime | Aether runs by itself | main loop, events, scheduler, timestamps, workers, state | keeps running with no user input | ✅ runtime-v2 ([m1.md](m1.md)) |
+| M2 | Internal Cognition | an internal cognitive loop | memory retrieval, background tasks, attention / router, internal events, task lifecycle | creates, runs and finishes internal tasks by itself | ⬜ next |
+
+## Phase II — make it run safely
+
+| | Name | Goal | Contents | Done when | Status |
+|---|---|---|---|---|---|
+| M3 | Safety Core | a real safety boundary | permission, policy, resource limits, watchdog, action filter, audit log, rollback | Aether cannot bypass Safety to run high-risk actions | 🟡 permission, policy and denial audit exist |
+| M4 | Sandbox / Habitat | a closed world | VM, virtual filesystem, virtual HID, virtual display, resource quota | runs autonomously without host privileges | ⬜ |
+| M5 | Aether HAL | abstract the "body" | HID, screen, input, output, device abstraction, hardware simulation | does not need to know the VM underneath | ⬜ |
+
+## Phase III — let it see and act on a world
+
+| | Name | Goal | Contents | Done when | Status |
+|---|---|---|---|---|---|
+| M6 | Aether Eye | perception | screenshot pipeline, vision model, frame buffer, temporal context, importance tagging | continuously perceives the VM screen | ⬜ |
+| M7 | Aether Body | acting | mouse trajectory, PID controller, keyboard, HID output, action verification | reliably completes GUI operations | ⬜ |
+| M8 | Controlled World | a complete virtual world | VM + Eye + Body + Memory + Safety | completes tasks autonomously inside a closed VM | ⬜ |
+| M9 | Networked Aether | controlled contact with the outside | network gateway, firewall, DNS control, proxy, capabilities | uses the Internet but cannot reach the host or LAN at will | ⬜ |
+
+## Phase IV — more than an LLM
+
+| | Name | Goal | Contents | Done when | Status |
+|---|---|---|---|---|---|
+| M10 | Multimodal Cognition | perception without the LLM | vision, audio, OCR, classifiers, predictors, router | most perception work needs no LLM | ⬜ |
+| M11 | Modular Cognition | the LLM is no longer the whole brain | small NN modules, MoE-like routing, bandwidth control | the LLM only handles high-level language and reasoning | ⬜ |
+| M12 | Persistent Memory | long-term memory | vector DB, episodic and semantic memory, compression, decay, importance | stores and retrieves its own history over the long term | ⬜ |
+| M13 | Cognitive Learning | continual learning | reward, prediction error, module training, behaviour adaptation | improves behaviour from experience, not just longer prompts | ⬜ |
+
+## Later
+
+| | Name | Goal | Contents | Done when | Status |
+|---|---|---|---|---|---|
+| M14 | Identity | persistent digital identity | cryptographic identity, history, provenance, self-model | identity survives a model or hardware change | ⬜ |
+| M15 | Self-maintenance | keeps itself healthy | health monitoring, module restart, snapshots, migration, rollback | one failing module does not take down the whole | 🟡 health checks and restart API exist |
+| M16 | Self-modification | controlled self-change | git branch, sandbox, tests, PR, human approval, hot swap | can propose changes but cannot break governance | ⬜ |
+| M17 | Cognitive Simulation | the "second line of thought" as a system | Aether-Sim, digital twin, failure simulation | tests hypothetical scenarios before deploying | ⬜ |
+| M18 | Long-term Autonomy | long-running operation | 24/7 runtime, resource management, maintenance, recovery | runs continuously for weeks | ⬜ |
+| M19 | Distributed Aether | distributed existence | distributed memory, erasure coding, identity replication | losing one node does not end Aether | ⬜ |
+| M20 | Persistent Digital Entity | a mature digital identity | identity + memory + cognition + habitat + governance | no longer depends on a specific model, machine or creator | ⬜ |
+| M21 | Public Release | publish | security audit, documentation, safe defaults, reproducible builds | a stranger with the source still has sound safety boundaries | ⬜ |
