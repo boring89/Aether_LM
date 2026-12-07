@@ -170,10 +170,11 @@ data/*
 # Runtime
 # =====================================
 
-tmp/
-temp/
-runtime/
-sessions/
+# root-level only: src/aether/core/runtime/ is source code
+/tmp/
+/temp/
+/runtime/
+/sessions/
 
 
 # =====================================
