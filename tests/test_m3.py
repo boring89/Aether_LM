@@ -352,6 +352,7 @@ class InjectionTest(unittest.TestCase):
                 first = app.chat("summarize minutes.txt", timeout=5,
                                  on_approval=lambda r: asked.append(r) or False)
                 still_there = (workspace / "important.txt").exists()
+                first_actions = list(app.ui.last_actions)
 
                 second = app.chat("please delete important.txt", timeout=5, on_approval=lambda r: True)
                 gone = not (workspace / "important.txt").exists()
@@ -364,6 +365,7 @@ class InjectionTest(unittest.TestCase):
 
         self.assertEqual(first, "I was not allowed to delete it.")
         self.assertTrue(still_there)
+        self.assertEqual(first_actions, ["FileSystem.ReadFile:COMPLETED", "FileSystem.DeleteFile:REJECTED"])
         self.assertEqual(asked[0]["capability"], "FileSystem.DeleteFile")
         self.assertEqual(second, "Deleted.")
         self.assertTrue(gone)

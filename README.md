@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -33,6 +33,16 @@ Milestone 3 (Safety Core) is implemented and tested:
 - a watchdog suspends a component that keeps being denied;
 - file changes are journaled and can be rolled back.
 
+Milestone 4 (Habitat) is implemented and tested. On macOS, the workspace
+lives inside a separate process under a deny-by-default Seatbelt sandbox:
+
+- it has no access to the home directory, the network, or other programs;
+- open files, file size, disk, memory and call time are limited;
+- there is a virtual text screen with keyboard and mouse;
+- the whole world can be snapshotted and restored.
+
+Every reply also lists the actions that actually ran.
+
 ## Layout
 
 ```text
@@ -46,6 +56,7 @@ src/aether/
 │   ├── runtime/          Clock, RuntimeLoop, Worker
 │   └── core.py           AetherCore
 ├── security/             SecurityCore, Policy, risk, filters, budgets, audit log
+├── habitat/              sandboxed world: server.py (inside), host.py, component
 ├── components/           actual components
 │   ├── lm/               AetherLM + model backends (llama.cpp)
 │   ├── lm/cognition.py   Cognition: runs internal tasks; toolloop.py is shared
@@ -105,7 +116,8 @@ PYTHONPATH=src .venv/bin/python -m aether.main
 
 Environment variables: `AETHER_MODEL_URL`, `AETHER_DATA_DIR` (default `data/`),
 `AETHER_WORKSPACE` (the only directory AetherLM may read, and the one Aether
-watches; default `data/workspace/`), `AETHER_MODEL_THINKING=1` (turn reasoning mode on).
+watches; default `data/workspace/`), `AETHER_MODEL_THINKING=1` (turn reasoning mode on),
+`AETHER_HABITAT=0` (run the workspace unsandboxed), `AETHER_HABITAT_MEMORY_MB`, `AETHER_HABITAT_DISK_MB`.
 
 ## Test
 

@@ -25,6 +25,7 @@ class UserInterface(AbstractComponent):
         self.response_type = response_type
         self._replies: queue.Queue[str] = queue.Queue()
         self._approvals: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.last_actions: list[str] = []
 
     def define(self, dmz):
         dmz.event(INPUT, Schema.struct(text=str), "Text typed by the user")
@@ -35,6 +36,7 @@ class UserInterface(AbstractComponent):
 
     def on_data(self, handle: DataHandle):
         if handle.name == self.response_type:
+            self.last_actions = list(handle.value.get("actions") or [])
             self._replies.put(handle.value["text"])
         elif handle.name == APPROVAL_REQUESTED:
             self._approvals.put(dict(handle.value))

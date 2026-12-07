@@ -1,7 +1,8 @@
 import logging
 
 from aether.app.application import Application
-from aether.config.settings import WORKSPACE_DIR
+from aether.config.settings import HABITAT, WORKSPACE_DIR
+from aether.habitat import sandbox_available
 from aether.infrastructure.logging import configure
 
 
@@ -13,6 +14,7 @@ HELP = """commands:
   /rollback <id>   undo one change from the journal
   /audit [verify]  recent security decisions, or check the audit chain
   /resume <name>   resume a component the watchdog suspended
+  /habitat [snapshot|restore <name>]   habitat status and snapshots
   exit"""
 
 
@@ -56,6 +58,21 @@ def show_audit(app: Application, argument: str) -> None:
               f"{what:<24} {e.get('outcome', '')} {detail}"[:150])
 
 
+def habitat_command(app: Application, argument: str) -> None:
+    if app.habitat is None:
+        print("  habitat is off")
+        return
+    action, _, name = argument.partition(" ")
+    if action in ("snapshot", "restore") and name:
+        capability = "Habitat.Snapshot" if action == "snapshot" else "Habitat.Restore"
+        result = app.ui.request(capability, {"name": name.strip()}).wait(60)
+        print(f"  {result.message or result.code}")
+        return
+    for key, value in app.habitat.status().items():
+        print(f"  {key:<11} {value}")
+    print(f"  snapshots   {', '.join(app.habitat.habitat.snapshots()) or '-'}")
+
+
 def show_tasks(app: Application) -> None:
     if app.tasks is None:
         print("  autonomy is off")
@@ -82,10 +99,12 @@ def main():
 
     configure(logging.WARNING)
 
-    app = Application(autonomy=True)
+    habitat = HABITAT and sandbox_available()
+    app = Application(autonomy=True, habitat=habitat)
     app.start()
 
-    print(f"Aether started; watching {WORKSPACE_DIR}  (/help for commands)")
+    where = "inside the sandboxed habitat" if habitat else "UNSANDBOXED (AETHER_HABITAT=0 or no sandbox-exec)"
+    print(f"Aether started; workspace {WORKSPACE_DIR} {where}  (/help for commands)")
 
     try:
         while True:
@@ -134,6 +153,10 @@ def main():
                     print(f"  no component named {name!r}")
                 continue
 
+            if command == "/habitat":
+                habitat_command(app, argument.strip())
+                continue
+
             if command == "/tasks":
                 show_tasks(app)
                 continue
@@ -146,6 +169,8 @@ def main():
                 continue
 
             print(app.chat(msg, on_approval=ask_approval))
+            if app.ui.last_actions:
+                print(f"  [actions: {', '.join(app.ui.last_actions)}]")
 
     finally:
         app.stop()

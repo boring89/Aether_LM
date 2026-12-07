@@ -20,7 +20,7 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 |---|---|---|---|---|---|
 | M3 | Safety Core | a real safety boundary | permission, policy, resource limits, watchdog, action filter, audit log, rollback | Aether cannot bypass Safety to run high-risk actions | ✅ runtime-v2 ([m3.md](m3.md)); process isolation is M4 |
 | M4 | Sandbox / Habitat | a closed world | VM, virtual filesystem, virtual HID, virtual display, resource quota | runs autonomously without host privileges | ⬜ |
-| M5 | Aether HAL | abstract the "body" | HID, screen, input, output, device abstraction, hardware simulation | does not need to know the VM underneath | ⬜ |
+| M5 | Aether HAL | abstract the "body" | HID, screen, input, output, device abstraction, hardware simulation | does not need to know the VM underneath | ⬜ next |
 
 ## Phase III — let it see and act on a world
 

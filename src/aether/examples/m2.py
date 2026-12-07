@@ -17,6 +17,7 @@ from pathlib import Path
 from aether.app.application import Application
 from aether.components.tasks import TaskStatus
 from aether.core import AbstractComponent
+from aether.habitat import sandbox_available
 from aether.infrastructure.logging import configure
 from aether.security import Operation
 
@@ -54,7 +55,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp) / "workspace"
-        app = Application(workspace=workspace, data_dir=Path(tmp) / "data", autonomy=True)
+        app = Application(workspace=workspace, data_dir=Path(tmp) / "data", autonomy=True,
+                          habitat=sandbox_available())
         app.core.security.policy.allow("Observer", Operation.READ, "*")
         app.core.register(Observer())
 

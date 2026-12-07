@@ -428,9 +428,9 @@ class RoleModel:
             return self.chat_replies.pop(0)
 
 
-def call(name, **arguments):
+def call(_tool, **arguments):
     raw = json.dumps(arguments, ensure_ascii=False)
-    return ModelReply("", (ToolCall(f"c-{name}", name, arguments, raw),))
+    return ModelReply("", (ToolCall(f"c-{_tool}", _tool, arguments, raw),))
 
 
 class AutonomyEndToEndTest(unittest.TestCase):

@@ -188,6 +188,9 @@ class SecurityCore:
                 self.log.warning("%s has used %.0f%% of a budget for %s", component, pressure * 100, name)
 
         if risk >= Risk.HIGH:
+            if component in self.approvers:
+                # The human acting directly: asking is the approval. Policy still applies.
+                return RequestDecision(ALLOW, "", "requested by an approver", risk)
             if component not in self.may_escalate:
                 return RequestDecision(DENY, "NOT_APPROVABLE",
                                        f"{name} is HIGH risk and {component} may not ask for approval", risk)

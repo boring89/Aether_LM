@@ -41,6 +41,7 @@ class AetherLM(AbstractComponent):
         self.capability_timeout = capability_timeout
         self.retrieve = retrieve
         self.retrieve_timeout = retrieve_timeout
+        self.last_actions: list[str] = []
         self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout)
 
         self.response_type = f"{self.name}.Response"
@@ -56,7 +57,11 @@ class AetherLM(AbstractComponent):
 
     def define(self, dmz):
         dmz.subscribe(self.input_type)
-        dmz.event(self.response_type, Schema.struct(text=str), "Natural-language reply")
+        dmz.event(
+            self.response_type,
+            Schema.struct(text=str, actions=Schema(list, optional=True)),
+            "Natural-language reply, plus the capability calls that actually ran (capability:status)",
+        )
         dmz.current(self.status_type, Schema(str, choices=STATUS_CHOICES), "What AetherLM is doing")
 
     def on_initialize(self):
@@ -86,7 +91,7 @@ class AetherLM(AbstractComponent):
             self._report_error(exc)
             raise
 
-        self.push(self.response_type, {"text": reply})
+        self.push(self.response_type, {"text": reply, "actions": self.last_actions})
         self.push(self.status_type, "idle")
 
     def _report_error(self, exc: Exception) -> None:
@@ -108,6 +113,8 @@ class AetherLM(AbstractComponent):
                 messages.insert(0, {"role": "system", "content": recalled})
 
         result = self.loop.run(messages)
+        # Ground truth for the user, independent of what the model says it did.
+        self.last_actions = [f"{capability}:{status}" for capability, status in result.tool_uses]
         self.memory.add_assistant(result.text)
         return result.text
 

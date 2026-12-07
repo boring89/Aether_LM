@@ -6,6 +6,9 @@ Workspace watcher, so Aether creates, runs and finishes tasks on its own.
 
 Safety (M3): risk levels, action filters, budgets, approvals for HIGH-risk
 requests, a hash-chained audit log, the watchdog and journaled rollback.
+
+Habitat (M4, ``habitat=True``): the workspace lives inside a sandboxed
+process; files, screen and input are reached only through it.
 """
 
 from __future__ import annotations
@@ -15,13 +18,14 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aether.components.autonomy import Attention, Reflection, WorkspaceWatcher
-from aether.components.filesystem import FileSystem, Journal
+from aether.components.filesystem import FileSystem, HabitatBackend, Journal
 from aether.components.lm import AetherLM, Cognition, LlamaCppModel, ModelBackend
 from aether.components.memory import ConversationMemory, ConversationStorage, Memory, MemoryStore
 from aether.components.tasks import Tasks, TaskStore
 from aether.components.ui import INPUT, UserInterface
 from aether.config import settings
 from aether.core import AetherCore
+from aether.habitat import Habitat, HabitatComponent, Limits
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
 )
@@ -44,6 +48,8 @@ def default_policy() -> Policy:
         .allow("User", Operation.READ, "Core.ApprovalRequested")
         .allow("User", Operation.EXEC, "FileSystem.Rollback")
         .allow("User", Operation.EXEC, "FileSystem.Journal")
+        .allow("User", Operation.EXEC, "Habitat.*")
+        .allow("AetherLM", Operation.EXEC, "Habitat.*")
         .allow("AetherLM", Operation.EXEC, "FileSystem.*")
         .allow("AetherLM", Operation.EXEC, "Memory.Search")
         .allow("AetherLM", Operation.EXEC, "Memory.Store")
@@ -83,6 +89,8 @@ class Application:
         reflection_idle: float = 120.0,
         max_internal_per_hour: int = 6,
         approval_timeout: float = 120.0,
+        habitat: bool = False,
+        habitat_limits: Limits | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
 
@@ -91,12 +99,14 @@ class Application:
         if data_dir == ":memory:":
             conversation_db = memory_db = tasks_db = ":memory:"
             workspace_index = audit_path = journal_dir = None
+            snapshot_dir = Path(workspace).parent / "snapshots"
         else:
             data = Path(data_dir) if data_dir is not None else settings.DATA_DIR
             data.mkdir(parents=True, exist_ok=True)
             conversation_db, memory_db = data / "conversation.db", data / "memory.db"
             tasks_db, workspace_index = data / "tasks.db", data / "workspace_index.json"
             audit_path, journal_dir = data / "audit" / "audit.jsonl", data / "journal"
+            snapshot_dir = data / "snapshots"
 
         self.security = SecurityCore(
             policy if policy is not None else default_policy(),
@@ -115,10 +125,19 @@ class Application:
             memory = ConversationMemory(ConversationStorage(conversation_db))
 
         self.ui = UserInterface()
-        self.filesystem = FileSystem(workspace, journal=Journal(journal_dir))
+        components: list = []
+        self.habitat: HabitatComponent | None = None
+        if habitat:
+            limits = habitat_limits or Limits(memory_mb=settings.HABITAT_MEMORY_MB, disk_mb=settings.HABITAT_DISK_MB)
+            world = Habitat(workspace, snapshot_dir, limits=limits)
+            self.habitat = HabitatComponent(world)
+            components.append(self.habitat)  # registered first: FileSystem depends on it
+            self.filesystem = FileSystem(backend=HabitatBackend(world), journal=Journal(journal_dir))
+        else:
+            self.filesystem = FileSystem(workspace, journal=Journal(journal_dir))
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
-        components = [self.ui, self.filesystem, self.memory, self.lm]
+        components += [self.ui, self.filesystem, self.memory, self.lm]
 
         self.tasks: Tasks | None = None
         self.cognition: Cognition | None = None

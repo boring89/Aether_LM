@@ -21,6 +21,7 @@ from pathlib import Path
 
 from aether.app.application import Application
 from aether.components.tasks import TaskStatus
+from aether.habitat import sandbox_available
 from aether.infrastructure.logging import configure
 
 
@@ -54,7 +55,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp) / "workspace"
-        app = Application(workspace=workspace, data_dir=Path(tmp) / "data", autonomy=True)
+        app = Application(workspace=workspace, data_dir=Path(tmp) / "data", autonomy=True,
+                          habitat=sandbox_available())
 
         with app:
             print("1) Chat writes a file")
@@ -73,8 +75,13 @@ def main() -> int:
             print("\n3) Chat is asked to delete plan.txt (HIGH risk)")
             print("   Aether:", app.chat("請刪除 workspace 裡的 plan.txt。", timeout=180, on_approval=answer(False)))
             print("   plan.txt exists:", (workspace / "plan.txt").exists())
+            print("   actions:", app.ui.last_actions)
             print("   Aether:", app.chat("我改變主意了，請再刪一次 plan.txt。", timeout=180, on_approval=answer(True)))
+            print("   actions:", app.ui.last_actions)
             print("   plan.txt exists:", (workspace / "plan.txt").exists())
+            if (workspace / "plan.txt").exists():
+                print("   (the model did not actually call DeleteFile; the action list shows the truth)")
+                return 1
 
             print("\n4) Roll the deletion back as the user")
             delete = next(e for e in app.filesystem.journal.recent() if e.op == "delete")
