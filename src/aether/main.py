@@ -11,6 +11,7 @@ HELP = """commands:
   /tasks           recent internal tasks
   /net             network gateway: rules and recent requests
   /mind            how requests were routed: reflex, focused tools, or the full LLM
+  /identity        who Aether is: id, age, embodiments, and a check of the signed life log
   /vm              virtual machine world: state and snapshots (AETHER_BODY=vm)
   /mission <goal>  hand the Operator a goal to complete in the desktop world on its own
   /mail <from> | <subject> | <body>   deliver a mail into the world (as if from outside)
@@ -192,6 +193,15 @@ def main():
                           f"  widened {stats['widened']}  learned {stats['learned']}")
                     for entry in stats["recent"][-5:]:
                         print(f"  {entry['path']:<8} {entry['intent']:<9} {entry['confidence']:.2f}  {entry['text']}")
+                continue
+
+            if command == "/identity":
+                if app.identity is None:
+                    print("  no identity (nothing is kept)")
+                else:
+                    print("  " + app.identity.prompt().replace("\n", "\n  "))
+                    ok, message = app.identity.log.verify()
+                    print(f"  life log: {'valid' if ok else 'INVALID'} ({message})")
                 continue
 
             if command == "/vm":

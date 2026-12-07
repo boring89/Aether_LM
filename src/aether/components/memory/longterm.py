@@ -432,6 +432,15 @@ class MemoryStore:
                 "vectors": bool(self.embedder and self.embedder.spaces),
             }
 
+    def digest(self) -> dict:
+        """A fingerprint of every memory (M14): signed into the life log as provenance."""
+        import hashlib
+        with self._lock:
+            h = hashlib.sha256()
+            for record in sorted(self._records.values(), key=lambda r: r.id):
+                h.update(f"{record.id}\x00{record.kind}\x00{int(record.archived)}\x00{record.text}\x01".encode())
+            return {"digest": h.hexdigest(), "records": len(self._records)}
+
     def close(self) -> None:
         if self.embedder is not None:
             self.embedder.close()

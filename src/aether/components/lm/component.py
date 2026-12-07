@@ -7,6 +7,8 @@ allowed and the owning component executes (spec §50, principle 5).
 
 from __future__ import annotations
 
+import time
+
 from ...core import AbstractComponent, DataHandle, Schema
 from ..memory import ConversationMemory
 from .base import ModelBackend, ModelError
@@ -15,6 +17,7 @@ from .toolloop import ToolLoop
 
 MEMORY_SEARCH = "Memory.Search"
 MIND_ROUTE = "Mind.Route"
+IDENTITY_WHO = "Identity.Who"
 MIND_OBSERVE = "Mind.Observe"
 
 
@@ -152,7 +155,8 @@ class AetherLM(AbstractComponent):
 
         messages = list(self.memory.get_messages())
 
-        recalled = self.recall(text, route["retrieve"] if route else None)
+        recalled = "\n\n".join(part for part in (self.who_am_i(),
+                                                  self.recall(text, route["retrieve"] if route else None)) if part)
         if recalled:
             # Many chat templates (Qwen's included) accept one system message, first.
             if messages and messages[0]["role"] == "system":
@@ -172,6 +176,19 @@ class AetherLM(AbstractComponent):
         self.last_actions = [f"{capability}:{status}" for capability, status in result.tool_uses]
         self.memory.add_assistant(result.text)
         return result.text
+
+    def who_am_i(self) -> str:
+        """The self-model (M14) as a prompt section, cached for a minute ("" without Identity)."""
+        if not self._allowed(IDENTITY_WHO):
+            return ""
+        cached = getattr(self, "_self_cache", None)
+        if cached and time.monotonic() - cached[0] < 60:
+            return cached[1]
+        ticket = self.request(IDENTITY_WHO, {"format": "prompt"})
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        text = result.value if result.ok and isinstance(result.value, str) else ""
+        self._self_cache = (time.monotonic(), text)
+        return text
 
     def recall(self, text: str, limit: int | None = None) -> str:
         """Long-term memories relevant to ``text``, as a prompt section ("" if none or not allowed)."""

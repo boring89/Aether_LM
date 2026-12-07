@@ -25,6 +25,9 @@ Mind (M11, on by default): small neural modules route each chat request to a
 reflex expert (no LLM), to the LLM with only the relevant tools, or to the LLM
 with everything, and learn from what the LLM does.
 
+Identity (M14, on unless nothing is kept): an Ed25519 key, a signed life log
+and a self-model, so Aether stays the same being across models and machines.
+
 VM (M8 VM, ``body="vm"``): a Linux desktop in a Virtualization.framework VM
 with no network device; Eye reads its pixels with OCR and Body drives it.
 
@@ -55,6 +58,7 @@ from aether.network import Firewall, Gateway, Network
 from aether.perception import DesktopAnalyzer, Perception, PerceptionRouter
 from aether.vm import VirtualMachine, VMComponent, VMDriver
 from aether.mind import Mind, Router
+from aether.identity import Identity
 from aether.mind.learning import SalienceModel, ValueModel
 from aether.components.memory.embed import Embedder
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
@@ -145,6 +149,11 @@ def default_policy() -> Policy:
         # cognitive learning (M13): the Mind reads the next message for praise or correction
         .allow("Mind", Operation.READ, INPUT)
         .allow("Attention", Operation.READ, "Mind.Surprise")
+        # identity (M14): anyone may ask who Aether is; only the user may have it sign things
+        .allow("AetherLM", Operation.EXEC, "Identity.Who")
+        .allow("AetherLM", Operation.EXEC, "Identity.History")
+        .allow("AetherLM", Operation.EXEC, "Identity.Verify")
+        .allow("User", Operation.EXEC, "Identity.*")
         # perception (M10): local and read-only, so chat and internal work may both use it
         .allow("AetherLM", Operation.EXEC, "Perception.*")
         .allow("Cognition", Operation.EXEC, "Perception.Look")
@@ -184,6 +193,22 @@ def encoder(model: ModelBackend):
     return encode
 
 
+def model_name(model: ModelBackend) -> str:
+    """What the model calls itself: llama-server's /v1/models id, else the backend's class."""
+    url = getattr(model, "url", None)
+    if url:
+        import json
+        import urllib.request
+        try:
+            base = url.split("/v1/")[0]
+            with urllib.request.urlopen(f"{base}/v1/models", timeout=2) as response:
+                name = json.load(response)["data"][0]["id"]
+                return Path(name).name.removesuffix(".gguf")
+        except Exception:
+            pass
+    return type(model).__name__
+
+
 def default_model() -> ModelBackend:
     return LlamaCppModel(settings.MODEL_URL, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING})
 
@@ -212,10 +237,13 @@ class Application:
         mind: bool | Router = True,
         vectors: bool | None = None,
         budgets: Budgets | None = None,
+        identity: bool | str | Path | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
         ``vectors``: sentence vectors for memory search (M12); None means on, unless nothing is kept.
+        ``identity``: a directory for Aether's key and life log (M14); None means ``<data>/identity``,
+        unless nothing is kept.
         """
 
         model = model if model is not None else default_model()
@@ -321,6 +349,22 @@ class Application:
                 value = ValueModel(mind_path.with_name("value.json") if mind_path else None)
                 self.mind = Mind(Router(mind_path, value=value))
             components.append(self.mind)
+
+        self.identity: Identity | None = None
+        if identity is None:
+            identity = data_dir != ":memory:"
+        if identity:
+            directory = Path(identity) if not isinstance(identity, bool) else (
+                Path(data_dir) if data_dir is not None else settings.DATA_DIR) / "identity"
+            store = self.memory.store
+            mind_ref = self.mind
+            self.identity = Identity(
+                directory, model_name=lambda: model_name(model),
+                body=body if isinstance(body, str) else ("vm" if self.vm else type(body).__name__ if body else ""),
+                memory_digest=store.digest,
+                stats=lambda: {"memory": store.stats(),
+                               **({"experience": mind_ref.value.experience} if mind_ref and mind_ref.value else {})})
+            components.append(self.identity)
 
         self.network: Network | None = None
         if network:
