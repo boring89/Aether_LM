@@ -63,7 +63,7 @@ class AetherLMTest(unittest.TestCase):
         tool_names = {t["function"]["name"] for t in model.calls[0]["tools"]}
         self.assertEqual(tool_names, {
             "FileSystem__ReadFile", "FileSystem__ListDir", "FileSystem__WriteFile", "FileSystem__DeleteFile",
-            "FileSystem__Rollback", "FileSystem__Journal", "Memory__Store", "Memory__Search",
+            "FileSystem__Rollback", "FileSystem__Journal", "Memory__Store", "Memory__Search", "Memory__Timeline",
             "Perception__Look", "Perception__Listen", "Perception__Stats",
         })
 

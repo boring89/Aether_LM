@@ -31,7 +31,7 @@ from .experts import EXPERTS, Expert
 GROUPS: dict[str, tuple[str, ...] | None] = {
     "chat": (),
     "time": (),
-    "recall": ("Memory.Search",),
+    "recall": ("Memory.Search", "Memory.Timeline"),
     "remember": ("Memory.",),
     "files": ("FileSystem.", "Perception."),
     "screen": ("Body.", "Eye.", "Screen."),

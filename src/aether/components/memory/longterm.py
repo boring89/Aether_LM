@@ -1,25 +1,48 @@
-"""Long-term memory records with keyword retrieval (M2).
+"""Long-term memory (M2 records, M12 persistence).
 
-Records carry the fields from spec §70 (importance, timestamp, access_count).
-Retrieval is lexical: Latin words plus CJK character bigrams, weighted by
-inverse document frequency, so Chinese works without a segmenter. Vector
-search replaces the scorer in M12; the interface stays the same.
+M2 gave records with keyword retrieval. M12 adds:
+
+- **vectors**: sentence vectors from macOS's on-device models (``Embedder``),
+  compared within the query's language space, mixed with the keyword score;
+- **tiers**: *episodic* records (what happened: notes, events, episodes,
+  perceptions) and *semantic* ones (what is true: facts, preferences,
+  summaries). Semantic records decay ten times slower;
+- **decay**: retention falls exponentially with age; the half-life grows with
+  importance and with every recall (spaced repetition). Weak, unimportant,
+  never-recalled episodes are *archived* by ``forget``: kept on disk,
+  excluded from normal search, reachable with ``deep=True``. Nothing is deleted;
+- **consolidation**: ``consolidate`` compresses a day's old episodes into one
+  semantic summary (by the LLM when given, extractively otherwise) and
+  archives the originals, which stay linked through ``summary_of``;
+- **reinforcement**: storing a fact that is already known strengthens the
+  existing record instead of adding a duplicate.
+
+Keyword retrieval still works alone (no embedder, or no swiftc): Latin
+words plus CJK character bigrams, weighted by inverse document frequency.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
 import threading
 import time
+from array import array
 from collections import Counter
-from dataclasses import asdict, dataclass
-from pathlib import Path
+from dataclasses import asdict, dataclass, field
+from typing import Callable
 
+from .embed import Embedder, cosine, space_of
 
 _WORD = re.compile(r"[a-z]+|\d+(?:\.\d+)*")
-_CJK = re.compile(r"[㐀-鿿豈-﫿]+")
+_CJK = re.compile(r"[㐀-鿿豈-﫿]+")
+
+SEMANTIC_KINDS = frozenset({"fact", "preference", "summary"})
+DAY = 86400.0
+# cosine -> 0..1 relevance, per space (measured: unrelated / related sentence pairs)
+CALIBRATION = {"cjk": (0.5, 0.35), "en": (0.15, 0.4)}
 
 
 def tokenize(text: str) -> list[str]:
@@ -29,6 +52,25 @@ def tokenize(text: str) -> list[str]:
             tokens.append(run)
         tokens.extend(run[i:i + 2] for i in range(len(run) - 1))
     return tokens
+
+
+_CJK_STOP = set("我你他她它的是了在有和與也就都很嗎呢吧啊什麼哪裡誰怎樣個這那一不要會能到說")
+
+
+def char_tokens(text: str) -> list[str]:
+    """CJK single characters (minus function characters): a weak but useful signal, M12 path only."""
+    return [f"u:{ch}" for run in _CJK.findall(text) for ch in run if ch not in _CJK_STOP]
+
+
+def stem(word: str) -> str:
+    for suffix in ("ies", "es", "s", "ing", "ed"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)] + ("y" if suffix == "ies" else "")
+    return word
+
+
+def tier_of(kind: str) -> str:
+    return "semantic" if kind in SEMANTIC_KINDS else "episodic"
 
 
 @dataclass
@@ -41,22 +83,51 @@ class MemoryRecord:
     created: float
     access_count: int = 0
     score: float = 0.0
+    tier: str = "episodic"
+    last_access: float = 0.0
+    archived: bool = False
+    summary_of: list[int] = field(default_factory=list)
+    keys: str = ""          # index terms added by elaborative encoding (M12)
+
+    def retention(self, now: float | None = None) -> float:
+        """How alive this memory is (1 fresh .. 0 forgotten): exponential decay, spaced repetition."""
+        now = time.time() if now is None else now
+        half_life = 7.0 * (1 + 4 * self.importance) * (1 + self.access_count)
+        if self.tier == "semantic":
+            half_life *= 10
+        since = max(self.created, self.last_access or 0.0)
+        return 0.5 ** (max(0.0, now - since) / DAY / half_life)
 
     def as_dict(self) -> dict:
         data = asdict(self)
         data["score"] = round(self.score, 3)
+        data["retention"] = round(self.retention(), 3)
+        if not data["summary_of"]:
+            del data["summary_of"]
+        if not data["keys"]:
+            del data["keys"]
         return data
 
 
-class MemoryStore:
-    """SQLite-backed records; ``path=":memory:"`` for tests. Thread-safe."""
+_COLUMNS = ("id, text, kind, source, importance, created, access_count, tier, last_access, archived, summary_of, "
+            "keys")
 
-    def __init__(self, path: str | Path | None = None):
+
+class MemoryStore:
+    """SQLite-backed records; ``path=":memory:"`` for tests. Thread-safe.
+
+    ``embedder``: an ``Embedder`` for vector search (None: keywords only).
+    ``clock``: time source, replaceable for simulations.
+    """
+
+    def __init__(self, path=None, embedder: Embedder | None = None, clock: Callable[[], float] = time.time):
         if path is None:
             from aether.config.settings import MEMORY_DB
             path = MEMORY_DB
 
-        self._lock = threading.Lock()
+        self.embedder = embedder
+        self.clock = clock
+        self._lock = threading.RLock()
         self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.execute(
             """
@@ -71,75 +142,308 @@ class MemoryStore:
             )
             """
         )
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(memories)")}
+        for name, ddl in (("tier", "TEXT NOT NULL DEFAULT 'episodic'"), ("last_access", "REAL NOT NULL DEFAULT 0"),
+                          ("archived", "INTEGER NOT NULL DEFAULT 0"), ("summary_of", "TEXT NOT NULL DEFAULT '[]'"),
+                          ("keys", "TEXT NOT NULL DEFAULT ''")):
+            if name not in columns:  # M2 databases are upgraded in place
+                self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {ddl}")
+                if name == "tier":
+                    self.conn.execute("UPDATE memories SET tier = 'semantic' WHERE kind IN ('fact', 'preference', "
+                                      "'summary')")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS vectors (id INTEGER NOT NULL, space TEXT NOT NULL, "
+                          "vector BLOB NOT NULL, PRIMARY KEY (id, space))")
         self.conn.commit()
 
         self._records: dict[int, MemoryRecord] = {}
         self._tokens: dict[int, Counter] = {}
         self._df: Counter = Counter()
-        for row in self.conn.execute("SELECT id, text, kind, source, importance, created, access_count FROM memories"):
-            self._index(MemoryRecord(*row))
+        self._vectors: dict[str, dict[int, array]] = {"en": {}, "cjk": {}}
+        for row in self.conn.execute(f"SELECT {_COLUMNS} FROM memories"):
+            self._index(self._row(row))
+        for record_id, space, blob in self.conn.execute("SELECT id, space, vector FROM vectors"):
+            self._vectors.setdefault(space, {})[record_id] = array("f", blob)
+
+    @staticmethod
+    def _row(row) -> MemoryRecord:
+        *head, archived, summary_of, keys = row
+        return MemoryRecord(*head[:7], tier=head[7], last_access=head[8], archived=bool(archived),
+                            summary_of=json.loads(summary_of or "[]"), keys=keys or "")
 
     def _index(self, record: MemoryRecord) -> None:
-        counts = Counter(tokenize(record.text))
+        if record.id in self._tokens:
+            self._df.subtract(self._tokens[record.id].keys())
+        text = f"{record.text} {record.keys}"
+        counts = Counter(tokenize(text))
+        if self.embedder is not None:
+            counts.update(char_tokens(text))
+            counts.update(f"s:{stem(w)}" for w in _WORD.findall(text.lower()) if len(w) >= 3)
         self._records[record.id] = record
         self._tokens[record.id] = counts
         self._df.update(counts.keys())
 
+    def _embed(self, record: MemoryRecord) -> None:
+        if self.embedder is None:
+            return
+        for space, vector in self.embedder.embed(record.text).items():
+            packed = array("f", vector)
+            self._vectors.setdefault(space, {})[record.id] = packed
+            self.conn.execute("INSERT OR REPLACE INTO vectors (id, space, vector) VALUES (?, ?, ?)",
+                              (record.id, space, packed.tobytes()))
+
     def __len__(self) -> int:
         return len(self._records)
 
-    def store(self, text: str, kind: str = "note", source: str = "", importance: float = 0.5) -> MemoryRecord:
+    def get(self, record_id: int) -> MemoryRecord | None:
+        return self._records.get(record_id)
+
+    # ------------------------------------------------------------------
+    # Writing
+    # ------------------------------------------------------------------
+
+    def store(self, text: str, kind: str = "note", source: str = "", importance: float = 0.5,
+              created: float | None = None, summary_of: list[int] | None = None) -> MemoryRecord:
         with self._lock:
-            created = time.time()
+            if kind in ("fact", "preference"):
+                known = self._same_fact(text)
+                if known is not None:
+                    return self._reinforce(known, importance)
+            created = self.clock() if created is None else created
+            tier = tier_of(kind)
             cursor = self.conn.execute(
-                "INSERT INTO memories (text, kind, source, importance, created) VALUES (?, ?, ?, ?, ?)",
-                (text, kind, source, importance, created),
+                "INSERT INTO memories (text, kind, source, importance, created, tier, summary_of) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (text, kind, source, importance, created, tier, json.dumps(summary_of or [])),
             )
-            self.conn.commit()
-            record = MemoryRecord(cursor.lastrowid, text, kind, source, importance, created)
+            record = MemoryRecord(cursor.lastrowid, text, kind, source, importance, created, tier=tier,
+                                  summary_of=list(summary_of or []))
             self._index(record)
+            self._embed(record)
+            self.conn.commit()
             return record
 
-    def search(self, query: str, limit: int = 5, min_score: float = 0.5) -> list[MemoryRecord]:
-        """Best matches for ``query``: the sum of the IDF of matched tokens, scaled by importance."""
+    def _same_fact(self, text: str) -> MemoryRecord | None:
+        squashed = re.sub(r"\W+", "", text.lower())
+        for record in self._records.values():
+            if record.tier == "semantic" and not record.archived and re.sub(r"\W+", "", record.text.lower()) == squashed:
+                return record
+        return None
+
+    def _reinforce(self, record: MemoryRecord, importance: float) -> MemoryRecord:
+        record.importance = max(record.importance, importance)
+        record.access_count += 1
+        record.last_access = self.clock()
+        record.archived = False
+        self._save(record)
+        return record
+
+    def _save(self, *records: MemoryRecord) -> None:
+        self.conn.executemany(
+            "UPDATE memories SET importance = ?, access_count = ?, last_access = ?, archived = ? WHERE id = ?",
+            [(r.importance, r.access_count, r.last_access, int(r.archived), r.id) for r in records])
+        self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Reading
+    # ------------------------------------------------------------------
+
+    def search(self, query: str, limit: int = 5, min_score: float | None = None, *, deep: bool = False,
+               kinds: tuple[str, ...] | None = None, touch: bool = True) -> list[MemoryRecord]:
+        """Best matches for ``query``.
+
+        Without vectors: the M2 keyword score (sum of matched IDF, scaled by
+        importance; ``min_score`` defaults to 0.5). With vectors: relevance in
+        0..1 mixing keywords and meaning, weighted by retention and importance
+        (``min_score`` defaults to 0.25). ``deep`` includes archived records.
+        Hits are reinforced (recall strengthens memory) unless ``touch`` is False.
+        """
 
         with self._lock:
-            query_tokens = set(tokenize(query))
-            if not query_tokens or not self._records:
+            if not self._records:
                 return []
-
+            now = self.clock()
+            query_tokens = set(tokenize(query))
             total = len(self._records)
-            # Tokens no record contains cannot match; they do not count against a record.
             weight = {t: math.log(1 + total / self._df[t]) for t in query_tokens if self._df[t]}
+            weight_total = sum(math.log(1 + total / max(1, self._df[t])) for t in query_tokens) or 1.0
+
+            query_vector, space = None, space_of(query)
+            expansion: dict[str, float] = {}
+            if self.embedder is not None:
+                query_vector = self.embedder.embed(query).get(space)
+                expansion = self._expand(query, total)
+            vectors = self._vectors.get(space, {})
+            floor, span = CALIBRATION.get(space, (0.0, 1.0))
 
             scored = []
-            for record_id, counts in self._tokens.items():
-                matched = sum(w for t, w in weight.items() if t in counts)
-                if matched == 0:
+            for record_id, record in self._records.items():
+                if (record.archived and not deep) or (kinds and record.kind not in kinds):
                     continue
-                record = self._records[record_id]
-                score = matched * (0.75 + 0.5 * record.importance)
-                if score >= min_score:
+                counts = self._tokens[record_id]
+                matched = sum(w for t, w in weight.items() if t in counts)
+                if self.embedder is None:
+                    if matched == 0:
+                        continue
+                    score = matched * (0.75 + 0.5 * record.importance)
+                    if score >= (0.5 if min_score is None else min_score):
+                        scored.append((score, record.created, record))
+                    continue
+                soft = sum(w for t, w in expansion.items() if t in counts)
+                lexical = min(1.0, (matched + soft) / weight_total)
+                vector = vectors.get(record_id)
+                meaning = 0.0
+                if vector is not None and query_vector is not None:
+                    meaning = min(1.0, max(0.0, (cosine(query_vector, vector) - floor) / span))
+                relevance = 1 - (1 - lexical) * (1 - meaning)   # either signal can surface a memory
+                score = relevance * (0.75 + 0.15 * record.retention(now) + 0.1 * record.importance)
+                if record.archived:
+                    score *= 0.7
+                if score >= (0.12 if min_score is None else min_score):
                     scored.append((score, record.created, record))
 
             scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
             hits = []
             for score, _, record in scored[:limit]:
-                record.access_count += 1
                 record.score = score
+                if touch:
+                    record.access_count += 1
+                    record.last_access = now
                 hits.append(record)
-
-            if hits:
-                self.conn.executemany(
-                    "UPDATE memories SET access_count = ? WHERE id = ?",
-                    [(r.access_count, r.id) for r in hits],
-                )
-                self.conn.commit()
+            if hits and touch:
+                self._save(*hits)
             return hits
 
-    def recent(self, limit: int = 10) -> list[MemoryRecord]:
+    def _expand(self, query: str, total: int) -> dict[str, float]:
+        """Soft query terms: CJK characters, English stems and word-vector neighbours, with weights."""
+        terms: dict[str, float] = {}
+
+        def idf(token: str) -> float:
+            return math.log(1 + total / self._df[token]) if self._df[token] else 0.0
+
+        for token in char_tokens(query):
+            terms[token] = max(terms.get(token, 0.0), 0.35 * idf(token))
+        words = [w for w in _WORD.findall(query.lower()) if len(w) >= 3]
+        for word in words:
+            token = f"s:{stem(word)}"
+            terms[token] = max(terms.get(token, 0.0), 0.8 * idf(token))
+        for word, near in self.embedder.neighbors(words).items():
+            for neighbour, distance in near:
+                closeness = max(0.0, 1.0 - distance)  # NLEmbedding distances: ~0.6 close .. 1.0 unrelated
+                token = f"s:{stem(neighbour.lower())}"
+                if closeness > 0.05:
+                    terms[token] = max(terms.get(token, 0.0), min(0.7, 2.0 * closeness) * idf(token))
+        return terms
+
+    def set_keys(self, record_id: int, keys: str) -> None:
+        """Elaborative encoding: extra index terms for a memory (e.g. synonyms, the other language)."""
         with self._lock:
-            return sorted(self._records.values(), key=lambda r: r.created, reverse=True)[:limit]
+            record = self._records[record_id]
+            record.keys = keys.strip()[:400]
+            self.conn.execute("UPDATE memories SET keys = ? WHERE id = ?", (record.keys, record_id))
+            self.conn.commit()
+            self._index(record)
+
+    def unencoded(self, limit: int = 5) -> list[MemoryRecord]:
+        """Memories worth encoding that have no index terms yet: semantic ones, or important episodes."""
+        with self._lock:
+            pool = [r for r in self._records.values() if not r.keys and not r.archived
+                    and (r.tier == "semantic" or r.importance >= 0.5)]
+            return sorted(pool, key=lambda r: -r.created)[:limit]
+
+    def recent(self, limit: int = 10, *, deep: bool = False) -> list[MemoryRecord]:
+        with self._lock:
+            pool = [r for r in self._records.values() if deep or not r.archived]
+            return sorted(pool, key=lambda r: r.created, reverse=True)[:limit]
+
+    def timeline(self, start: float, end: float, limit: int = 50) -> list[MemoryRecord]:
+        """What happened between ``start`` and ``end`` (archived episodes included), oldest first."""
+        with self._lock:
+            pool = [r for r in self._records.values() if start <= r.created < end]
+            return sorted(pool, key=lambda r: r.created)[:limit]
+
+    # ------------------------------------------------------------------
+    # Upkeep: forgetting and consolidation
+    # ------------------------------------------------------------------
+
+    def forget(self, threshold: float = 0.05) -> list[int]:
+        """Archive episodes that faded: low retention, low importance, never recalled."""
+        with self._lock:
+            now = self.clock()
+            faded = [r for r in self._records.values()
+                     if not r.archived and r.tier == "episodic" and r.importance < 0.4 and r.access_count == 0
+                     and r.retention(now) < threshold]
+            for record in faded:
+                record.archived = True
+            if faded:
+                self._save(*faded)
+            return [r.id for r in faded]
+
+    def consolidate(self, summarize: Callable[[list[str]], str] | None = None, *, older_than_days: float = 2.0,
+                    min_group: int = 4, max_groups: int = 3) -> list[MemoryRecord]:
+        """Compress each old day of episodes into one semantic summary; archive the episodes."""
+        with self._lock:
+            cutoff = self.clock() - older_than_days * DAY
+            days: dict[str, list[MemoryRecord]] = {}
+            for record in self._records.values():
+                if record.tier == "episodic" and not record.archived and record.created < cutoff:
+                    days.setdefault(time.strftime("%Y-%m-%d", time.localtime(record.created)), []).append(record)
+            groups = [sorted(g, key=lambda r: r.created) for _, g in sorted(days.items()) if len(g) >= min_group]
+        summaries = []
+        for group in groups[:max_groups]:
+            # semantic extraction: what the user said about themselves becomes a memory of its own,
+            # instead of a clause in a day's summary
+            promoted = [r for r in group if r.importance >= PROMOTE]
+            for episode in promoted:
+                with self._lock:
+                    self.store(said_by_user(episode.text), kind="fact", source="Memory.Consolidate",
+                               importance=episode.importance, created=episode.created, summary_of=[episode.id])
+            group_rest = [r for r in group if r.importance < PROMOTE] or group
+            texts = [r.text for r in group_rest]
+            summary = (summarize(texts) if summarize else "") or extractive_summary(group_rest)
+            day = time.strftime("%Y-%m-%d", time.localtime(group[0].created))
+            with self._lock:
+                record = self.store(f"[{day}] {summary.strip()}", kind="summary", source="Memory.Consolidate",
+                                    importance=max(r.importance for r in group), created=group[-1].created,
+                                    summary_of=[r.id for r in group_rest])
+                for episode in group:
+                    episode.archived = True
+                self._save(*group)
+            summaries.append(record)
+        return summaries
+
+    def stats(self) -> dict:
+        with self._lock:
+            records = list(self._records.values())
+            now = self.clock()
+            live = [r for r in records if not r.archived]
+            return {
+                "total": len(records), "archived": len(records) - len(live),
+                "episodic": sum(r.tier == "episodic" for r in live), "semantic": sum(r.tier == "semantic" for r in live),
+                "summaries": sum(r.kind == "summary" for r in records),
+                "with_vectors": len(set(self._vectors.get("en", {})) | set(self._vectors.get("cjk", {}))),
+                "mean_retention": round(sum(r.retention(now) for r in live) / len(live), 3) if live else 0.0,
+                "vectors": bool(self.embedder and self.embedder.spaces),
+            }
 
     def close(self) -> None:
+        if self.embedder is not None:
+            self.embedder.close()
         self.conn.close()
+
+
+PROMOTE = 0.5
+_SAID = re.compile(r"^User:\s*(.*?)\s*→\s*Aether:", re.DOTALL)
+
+
+def said_by_user(text: str) -> str:
+    match = _SAID.match(text)
+    return match.group(1).strip() if match else text
+
+
+def extractive_summary(group: list[MemoryRecord], keep: int = 4) -> str:
+    """No-LLM compression: the most important episodes of the group, in order, trimmed."""
+    best = sorted(group, key=lambda r: (r.importance, r.access_count, len(r.text)), reverse=True)[:keep]
+    chosen = sorted(best, key=lambda r: r.created)
+    parts = [r.text if len(r.text) <= 160 else r.text[:157] + "..." for r in chosen]
+    rest = len(group) - len(chosen)
+    return " / ".join(parts) + (f" (+{rest} more)" if rest > 0 else "")

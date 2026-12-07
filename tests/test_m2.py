@@ -468,7 +468,7 @@ class AutonomyEndToEndTest(unittest.TestCase):
         # The task ran under Cognition's narrower identity.
         offered = {t["function"]["name"] for t in model.task_calls[0]["tools"]}
         self.assertEqual(offered, {
-            "FileSystem__ReadFile", "FileSystem__ListDir", "Memory__Store", "Memory__Search", "Tasks__Propose",
+            "FileSystem__ReadFile", "FileSystem__ListDir", "Memory__Store", "Memory__Search", "Memory__Timeline", "Tasks__Propose",
             "Perception__Look", "Perception__Listen",
         })
         tool_result = json.loads(model.task_calls[1]["messages"][-1]["content"])

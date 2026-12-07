@@ -94,6 +94,9 @@ def show_tasks(app: Application) -> None:
 
 def show_memory(app: Application, query: str) -> None:
     store = app.memory.store
+    stats = store.stats()
+    print(f"  {stats['total']} memories ({stats['archived']} archived): {stats['episodic']} episodic, "
+          f"{stats['semantic']} semantic, {stats['summaries']} summaries; vectors {'on' if stats['vectors'] else 'off'}")
     records = store.search(query, limit=8) if query else store.recent(8)
     if not records:
         print("  nothing found")

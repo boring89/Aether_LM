@@ -55,6 +55,7 @@ from aether.network import Firewall, Gateway, Network
 from aether.perception import DesktopAnalyzer, Perception, PerceptionRouter
 from aether.vm import VirtualMachine, VMComponent, VMDriver
 from aether.mind import Mind, Router
+from aether.components.memory.embed import Embedder
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, BudgetRule, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
@@ -95,6 +96,14 @@ def default_policy() -> Policy:
         .allow("AetherLM", Operation.EXEC, "FileSystem.*")
         .allow("AetherLM", Operation.EXEC, "Memory.Search")
         .allow("AetherLM", Operation.EXEC, "Memory.Store")
+        .allow("AetherLM", Operation.EXEC, "Memory.Timeline")
+        # persistent memory (M12): Aether's own history is kept as episodes
+        .allow("Memory", Operation.READ, INPUT)
+        .allow("Memory", Operation.READ, "AetherLM.Response")
+        .allow("Memory", Operation.READ, "Tasks.Completed")
+        .allow("Memory", Operation.READ, "Tasks.Failed")
+        .allow("User", Operation.EXEC, "Memory.*")
+        .allow("Cognition", Operation.EXEC, "Memory.Timeline")
         .allow("AetherLM", Operation.EXEC, "Tasks.List")
         # internal cognition
         .allow("Tasks", Operation.READ, "AetherLM.Current.Status")
@@ -142,6 +151,35 @@ def default_policy() -> Policy:
     )
 
 
+CONSOLIDATE_PROMPT = (
+    "You compress Aether's memories. Below are events from one day, oldest first. Write 1 to 3 sentences "
+    "that keep what matters later: names, numbers, dates, decisions, preferences, unfinished work. "
+    "Write in the language most of the events use. No preamble.")
+
+
+def consolidator(model: ModelBackend):
+    """Memory consolidation by the LLM (M12): a day of episodes -> a short summary."""
+    def summarize(texts: list[str]) -> str:
+        reply = model.chat([{"role": "system", "content": CONSOLIDATE_PROMPT},
+                            {"role": "user", "content": "\n".join(f"- {t}" for t in texts[:40])}])
+        return reply.content.strip()
+    return summarize
+
+
+ENCODE_PROMPT = (
+    "You index Aether's memories so they can be found later with different words. For the memory below, "
+    "give 8 to 14 index terms: synonyms, broader category words, the people/places/things involved, and "
+    "translations of the key words into English and Traditional Chinese. Comma-separated, nothing else.")
+
+
+def encoder(model: ModelBackend):
+    """Elaborative encoding by the LLM (M12): a memory -> index terms in both languages."""
+    def encode(text: str) -> str:
+        reply = model.chat([{"role": "system", "content": ENCODE_PROMPT}, {"role": "user", "content": text[:600]}])
+        return reply.content.strip().replace("\n", ", ")
+    return encode
+
+
 def default_model() -> ModelBackend:
     return LlamaCppModel(settings.MODEL_URL, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING})
 
@@ -168,8 +206,12 @@ class Application:
         network: bool | Gateway = False,
         perception: bool | PerceptionRouter = True,
         mind: bool | Router = True,
+        vectors: bool | None = None,
     ):
-        """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing."""
+        """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
+
+        ``vectors``: sentence vectors for memory search (M12); None means on, unless nothing is kept.
+        """
 
         model = model if model is not None else default_model()
 
@@ -252,7 +294,10 @@ class Application:
             self.body = Body(body)
         if self.body is not None:
             self.devices += [self.eye, self.body]
-        self.memory = Memory(MemoryStore(memory_db))
+        if vectors is None:
+            vectors = data_dir != ":memory:"
+        self.memory = Memory(MemoryStore(memory_db, embedder=Embedder() if vectors else None), episodes=True,
+                             summarize=consolidator(model), encode=encoder(model) if vectors else None)
         self.lm = AetherLM(model, memory)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]
 
