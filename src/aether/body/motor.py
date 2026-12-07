@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..hal import DeviceError, Driver, Frame
-from ..hal.components import locate
+from ..hal.components import frame_text, locate
 
 
 @dataclass
@@ -117,7 +117,7 @@ class Motor:
             if after.number == before.number:
                 last = "the click had no effect (lost?)"
                 continue
-            if expect is not None and expect not in after.text():
+            if expect is not None and expect not in frame_text(after):
                 raise VerifyError(f"clicked, but {expect!r} did not appear", attempt)
             return {"attempts": attempt, "steps": trajectory.steps, "frame": after}
         raise VerifyError(last, self.attempts)
@@ -143,7 +143,7 @@ class Motor:
             if after.number == before.number:
                 last = f"{key} had no effect (lost?)"
                 continue
-            if expect is not None and expect not in after.text():
+            if expect is not None and expect not in frame_text(after):
                 raise VerifyError(f"pressed {key}, but {expect!r} did not appear", attempt)
             return {"attempts": attempt, "frame": after}
         raise VerifyError(last, self.attempts)
@@ -165,4 +165,4 @@ class Motor:
 
 
 def frame_summary(frame: Frame) -> str:
-    return frame.text()
+    return frame_text(frame)

@@ -8,19 +8,68 @@ can act and observe in one step.
 
 from __future__ import annotations
 
+import hashlib
+from collections import OrderedDict
+
 from ..core import AbstractComponent, Result, Schema
 from ..security import Risk
 from .devices import KEYS, DeviceError, Driver, Frame
 
+_READ: OrderedDict[str, list[tuple[str, int, int, int]]] = OrderedDict()
+
+
+def read_pixels(frame: Frame) -> list[tuple[str, int, int, int]]:
+    """Text on a pixel frame as (text, left, centre y, width) in pixels, via on-device OCR (M10).
+
+    Cached by image content, so act-then-verify loops do not OCR the same picture twice.
+    """
+    if frame.kind != "pixels" or not frame.image:
+        raise DeviceError("UNSUPPORTED", "reading pixels needs a pixel frame")
+    key = hashlib.sha1(frame.image).hexdigest()
+    if key in _READ:
+        _READ.move_to_end(key)
+        return _READ[key]
+    import tempfile
+    from pathlib import Path
+
+    from ..perception.vision import PerceptionError, VisionKit
+
+    with tempfile.TemporaryDirectory(prefix="aether-read-") as tmp:
+        path = Path(tmp) / "frame.png"
+        path.write_bytes(frame.image)
+        try:
+            lines = VisionKit().ocr(path, ("en-US", "zh-Hant"))
+        except PerceptionError as exc:
+            raise DeviceError(exc.code, str(exc)) from exc
+    words = [(l.text, round(l.x * frame.width), round((l.y + l.h / 2) * frame.height), round(l.w * frame.width))
+             for l in lines if l.confidence >= 0.3]
+    _READ[key] = words
+    while len(_READ) > 32:
+        _READ.popitem(last=False)
+    return words
+
+
+def frame_text(frame: Frame) -> str:
+    """What a frame says: its lines, or the OCR'd text of a pixel frame."""
+    if frame.kind == "pixels":
+        return "\n".join(text for text, *_ in read_pixels(frame))
+    return frame.text()
+
 
 def render(frame: Frame) -> str:
     """Screen text with row numbers, so a model can read off click coordinates."""
+    if frame.kind == "pixels":
+        return "\n".join(f"({x},{y}) {text}" for text, x, y, _ in read_pixels(frame))
     width = len(str(frame.height - 1))
     rows = [f"{y:>{width}}|{line.rstrip()}" for y, line in enumerate(frame.lines)]
     return "\n".join(rows)
 
 
 def describe(frame: Frame) -> dict:
+    if frame.kind == "pixels":
+        return {"screen": render(frame), "width": frame.width, "height": frame.height, "frame": frame.number,
+                "focus": frame.focus, "pointer": list(frame.pointer) if frame.pointer else None,
+                "note": "pixel screen read by OCR: (x,y) is the left edge and vertical centre of each text"}
     return {
         "screen": render(frame),
         "width": frame.width,
@@ -153,13 +202,22 @@ class Mouse(_Device):
 
 
 def locate(frame: Frame, text: str, occurrence: int = 1) -> tuple[int, int]:
-    """Column and row of the n-th place ``text`` appears on a text frame."""
-    if frame.kind != "text":
-        raise DeviceError("UNSUPPORTED", "finding text needs a text frame")
+    """Where the n-th ``text`` appears: (column, row) on a text frame, the pixel centre on a pixel frame."""
     needle = text.strip()
     if not needle:
         raise DeviceError("INVALID_TEXT", "text is empty")
     seen = 0
+    if frame.kind == "pixels":
+        for line, left, y, width in read_pixels(frame):
+            start = line.find(needle)
+            while start != -1:
+                seen += 1
+                if seen == occurrence:
+                    return round(left + width * (start + len(needle) / 2) / max(1, len(line))), y
+                start = line.find(needle, start + 1)
+        raise DeviceError("NOT_ON_SCREEN", f"{needle!r} is not visible on the screen")
+    if frame.kind != "text":
+        raise DeviceError("UNSUPPORTED", "finding text needs a text or pixel frame")
     for y, line in enumerate(frame.lines):
         start = line.find(needle)
         while start != -1:

@@ -21,6 +21,9 @@ world, with a checkpoint of the habitat before each task.
 Network (M9, ``network=True``): a read-only gateway with firewall and DNS
 control. Only chat may use it; internal identities stay offline.
 
+VM (M8 VM, ``body="vm"``): a Linux desktop in a Virtualization.framework VM
+with no network device; Eye reads its pixels with OCR and Body drives it.
+
 Perception (M10, on by default): images and recordings are read on-device
 (Vision OCR and classification, Whisper); the LLM only when they are not
 enough. New media in the workspace goes to memory with no LLM task.
@@ -42,9 +45,11 @@ from aether.config import settings
 from aether.core import AetherCore
 from aether.habitat import Habitat, HabitatComponent, Limits
 from aether.body import Body
+from aether.body.motor import Motor
 from aether.eye import Eye
 from aether.network import Firewall, Gateway, Network
-from aether.perception import Perception, PerceptionRouter
+from aether.perception import DesktopAnalyzer, Perception, PerceptionRouter
+from aether.vm import VirtualMachine, VMComponent, VMDriver
 from aether.hal import Driver, HabitatDriver, SimulatedDriver, build_devices
 from aether.security import (
     DEFAULT_BUDGETS, AuditLog, BudgetRule, Budgets, Operation, OverwriteFilter, PathFilter, Policy, SecurityCore, SizeFilter,
@@ -70,6 +75,8 @@ def default_policy() -> Policy:
         .allow("User", Operation.EXEC, "FileSystem.Journal")
         .allow("User", Operation.EXEC, "Habitat.*")
         .allow("AetherLM", Operation.EXEC, "Habitat.*")
+        .allow("User", Operation.EXEC, "VM.*")
+        .allow("AetherLM", Operation.EXEC, "VM.*")
         # the body: chat acts through verified Body actions (M7), not raw devices (M5);
         # internal work may only look
         .allow("AetherLM", Operation.EXEC, "Screen.Capture")
@@ -104,6 +111,7 @@ def default_policy() -> Policy:
         # and the world is checkpointed before each of its tasks.
         .allow("Tasks", Operation.EXEC, "Operator.RunTask")
         .allow("Tasks", Operation.EXEC, "Habitat.Checkpoint")
+        .allow("Tasks", Operation.EXEC, "VM.Checkpoint")
         .allow("User", Operation.EXEC, "Tasks.Propose")
         .allow("User", Operation.EXEC, "Tasks.List")
         .allow("Operator", Operation.EXEC, "Body.*")
@@ -203,9 +211,15 @@ class Application:
             self.filesystem = FileSystem(workspace, journal=Journal(journal_dir))
 
         # The body: "auto" means the habitat's devices when there is a habitat, none otherwise.
+        # "vm" is a real Linux desktop in a virtual machine with no network: pixels, not text.
         if body == "auto":
             body = "habitat" if habitat else None
-        if body == "habitat":
+        self.vm: VMComponent | None = None
+        if body == "vm":
+            self.vm = VMComponent(VirtualMachine())
+            components.append(self.vm)  # registered before the devices that talk to it
+            body = VMDriver(self.vm.vm)
+        elif body == "habitat":
             if self.habitat is None:
                 raise ValueError("body='habitat' needs habitat=True")
             body = HabitatDriver(self.habitat.habitat)
@@ -215,9 +229,16 @@ class Application:
         self.devices = build_devices(body) if body is not None else []
         self.eye: Eye | None = None
         self.body: Body | None = None
-        if body is not None:
+        if self.vm is not None:
+            # a pixel desktop: OCR scenes, and a pointer that crosses 1024 px in a few steps
+            driver = body
+            self.eye = Eye(DesktopAnalyzer(lambda frame: driver.last if driver.last and driver.last.number >= frame.number
+                                           else driver.capture()))
+            self.body = Body(body, Motor(body, max_speed=160.0))
+        elif body is not None:
             self.eye = Eye()
             self.body = Body(body)
+        if self.body is not None:
             self.devices += [self.eye, self.body]
         self.memory = Memory(MemoryStore(memory_db))
         self.lm = AetherLM(model, memory)
@@ -245,7 +266,8 @@ class Application:
                 self.operator = Cognition(model, name="Operator", system_prompt=OPERATOR_PROMPT,
                                           max_tool_rounds=operator_rounds, default_deadline=task_timeout)
                 executors["Operator"] = Executor("Operator.RunTask", ("User", "Attention"),
-                                                 prepare="Habitat.Checkpoint" if self.habitat else None)
+                                                 prepare="VM.Checkpoint" if self.vm else
+                                                 "Habitat.Checkpoint" if self.habitat else None)
                 rules = DEFAULT_RULES + WORLD_RULES
             self.tasks = Tasks(TaskStore(tasks_db), max_internal_per_hour=max_internal_per_hour,
                                executors=executors, task_timeout=task_timeout)

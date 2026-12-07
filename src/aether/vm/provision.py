@@ -1,0 +1,280 @@
+"""Build Aether's VM world from the Debian 13 nocloud image (M8 VM).
+
+    PYTHONPATH=src .venv/bin/python -m aether.vm.provision [--image ~/models/vm/disk.raw] [--max-mb 500]
+
+Steps (the only time the guest has a network):
+1. clone the image (APFS copy-on-write) to data/vm/disk.raw and grow it to 6 GB;
+2. point grub (on the FAT EFI partition, the only one macOS can write) at the
+   virtio console, and for one boot add ``systemd.run="passwd -d root"``, so
+   root can log in on the console without any password ever being set;
+3. boot with NAT, answer systemd-firstboot, log in on the console;
+4. ``apt-get update``, check the download size against ``--max-mb``
+   (stop and say so if it is larger), install the desktop packages;
+5. add the unprivileged user ``aether``, /srv/world, the guest agent and
+   systemd units (Xvfb, openbox, agent), lock root again, power off.
+Afterwards the VM always starts without a network device.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .machine import VirtualMachine, VMError, clone, vm_dir
+
+PACKAGES = ("xvfb", "openbox", "xterm", "mousepad", "xdotool", "imagemagick", "python3", "dbus-x11",
+            "fonts-dejavu-core", "cloud-guest-utils")
+AGENT = Path(__file__).with_name("agent.py")
+DISK_GB = 6
+
+UNITS = {
+    "aether-xvfb.service": """[Unit]
+Description=Aether virtual screen
+[Service]
+User=aether
+ExecStart=/usr/bin/Xvfb :0 -screen 0 1024x768x24 -nolisten tcp
+Restart=always
+[Install]
+WantedBy=multi-user.target
+""",
+    "aether-desktop.service": """[Unit]
+Description=Aether desktop session
+After=aether-xvfb.service
+Requires=aether-xvfb.service
+[Service]
+User=aether
+Environment=DISPLAY=:0
+WorkingDirectory=/srv/world
+ExecStartPre=/bin/sleep 2
+ExecStart=/usr/bin/dbus-launch --exit-with-session /usr/bin/openbox
+Restart=always
+[Install]
+WantedBy=multi-user.target
+""",
+    "aether-agent.service": """[Unit]
+Description=Aether guest agent (vsock 5000)
+After=aether-desktop.service
+[Service]
+User=aether
+Environment=DISPLAY=:0
+ExecStart=/usr/bin/python3 /opt/aether/agent.py
+Restart=always
+[Install]
+WantedBy=multi-user.target
+""",
+}
+
+
+def say(message: str) -> None:
+    print(f"[provision] {message}", flush=True)
+
+
+def attach(disk: Path) -> str:
+    out = subprocess.run(["hdiutil", "attach", "-imagekey", "diskimage-class=CRawDiskImage", "-nomount", str(disk)],
+                         capture_output=True, text=True, check=True).stdout
+    return out.split()[0]
+
+
+def boot_entry(disk: Path) -> tuple[str, str, str]:
+    """(kernel version, root PARTUUID, /boot filesystem UUID) from Debian's own grub.cfg on the disk."""
+    data = disk.read_bytes()
+    kernel = re.search(rb"linux\t/boot/vmlinuz-(\S+) root=PARTUUID=(\S+) ro", data)
+    uuid = re.search(rb"search\.fs_uuid (\S+) root", data)
+    if not kernel or not uuid:
+        raise VMError("NO_BOOT_ENTRY", "cannot find Debian's grub entry on the disk")
+    return kernel.group(1).decode(), kernel.group(2).decode(), uuid.group(1).decode()
+
+
+def write_grub(disk: Path, extra: str = "") -> None:
+    version, partuuid, fs_uuid = boot_entry(disk)
+    config = f"""# Aether: boot straight to Linux with the console on the virtio console (hvc0).
+search.fs_uuid {fs_uuid} root
+set prefix=($root)'/boot/grub'
+set timeout=0
+set default=0
+menuentry "Debian (Aether)" {{
+  linux ($root)/boot/vmlinuz-{version} root=PARTUUID={partuuid} ro console=tty0 console=hvc0 systemd.firstboot=off {extra}
+  initrd ($root)/boot/initrd.img-{version}
+}}
+"""
+    device = attach(disk)
+    mount = disk.parent / "efi-mount"
+    mount.mkdir(exist_ok=True)
+    try:
+        subprocess.run(["mount", "-t", "msdos", f"{device}s15", str(mount)], check=True, capture_output=True)
+        try:
+            for folder in ("debian", "BOOT"):
+                (mount / "EFI" / folder / "grub.cfg").write_text(config)
+        finally:
+            subprocess.run(["umount", str(mount)], check=True, capture_output=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", device], check=True, capture_output=True)
+        mount.rmdir()
+
+
+def firstboot_and_login(vm: VirtualMachine, timeout: float = 240) -> None:
+    """Answer systemd-firstboot if it asks, then log in as root on the console."""
+    deadline = time.monotonic() + timeout
+    seen = 0
+    while time.monotonic() < deadline:
+        match = vm.expect(r"(Press any key to proceed|timezone name or number[^\n]*: |root password[^\n]*: |"
+                          r"locale name or number[^\n]*: |keymap name[^\n]*: |hostname[^\n]*: |login: )",
+                          timeout=max(1, deadline - time.monotonic()), since=seen)
+        seen = match.end()
+        prompt = match.group(1)
+        if prompt.startswith("login"):
+            vm.send("root\n")
+            vm.expect(r"root@[^\n]*[#$] ", timeout=30, since=seen)
+            vm.run("export TERM=dumb PAGER=cat DEBIAN_FRONTEND=noninteractive; stty -echo cols 200", 20)
+            return
+        vm.send({"P": "\n", "t": "Asia/Taipei\n", "l": "C.UTF-8\n", "k": "us\n", "h": "aether-world\n"}
+                .get(prompt[0], "\n"))
+    raise VMError("LOGIN_TIMEOUT", "no login prompt")
+
+
+def put_file(vm: VirtualMachine, path: str, text: str) -> None:
+    """Write a file in the guest through the console: base64 in short lines (a heredoc's terminator
+    would share its line with run()'s status echo, and long lines can overflow the tty buffer)."""
+    import base64
+    data = base64.b64encode(text.encode()).decode()
+    check(vm, "rm -f /tmp/aether.b64")
+    for i in range(0, len(data), 512):
+        check(vm, f"printf '%s' '{data[i:i + 512]}' >> /tmp/aether.b64")
+    check(vm, f"base64 -d /tmp/aether.b64 > {path} && rm /tmp/aether.b64")
+
+
+def check(vm: VirtualMachine, command: str, timeout: float = 600) -> str:
+    status, out = vm.run(command, timeout)
+    if status != 0:
+        raise VMError("PROVISION_FAILED", f"`{command}` exited {status}:\n{out[-800:]}")
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--image", type=Path, default=Path.home() / "models" / "vm" / "disk.raw")
+    parser.add_argument("--max-mb", type=float, default=500)
+    parser.add_argument("--resume", action="store_true",
+                        help="keep the half-provisioned disk (boot 1 done) and redo boot 2")
+    parser.add_argument("--update-agent", action="store_true",
+                        help="copy a changed agent.py and units into a provisioned VM (no network)")
+    args = parser.parse_args(argv)
+
+    directory = vm_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    vm = VirtualMachine(directory)
+    if args.update_agent:
+        return update_agent(vm)
+    (directory / "provisioned").unlink(missing_ok=True)
+    if args.resume and vm.disk.exists():
+        say("resuming on the existing disk")
+    else:
+        prepare(vm, args.image)
+        if not boot_once(vm):
+            return 1
+    return finish(vm, directory, args.max_mb)
+
+
+def prepare(vm: VirtualMachine, image: Path) -> None:
+    vm.efi.unlink(missing_ok=True)
+    say(f"cloning {image} -> {vm.disk} and growing it to {DISK_GB} GB")
+    clone(image, vm.disk)
+    with open(vm.disk, "r+b") as fh:
+        fh.truncate(DISK_GB * 2**30)
+
+
+def boot_once(vm: VirtualMachine) -> bool:
+    say("boot 1: clear root's password (no password is ever set), then power off")
+    write_grub(vm.disk, 'systemd.run="passwd -d root" systemd.run_success_action=poweroff')
+    vm.start(network=False)
+    try:
+        vm.process.wait(300)
+    except subprocess.TimeoutExpired:
+        tail = "\n".join(list(vm.console)[-10:])
+        vm.stop()
+        say(f"boot 1 did not finish:\n{tail}")
+        return False
+    vm.stop()
+    return True
+
+
+def update_agent(vm: VirtualMachine) -> int:
+    """Maintenance boot: unlock root for one boot, copy the agent and units, lock root again."""
+    if not vm.provisioned():
+        say("the VM is not provisioned")
+        return 1
+    if not boot_once(vm):
+        return 1
+    write_grub(vm.disk)
+    vm.start(network=False)
+    try:
+        firstboot_and_login(vm)
+        put_file(vm, "/opt/aether/agent.py", AGENT.read_text())
+        for name, unit in UNITS.items():
+            put_file(vm, f"/etc/systemd/system/{name}", unit)
+        check(vm, "systemctl daemon-reload && systemctl restart aether-agent && sleep 2 && "
+                  "systemctl is-active aether-agent")
+        check(vm, "passwd -l root >/dev/null")
+        say("agent updated; root locked again; powering off")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    finally:
+        vm.stop()
+    return 0
+
+
+def finish(vm: VirtualMachine, directory: Path, max_mb: float) -> int:
+    say("boot 2: provision with a NAT network")
+    write_grub(vm.disk)
+    vm.start(network=True)
+    try:
+        firstboot_and_login(vm)
+        say("logged in on the console")
+        check(vm, "growpart /dev/vda 1 >/dev/null 2>&1 || true; resize2fs /dev/vda1 >/dev/null 2>&1 || true")
+        check(vm, "apt-get update -qq", 600)
+        plan = check(vm, f"apt-get install --no-install-recommends --assume-no {' '.join(PACKAGES)} 2>&1 || true")
+        need = re.search(r"Need to get ([\d.,]+) ([kMG]B)", plan)
+        size_mb = 0.0
+        if need:
+            value = float(need.group(1).replace(",", ""))
+            size_mb = value / 1024 if need.group(2) == "kB" else value * 1024 if need.group(2) == "GB" else value
+        say(f"packages to download: {size_mb:.0f} MB (limit {max_mb:.0f} MB)")
+        if size_mb > max_mb:
+            say("over the agreed limit: stopping without installing")
+            return 2
+        check(vm, f"apt-get install -y -qq --no-install-recommends {' '.join(PACKAGES)} >/tmp/apt.log 2>&1 "
+                  "|| (tail -20 /tmp/apt.log; false)", 1800)
+        say("installed; adding the world")
+        check(vm, "id aether >/dev/null 2>&1 || useradd -m -s /bin/bash aether")
+        check(vm, "mkdir -p /srv/world /opt/aether && chown aether:aether /srv/world")
+        agent = AGENT.read_text()
+        put_file(vm, "/opt/aether/agent.py", agent)
+        for name, unit in UNITS.items():
+            put_file(vm, f"/etc/systemd/system/{name}", unit)
+        check(vm, "systemctl daemon-reload && systemctl enable -q " + " ".join(UNITS))
+        check(vm, "systemctl disable -q --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer "
+                  "2>/dev/null || true")
+        check(vm, "systemctl start " + " ".join(UNITS) + " && sleep 4 && systemctl is-active " + " ".join(UNITS))
+        check(vm, "apt-get clean && passwd -l root >/dev/null")
+        say("root locked again; powering off")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    finally:
+        vm.stop()
+    (directory / "provisioned").write_text(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+    say(f"done: {vm.disk}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

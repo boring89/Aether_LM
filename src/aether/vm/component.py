@@ -1,0 +1,160 @@
+"""VM component: lifecycle, health and snapshots of the virtual machine world.
+
+The VM is the pixel counterpart of the Habitat (M4/M8): a real Linux desktop
+with no network device, reached only over vsock. ``VM.Checkpoint`` takes an
+APFS clone of the disk before an Operator task acts in it, keeping the last
+``keep_checkpoints``; ``VM.Restore`` (HIGH) brings one back, rebooting the VM.
+Snapshots of a running VM are crash-consistent: what a program has not yet
+written to disk is not in them.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+
+from ..core import AbstractComponent, ComponentError, Result, Schema
+from ..security import Risk
+from .machine import VirtualMachine, VMError
+
+STATUS = "VM.Current.Status"
+ALERT = "VM.Alert"
+
+
+class VMComponent(AbstractComponent):
+    name = "VM"
+    tick_interval = 2.0
+
+    def __init__(self, vm: VirtualMachine, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
+                 boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),)):
+        """``open_apps``: (app, world file) pairs opened after each boot, so the world has something to work in."""
+        super().__init__()
+        self.open_apps = open_apps
+        self.vm = vm
+        self.keep_checkpoints = keep_checkpoints
+        self.max_restarts_per_hour = max_restarts_per_hour
+        self.boot_timeout = boot_timeout
+        self._restarts: deque[float] = deque()
+        self._given_up = False
+        self._restoring = False
+        self.restarts = 0
+        self.booted_at: float | None = None
+
+    def define(self, dmz):
+        dmz.current(STATUS, Schema(dict), "State, uptime and snapshots of the virtual machine")
+        dmz.event(ALERT, Schema.struct(reason=str, action=str), "The VM crashed or stopped answering")
+        name = Schema(str, description="Snapshot name: letters, digits, - _ .")
+        dmz.capability("VM.Snapshot", Schema.struct(name=name), "Save a snapshot of the VM's disk", Risk.MEDIUM)
+        dmz.capability("VM.Snapshots", None, "List VM snapshots", Risk.LOW)
+        dmz.capability("VM.Restore", Schema.struct(name=name),
+                       "Replace the VM's disk with a snapshot and reboot it (discards later changes)", Risk.HIGH)
+        dmz.capability("VM.Checkpoint", Schema.struct(task_id=int),
+                       "Snapshot the VM as task-<id> before a task acts in it", Risk.LOW)
+        dmz.capability("VM.Status", None, "VM state", Risk.LOW)
+
+    def _boot(self) -> None:
+        self.vm.start(network=False)  # never a network device after provisioning
+        self.vm.wait_agent(self.boot_timeout)
+        self.booted_at = time.time()
+        self._open_apps()
+
+    def _open_apps(self) -> None:
+        present = set(e for e in self.vm.call("fs.list")["entries"])
+        for app, file in self.open_apps:
+            if file and file not in present:
+                self.vm.call("fs.write", path=file, data="")
+            self.vm.call("app.launch", app=app, **({"file": file} if file else {}))
+
+    def on_initialize(self):
+        if not self.vm.provisioned():
+            raise VMError("NOT_PROVISIONED", "run `python -m aether.vm.provision` first")
+        self._boot()
+        self._publish()
+
+    def on_stop(self):
+        self.vm.stop()
+
+    def tick(self):
+        if self._given_up or self._restoring:
+            return
+        fault = None
+        if not self.vm.alive():
+            fault = "the VM exited"
+        else:
+            try:
+                self.vm.call("ping")
+            except VMError as exc:
+                fault = f"the agent stopped answering ({exc})"
+        if fault:
+            self._recover(fault)
+        self._publish()
+
+    def _recover(self, fault: str) -> None:
+        now = time.monotonic()
+        while self._restarts and now - self._restarts[0] > 3600:
+            self._restarts.popleft()
+        if len(self._restarts) >= self.max_restarts_per_hour:
+            self._given_up = True
+            self.vm.stop()
+            self.log.error("VM keeps failing (%s); leaving it stopped", fault)
+            self.push(ALERT, {"reason": fault, "action": "stopped"})
+            return
+        self._restarts.append(now)
+        self.restarts += 1
+        self.push(ALERT, {"reason": fault, "action": "restarted"})
+        try:
+            self.vm.stop()
+            self._boot()
+        except VMError as exc:
+            self._error_count += 1
+            self.log.error("VM restart failed: %s", exc)
+
+    def status(self) -> dict:
+        alive = self.vm.alive()
+        return {
+            "state": "running" if alive else ("stopped" if self._given_up else "down"),
+            "uptime_s": round(time.time() - self.booted_at) if alive and self.booted_at else 0,
+            "cpus": self.vm.cpus,
+            "memory_mb": self.vm.memory_mb,
+            "network": False,
+            "restarts": self.restarts,
+            "snapshots": len(self.vm.snapshots()),
+        }
+
+    def _publish(self) -> None:
+        self.push(STATUS, self.status())
+
+    def _checkpoint(self, task_id: int) -> Result:
+        name = f"task-{task_id}"
+        self.vm.snapshot(name)
+        ours = sorted((n for n in self.vm.snapshots() if n.startswith("task-") and n[5:].isdigit()),
+                      key=lambda n: int(n[5:]))
+        for old in ours[: max(0, len(ours) - self.keep_checkpoints)]:
+            self.vm.drop_snapshot(old)
+        return Result.completed(source=self.name, message=f"checkpoint {name}", value={"snapshot": name})
+
+    def on_request(self, name, params):
+        try:
+            if name == "VM.Status":
+                return Result.completed(source=self.name, value=self.status())
+            if name == "VM.Snapshots":
+                return Result.completed(source=self.name, value=self.vm.snapshots())
+            if name == "VM.Snapshot":
+                self.vm.snapshot(params["name"])
+                return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
+            if name == "VM.Checkpoint":
+                return self._checkpoint(params["task_id"])
+            if name == "VM.Restore":
+                self._restoring = True
+                try:
+                    self.vm.restore(params["name"])
+                finally:
+                    self._restoring = False
+                self.booted_at = time.time()
+                if self.vm.alive():
+                    self._open_apps()
+                self._given_up = False
+                return Result.completed(source=self.name, message=f"restored snapshot {params['name']}")
+        except VMError as exc:
+            return self.reject(ComponentError.NOT_FOUND if exc.code == "NOT_FOUND" else exc.code, str(exc))
+        return super().on_request(name, params)

@@ -7,7 +7,7 @@ State and Capabilities instead of direct function calls.
 
 Architecture baseline: [docs/spec.md](docs/spec.md).
 What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
-[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m9.md](docs/m9.md), [docs/m10.md](docs/m10.md).
+[docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m8-vm.md](docs/m8-vm.md), [docs/m9.md](docs/m9.md), [docs/m10.md](docs/m10.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
 Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
 
@@ -115,6 +115,7 @@ src/aether/
 ├── hal/                  body: Frame, drivers (habitat, simulated), Screen/Keyboard/Mouse
 ├── eye/                  perception: analyzer, scene diff, importance, Eye component
 ├── body/                 acting: PID pointer control, verified actions, Body component
+├── vm/                   Debian VM world: Swift host, guest agent, provisioning, VM component
 ├── network/              gateway: firewall, DNS control, read-only fetch, Network component
 ├── perception/           Vision OCR (Swift helper), Whisper, router, pixel screens, Perception
 ├── components/           actual components
@@ -132,6 +133,7 @@ src/aether/
 ├── examples/m6.py        an error on screen becomes a task without user input
 ├── examples/m7.py        the model completes a GUI task on a world that drops input
 ├── examples/m8.py        mail arrives in the closed world; Aether acts on it or refuses
+├── examples/m8_vm.py     the model completes a mission in a real Linux desktop VM
 ├── examples/m9.py        chat reads the web; the gateway refuses the host and the LAN
 ├── examples/m10.py       images and speech become memory on-device; the LLM only for pictures
 ├── evals/                model evaluation; world_eval.py scores autonomous work in the world
@@ -172,6 +174,16 @@ M3 demo:
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m aether.examples.m3
+```
+
+VM world (macOS, Apple silicon): provision once, then run the demo on a clone of the VM. `AETHER_BODY=vm` makes the CLI use it.
+
+```bash
+PYTHONPATH=src .venv/bin/python -m aether.vm.provision
+```
+
+```bash
+PYTHONPATH=src .venv/bin/python -m aether.examples.m8_vm
 ```
 
 Chat CLI with autonomy on (`/help` lists `/tasks`, `/memory`, `/journal`, `/rollback`, `/audit`, `/resume`):

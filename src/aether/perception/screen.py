@@ -114,3 +114,40 @@ class ImageScreenAnalyzer:
             y = round((line.y + line.h / 2) * frame.height)
             return dataclasses.replace(element, x=x, y=y)
         return element
+
+
+class DesktopAnalyzer:
+    """Any pixel desktop (the VM's X11 session), without the LLM.
+
+    - app and document come from the focused window's title
+      ("notes.txt - Mousepad" -> app "Mousepad", title "notes.txt");
+    - the body is the OCR'd text, top to bottom;
+    - a line that reads like an alarm (error, failed, denied…) becomes the status,
+      so the Eye's importance table flags dialogs the same way as on the text desktop;
+    - every text is an element at its pixel position.
+    """
+
+    def __init__(self, pixels=None):
+        """``pixels``: given a frame whose image was left out (frames published on the DMZ carry
+        only its size), return the same frame with its pixels; e.g. the driver's latest capture."""
+        self.pixels = pixels
+
+    def analyze(self, frame: Frame) -> Scene:
+        from ..eye.scene import _ALARM
+        from ..hal.components import read_pixels
+
+        if frame.kind != "pixels":
+            return TextScreenAnalyzer().analyze(frame)
+        if not isinstance(frame.image, bytes) and self.pixels is not None:
+            frame = self.pixels(frame) or frame
+        if not isinstance(frame.image, bytes):
+            return Scene(frame.number, frame.timestamp, "", frame.focus)
+        words = read_pixels(frame)
+        title, app = frame.focus.strip(), frame.focus.strip()
+        if " - " in title:
+            title, app = title.rsplit(" - ", 1)
+        title = title.lstrip("*").strip().rsplit("/", 1)[-1]
+        alarms = [text for text, *_ in words if _ALARM.search(text)]
+        elements = tuple(Element("text", text, x + w // 2, y) for text, x, y, w in words)
+        return Scene(frame.number, frame.timestamp, app, title, alarms[0] if alarms else "", None,
+                     tuple(text for text, *_ in words), elements)
