@@ -125,8 +125,12 @@ class ReadingMixin:
                 self.inner["talk"].remove(topic)  # one reading per thing said, or one remark becomes an obsession
         if doc is None:
             why = "wandering"
-            found = self.request("Library.Random", {}).wait(30)
-            doc = found.value if found.ok else None
+            read = {r["id"] for r in self.inner["readings"]}
+            for _ in range(5):  # somewhere not yet read
+                found = self.request("Library.Random", {}).wait(30)
+                doc = found.value if found.ok else None
+                if doc is None or doc["id"] not in read:
+                    break
         if doc is None:
             return None
         result = self.request("Library.Read", {"id": doc["id"], "part": part}).wait(30)

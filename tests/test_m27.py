@@ -258,6 +258,20 @@ class ReadingTest(StoreCase):
         self.assertIn("Moby Dick", self.drives.inner["readings"][-1]["title"])
         self.assertEqual(self.drives.inner["bookmarks"], {"999": 7})
 
+    def test_a_wander_goes_somewhere_new(self):
+        library = self.app.library.library
+        homeostasis = library.search("homeostasis")[0]
+        memory = library.search("提取資訊")[0]
+        self.drives.inner["readings"] = [{"time": 0, "id": homeostasis["id"], "title": "Homeostasis", "part": 1}]
+        draws = iter([homeostasis, memory])
+        library.random = lambda *a, **k: next(draws)
+        self.drives._topic = lambda: ("wandering", "")
+        for _ in range(12):
+            self.away(31)
+            if len(self.drives.inner["readings"]) > 1:
+                break
+        self.assertEqual(self.drives.inner["readings"][-1]["title"], "記憶")
+
     def test_a_surprise_from_reading_waits_for_reflection(self):
         self.model.surprise = "I thought whales stop swimming to sleep."
         self.drives.inner["talk"] = ["whales"]
