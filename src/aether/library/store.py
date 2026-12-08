@@ -24,6 +24,7 @@ create table if not exists docs(
     id integer primary key, source text not null, lang text not null, title text not null,
     url text, license text, chars integer not null, body blob not null,
     unique(source, title));
+create index if not exists docs_title on docs(title);
 create virtual table if not exists docs_fts using fts5(title, lead, tokenize='trigram', content='', contentless_delete=1);
 create table if not exists sources(
     name text primary key, origin text, license text, file text, bytes integer, docs integer, added real);
@@ -125,13 +126,16 @@ class Library:
         where_lang = "and d.lang=?" if lang else ""
         args_lang = [lang] if lang else []
         with self._lock:
-            rows = []
-            if long_terms:
+            rows = self.conn.execute(  # the article named exactly so comes first
+                f"select d.id, d.source, d.lang, d.title, d.chars from docs d where d.title = ? {where_lang} "
+                f"order by d.chars desc limit ?", [query, *args_lang, limit]).fetchall()
+            if long_terms and len(rows) < limit:
                 match = " OR ".join('"' + t.replace('"', '""') + '"' for t in long_terms[:8])
-                rows = self.conn.execute(
+                seen = {r[0] for r in rows}
+                rows += [r for r in self.conn.execute(
                     f"select d.id, d.source, d.lang, d.title, d.chars from docs_fts f join docs d on d.id=f.rowid "
                     f"where docs_fts match ? {where_lang} order by bm25(docs_fts, 5.0, 1.0) limit ?",
-                    [match, *args_lang, limit]).fetchall()
+                    [match, *args_lang, limit]).fetchall() if r[0] not in seen]
             if len(rows) < limit:  # short words: titles only
                 seen = {r[0] for r in rows}
                 for term in terms[:4]:

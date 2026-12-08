@@ -69,6 +69,14 @@ class StoreTest(StoreCase):
         self.assertEqual(self.library.search("睡眠", lang="ja")[0]["lang"], "ja")
         self.assertEqual(self.library.search("nothing like this at all"), [])
 
+    def test_the_article_of_that_very_name_comes_first(self):
+        self.library.add_many([("zhwiki", "zh", f"記憶的{w}", "", "CC BY-SA 4.0", "記憶記憶記憶。" * 300)
+                               for w in ("演化", "研究", "障礙", "宮殿", "理論")])
+        self.assertEqual(self.library.search("記憶")[0]["title"], "記憶")
+        hits = self.library.search("記憶的研究")
+        self.assertEqual(hits[0]["title"], "記憶的研究")
+        self.assertEqual(len(hits), len({d["id"] for d in hits}))  # the exact hit is not listed twice
+
     def test_a_long_text_is_read_in_parts(self):
         hit = self.library.search("whale")[0]
         first = self.library.read(hit["id"])
