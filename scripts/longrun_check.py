@@ -1,0 +1,89 @@
+"""A read-only look at a long-running Aether (M18): is it alive, how big has it grown, what did it do?
+
+    .venv/bin/python scripts/longrun_check.py            # print
+    .venv/bin/python scripts/longrun_check.py --save     # also append to data/longrun/report.md
+
+It asks the daemon for its status and reads files. It sends Aether nothing, answers no
+approval and changes nothing but its own report.
+"""
+
+from __future__ import annotations
+
+import collections
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from aether.config.settings import DATA_DIR  # noqa: E402
+from aether.daemon import call as ask  # noqa: E402
+
+
+def run(*command: str) -> str:
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def main() -> int:
+    lines = [f"## {time.strftime('%Y-%m-%d %H:%M')}"]
+    launchd = run("launchctl", "print", f"gui/{os.getuid()}/com.aether.daemon")
+    facts = {k: v for k, v in (line.strip().split(" = ", 1) for line in launchd.splitlines() if " = " in line)
+             if k in ("state", "pid", "runs", "last exit code")}
+    lines.append(f"- launchd: {facts or 'agent not loaded'}")
+    try:
+        status = ask({"op": "status"})
+        bad = [name for name, ok in status.get("healthy", {}).items() if not ok]
+        lines.append(f"- up {status.get('up_hours')} h; unhealthy: {bad or 'none'}; quarantined: "
+                     f"{list(status.get('quarantined') or {}) or 'none'}; deferred: {status.get('deferred')}; "
+                     f"leaks: {status.get('leaks') or 'none'}")
+        lines.append(f"- mood: {(status.get('mood') or {}).get('label')}; asleep: {status.get('asleep')}; "
+                     f"goals: {status.get('goals') or 'none'}; inbox: {status.get('inbox')}")
+        waiting = ask({"op": "approvals"})
+        lines.append(f"- waiting for approval: {waiting.get('approvals') or waiting or 'none'}")
+    except Exception as exc:  # noqa: BLE001 - the daemon not answering is itself the finding
+        lines.append(f"- the daemon does not answer: {exc}")
+    try:
+        pid = (DATA_DIR / "aether.pid").read_text().strip()
+        rss, elapsed = run("ps", "-o", "rss=,etime=", "-p", pid).split()
+        lines.append(f"- process {pid}: {int(rss) / 1024:.0f} MB resident, running for {elapsed}")
+    except (OSError, ValueError):
+        lines.append("- no process")
+    sizes = {p.name: p.stat().st_size for p in [*DATA_DIR.glob("*.db"), DATA_DIR / "identity" / "lifelog.jsonl",
+                                                DATA_DIR / "daemon.log"] if p.exists()}
+    lines.append("- sizes: " + ", ".join(f"{name} {size / 1e6:.2f} MB" for name, size in sorted(sizes.items())))
+    log = DATA_DIR / "identity" / "lifelog.jsonl"
+    if log.exists():
+        entries = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+        kinds = collections.Counter(e["kind"] for e in entries)
+        lines.append(f"- life log: {len(entries)} entries; " + ", ".join(f"{k} {n}" for k, n in kinds.most_common()))
+        for entry in entries[-5:]:
+            when = time.strftime("%m-%d %H:%M", time.localtime(entry["time"]))
+            lines.append(f"  - {when} {entry['kind']}: {str(entry['data'])[:140]}")
+    daemon_log = DATA_DIR / "daemon.log"
+    if daemon_log.exists():
+        tail = daemon_log.read_text(errors="replace").splitlines()[-400:]
+        errors = [line for line in tail if "Traceback" in line or "ERROR" in line or "quarantined" in line]
+        lines.append(f"- daemon.log: {len(errors)} error lines in the last {len(tail)}"
+                     + (f"; last: {errors[-1][:160]}" if errors else ""))
+    model = run("curl", "-s", "-m", "5", "http://localhost:8080/health")
+    lines.append(f"- model server: {model or 'not reachable'}")
+    report = "\n".join(lines)
+    print(report)
+    if "--save" in sys.argv:
+        out = DATA_DIR / "longrun" / "report.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("a", encoding="utf-8") as fh:
+            fh.write(report + "\n\n")
+        print(f"-> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
