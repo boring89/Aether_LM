@@ -25,6 +25,7 @@ create table if not exists docs(
     url text, license text, chars integer not null, body blob not null,
     unique(source, title));
 create index if not exists docs_title on docs(title);
+create index if not exists docs_source_lang on docs(source, lang, id);
 create virtual table if not exists docs_fts using fts5(title, lead, tokenize='trigram', content='', contentless_delete=1);
 create table if not exists sources(
     name text primary key, origin text, license text, file text, bytes integer, docs integer, added real);

@@ -109,6 +109,11 @@ class StoreTest(StoreCase):
         self.assertEqual([d["title"] for d in self.library.search("提取資訊")], [])  # the old row left the index
         self.assertEqual(self.library.search("新的記憶條目")[0]["title"], "記憶")
 
+    def test_wandering_reads_an_index_not_the_whole_library(self):
+        plan = self.library.conn.execute("explain query plan select source, lang, min(id), max(id) from docs "
+                                         "group by source, lang").fetchall()
+        self.assertIn("COVERING INDEX docs_source_lang", str(plan))  # 1.2M bodies once took over 60 s
+
     def test_random_and_stats(self):
         self.assertIsNotNone(self.library.random(rng=random.Random(1)))
         self.assertEqual(self.library.stats()["by_language"], {"en": 2, "zh": 1, "ja": 1})
