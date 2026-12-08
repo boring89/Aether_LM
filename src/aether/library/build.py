@@ -9,11 +9,13 @@
 from __future__ import annotations
 
 import bz2
+import http.client
 import json
 import multiprocessing
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -93,20 +95,41 @@ def dump(path: Path, source: str, lang: str, library: Library, batch: int = 2000
     return total
 
 
+def _fetch(url: str, timeout: float = 120, tries: int = 6, sleep=time.sleep) -> bytes:
+    """Fetch politely: on 429, 5xx or a cut-off read, wait (Retry-After, else a growing pause) and try again."""
+    for attempt in range(tries):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": AGENT})
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 and exc.code < 500 or attempt == tries - 1:
+                raise
+            wait = exc.headers.get("Retry-After") if exc.headers else None
+            sleep(float(wait) if wait and wait.isdigit() else 30.0 * 2 ** attempt)
+        except (http.client.IncompleteRead, urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == tries - 1:
+                raise
+            sleep(10.0 * 2 ** attempt)
+    raise OSError(f"could not fetch {url}")
+
+
 def _get(url: str) -> dict:
-    request = urllib.request.Request(url, headers={"User-Agent": AGENT})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+    return json.loads(_fetch(url, timeout=60))
 
 
-def wiki(topics: list[str], langs: list[str], library: Library, pause: float = 1.0) -> int:
+def wiki(topics: list[str], langs: list[str], library: Library, pause: float = 2.0) -> int:
     """English topic titles; their articles in each language, through the language links."""
     total = 0
     for topic in topics:
         links = {"en": topic}
-        data = _get("https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
-            {"action": "query", "prop": "langlinks", "titles": topic, "lllimit": 500, "redirects": 1,
-             "format": "json"}))
+        try:
+            data = _get("https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
+                {"action": "query", "prop": "langlinks", "titles": topic, "lllimit": 500, "redirects": 1,
+                 "format": "json"}))
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            print(f"{topic}: {exc}")
+            continue
         for page in data.get("query", {}).get("pages", {}).values():
             links["en"] = page.get("title", topic)
             links.update({l["lang"]: l["*"] for l in page.get("langlinks", [])})
@@ -122,7 +145,7 @@ def wiki(topics: list[str], langs: list[str], library: Library, pause: float = 1
                 params["variant"] = "zh-tw"
             try:
                 data = _get(f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode(params))
-            except OSError as exc:
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 print(f"  {lang}:{title}: {exc}")
                 continue
             for page in data.get("query", {}).get("pages", {}).values():
@@ -152,11 +175,14 @@ def gutenberg(books: list[tuple[int, str]], library: Library, raw: Path, pause: 
     for number, lang in books:
         target = raw / f"pg{number}.txt"
         if not target.exists():
-            request = urllib.request.Request(f"https://www.gutenberg.org/cache/epub/{number}/pg{number}.txt",
-                                             headers={"User-Agent": AGENT})
-            with urllib.request.urlopen(request, timeout=120) as response:
-                target.write_bytes(response.read())
-            time.sleep(pause)
+            try:
+                data = _fetch(f"https://www.gutenberg.org/cache/epub/{number}/pg{number}.txt")
+            except (OSError, http.client.HTTPException) as exc:
+                print(f"pg{number}: {exc}")
+                continue
+            finally:
+                time.sleep(pause)
+            target.write_bytes(data)
         text = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
         title = re.search(r"^Title:\s*(.+)$", text, re.M)
         author = re.search(r"^Author:\s*(.+)$", text, re.M)

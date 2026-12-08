@@ -186,5 +186,29 @@ class ReadingTest(StoreCase):
         self.assertEqual(found.value[0]["title"], "記憶")
 
 
+
+class PoliteFetchTest(unittest.TestCase):
+    def test_a_rate_limit_is_waited_out_and_a_missing_page_is_not_retried(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        calls, waits = [], []
+
+        def urlopen(request, timeout):
+            calls.append(request.full_url)
+            if "missing" in request.full_url:
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {"Retry-After": "7"}, None)
+            return io.BytesIO(b"ok")
+
+        with mock.patch("urllib.request.urlopen", urlopen):
+            self.assertEqual(build._fetch("https://x/a", sleep=waits.append), b"ok")
+            self.assertEqual(waits, [7.0, 7.0])
+            with self.assertRaises(urllib.error.HTTPError):
+                build._fetch("https://x/missing", sleep=waits.append)
+        self.assertEqual(len(calls), 4)
+
+
 if __name__ == "__main__":
     unittest.main()
