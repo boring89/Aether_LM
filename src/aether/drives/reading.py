@@ -104,6 +104,8 @@ class ReadingMixin:
             doc = self._find(topic)
             if why == "my own question":
                 self.inner["questions"].pop()  # looked up, found or not
+            elif why == "what we talked about" and topic in self.inner["talk"]:
+                self.inner["talk"].remove(topic)  # one reading per thing said, or one remark becomes an obsession
         if doc is None:
             why = "wandering"
             found = self.request("Library.Random", {}).wait(30)

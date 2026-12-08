@@ -197,6 +197,18 @@ class ReadingTest(StoreCase):
         self.assertNotIn("reading", self.away(10))  # not again so soon
         self.assertIn("Lately you read", self.app.identity.prompt())
 
+    def test_one_remark_leads_to_one_reading(self):
+        self.drives.inner["talk"] = ["tell me about whales"]
+        self.drives.rng = random.Random(0)
+        self.drives._topic = lambda: ("what we talked about", "tell me about whales")
+        self.away(15)
+        self.assertEqual(self.drives.inner["talk"], [])
+        del self.drives._topic
+        self.drives.inner["questions"] = []
+        for _ in range(3):
+            self.away(31)
+        self.assertNotIn("what we talked about", [r.get("why") for r in self.drives.inner["readings"][1:]])
+
     def test_a_book_is_continued_part_by_part(self):
         self.drives.inner["talk"] = ["whales"]
         self.away(15)
