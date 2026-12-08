@@ -16,7 +16,7 @@ import threading
 import zlib
 from pathlib import Path
 
-LEAD = 1500
+LEAD = 600  # indexed: the title and the opening; a trigram index costs about three times what it indexes
 PART = 3000
 
 SCHEMA = """
@@ -24,7 +24,7 @@ create table if not exists docs(
     id integer primary key, source text not null, lang text not null, title text not null,
     url text, license text, chars integer not null, body blob not null,
     unique(source, title));
-create virtual table if not exists docs_fts using fts5(title, lead, tokenize='trigram');
+create virtual table if not exists docs_fts using fts5(title, lead, tokenize='trigram', content='', contentless_delete=1);
 create table if not exists sources(
     name text primary key, origin text, license text, file text, bytes integer, docs integer, added real);
 """
@@ -57,6 +57,24 @@ class Library:
             self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=600)
             self.conn.executescript(SCHEMA)
             self.conn.execute("pragma journal_mode=wal")
+            self._contentless()
+
+    def _contentless(self) -> None:
+        """Libraries built before 12-08 kept a copy of every lead in the index: index them again, without it."""
+        sql = self.conn.execute("select sql from sqlite_master where name='docs_fts'").fetchone()[0]
+        if "content=''" in sql:
+            return
+        with self.conn:
+            self.conn.execute("drop table docs_fts")
+            self.conn.executescript(SCHEMA)
+            batch = []
+            for doc_id, title, body in self.conn.execute("select id, title, body from docs"):
+                batch.append((doc_id, title, zlib.decompress(body).decode()[:LEAD]))
+                if len(batch) >= 5000:
+                    self.conn.executemany("insert into docs_fts(rowid, title, lead) values (?,?,?)", batch)
+                    batch = []
+            self.conn.executemany("insert into docs_fts(rowid, title, lead) values (?,?,?)", batch)
+        self.conn.execute("insert into docs_fts(docs_fts) values ('optimize')")
 
     def close(self) -> None:
         self.conn.close()

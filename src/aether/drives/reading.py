@@ -122,7 +122,7 @@ class ReadingMixin:
         except Exception:  # noqa: BLE001 - no model now
             return None
         answer = self._clean(reply.content)
-        field = lambda name: (re.search(rf"{name}\s*[:：]\s*(.+)", answer).group(1).strip()
+        field = lambda name: (re.search(rf"{name}\s*[:：]\s*(.+)", answer).group(1).strip().strip("<>＜＞ ")
                               if re.search(rf"{name}\s*[:：]\s*(.+)", answer) else "")
         none = lambda value: value if value and value.strip(" .。").upper() not in ("NONE", "無", "没有", "沒有") else ""
         note, connection, question, surprise = (none(field(n)) for n in ("NOTE", "CONNECTION", "QUESTION", "SURPRISE"))

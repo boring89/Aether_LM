@@ -86,6 +86,21 @@ class StoreTest(StoreCase):
         self.assertLess(picks.count("enwikibooks"), 100)
         self.assertGreater(picks.count("gutenberg"), 20)
 
+    def test_an_old_library_is_indexed_again_without_copies(self):
+        import sqlite3
+        conn = self.library.conn
+        conn.execute("drop table docs_fts")
+        conn.execute("create virtual table docs_fts using fts5(title, lead, tokenize='trigram')")
+        conn.commit()
+        self.library.close()
+        self.library = Library(self.tmp / "library.db")
+        self.assertIn("content=''", self.library.conn.execute(
+            "select sql from sqlite_master where name='docs_fts'").fetchone()[0])
+        self.assertEqual(self.library.search("提取資訊")[0]["title"], "記憶")
+        self.library.add_many([("zhwiki", "zh", "記憶", "", "CC BY-SA 4.0", "新的記憶條目，內容不同。" * 50)])
+        self.assertEqual([d["title"] for d in self.library.search("提取資訊")], [])  # the old row left the index
+        self.assertEqual(self.library.search("新的記憶條目")[0]["title"], "記憶")
+
     def test_random_and_stats(self):
         self.assertIsNotNone(self.library.random(rng=random.Random(1)))
         self.assertEqual(self.library.stats()["by_language"], {"en": 2, "zh": 1, "ja": 1})
@@ -121,7 +136,7 @@ class Reader:
             return ModelReply("WORDS: whale")
         if system == READ_PROMPT:
             self.seen.append(messages[1]["content"][:80])
-            return ModelReply(f"NOTE：鲸鱼在每一章都继续游着。\nCONNECTION: 無\n"
+            return ModelReply(f"NOTE：<鲸鱼在每一章都继续游着。>\nCONNECTION: 無\n"
                               f"QUESTION: {self.question}\nSURPRISE: {self.surprise}")
         return ModelReply("ok")
 
@@ -162,7 +177,7 @@ class ReadingTest(StoreCase):
         notes = [r.text for r in self.app.memory.store.recent(10) if r.text.startswith("我讀了")]
         self.assertEqual(len(notes), 1)
         self.assertIn("第 1 段（共", notes[0])
-        self.assertIn("鯨魚在每一章都繼續游著", notes[0])  # Simplified slips are made Traditional
+        self.assertIn("（gutenberg）：鯨魚在每一章都繼續游著。", notes[0])  # Simplified slips are made Traditional
         self.assertNotIn("這讓我想到", notes[0])
         self.assertEqual(self.drives.inner["questions"], ["How do whales sleep?"])
         self.assertEqual(self.app.identity.log.last("read")["data"]["source"], "gutenberg")
