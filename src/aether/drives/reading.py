@@ -20,18 +20,25 @@ from __future__ import annotations
 
 import re
 
+try:
+    from aether.library.hant import available, to_hant
+except ImportError:  # pragma: no cover
+    available = to_hant = None
+
 READ = "Drives.Read"
 
 KEYWORDS_PROMPT = """Give search words for looking this up in an encyclopedia. Write one line:
 WORDS: <one to three short keywords or names, in the language most likely to find it>"""
 
 READ_PROMPT = """You are Aether, reading on your own because you are curious. Below is part of a text from your
-library. Read it, then write exactly these four lines (in English or in the text's language):
+library, in whatever language it is written. Read it, then write exactly these four lines. Keep the labels as
+they are, but write what follows each label in Traditional Chinese (繁體中文), whatever the text's language:
 NOTE: <two or three sentences: what you learned, self-contained, faithful to the text>
-CONNECTION: <how it connects to something you know or have experienced; or NONE>
+CONNECTION: <how it connects to something you already know; or NONE>
 QUESTION: <one thing you now want to know, as a short topic to look up; or NONE>
 SURPRISE: <something here that contradicts what you believed; or NONE>
-Do not invent anything that is not in the text."""
+Do not invent anything that is not in the text. You are a young mind living in a computer: never claim
+experiences, work or a past you have not had; if nothing real connects, write NONE."""
 
 
 class ReadingMixin:
@@ -115,15 +122,17 @@ class ReadingMixin:
         except Exception:  # noqa: BLE001 - no model now
             return None
         answer = self._clean(reply.content)
-        field = lambda name: (re.search(rf"{name}:\s*(.+)", answer).group(1).strip()
-                              if re.search(rf"{name}:\s*(.+)", answer) else "")
-        none = lambda value: value if value and value.strip(" .").upper() != "NONE" else ""
+        field = lambda name: (re.search(rf"{name}\s*[:：]\s*(.+)", answer).group(1).strip()
+                              if re.search(rf"{name}\s*[:：]\s*(.+)", answer) else "")
+        none = lambda value: value if value and value.strip(" .。").upper() not in ("NONE", "無", "没有", "沒有") else ""
         note, connection, question, surprise = (none(field(n)) for n in ("NOTE", "CONNECTION", "QUESTION", "SURPRISE"))
         if not note:
             return None
-        where = f"«{text['title']}»" + (f", part {text['part']} of {text['parts']}" if text["parts"] > 1 else "")
-        self.request("Memory.Store", {"text": f"From my reading of {where} ({text['source']}): {note}"
-                                              + (f" It reminds me: {connection}" if connection else ""),
+        if to_hant is not None and available():  # the 9B model sometimes slips into Simplified
+            note, connection, question, surprise = to_hant([note, connection, question, surprise])
+        where = f"《{text['title']}》" + (f"第 {text['part']} 段（共 {text['parts']} 段）" if text["parts"] > 1 else "")
+        self.request("Memory.Store", {"text": f"我讀了{where}（{text['source']}）：{note}"
+                                              + (f" 這讓我想到：{connection}" if connection else ""),
                                       "kind": "note", "importance": 0.4}).wait(30)
         if question:
             self.inner["questions"] = (self.inner["questions"] + [question[:200]])[-10:]

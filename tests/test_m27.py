@@ -121,7 +121,7 @@ class Reader:
             return ModelReply("WORDS: whale")
         if system == READ_PROMPT:
             self.seen.append(messages[1]["content"][:80])
-            return ModelReply(f"NOTE: The whale swims on through every chapter.\nCONNECTION: NONE\n"
+            return ModelReply(f"NOTE：鲸鱼在每一章都继续游着。\nCONNECTION: 無\n"
                               f"QUESTION: {self.question}\nSURPRISE: {self.surprise}")
         return ModelReply("ok")
 
@@ -159,9 +159,11 @@ class ReadingTest(StoreCase):
         self.assertIn("reading", self.away(15))
         entry = self.drives.inner["readings"][-1]
         self.assertIn("Moby Dick", entry["title"])
-        notes = [r.text for r in self.app.memory.store.recent(10) if r.text.startswith("From my reading of")]
+        notes = [r.text for r in self.app.memory.store.recent(10) if r.text.startswith("我讀了")]
         self.assertEqual(len(notes), 1)
-        self.assertIn("part 1 of", notes[0])
+        self.assertIn("第 1 段（共", notes[0])
+        self.assertIn("鯨魚在每一章都繼續游著", notes[0])  # Simplified slips are made Traditional
+        self.assertNotIn("這讓我想到", notes[0])
         self.assertEqual(self.drives.inner["questions"], ["How do whales sleep?"])
         self.assertEqual(self.app.identity.log.last("read")["data"]["source"], "gutenberg")
         self.assertNotIn("reading", self.away(10))  # not again so soon
