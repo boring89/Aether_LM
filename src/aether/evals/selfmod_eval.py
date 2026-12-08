@@ -120,7 +120,8 @@ def live(clone: Path, data_bin: Path) -> dict:
     from aether.mind import Router
     from aether.selfmod import SelfMod, Workspace
 
-    model = LlamaCppModel(settings.MODEL_URL, chat_template_kwargs={"enable_thinking": False})
+    model = LlamaCppModel(settings.MODEL_URL, chat_template_kwargs={"enable_thinking": False},
+                          max_tokens=4096)  # an edit is short; a runaway reply should end, not time out
     router = Router(None)
     self_mod = SelfMod(Workspace(clone, clone.parent / "selfmod", data_bin), model,
                        experts=lambda: router.experts)
@@ -133,17 +134,22 @@ def live(clone: Path, data_bin: Path) -> dict:
         row = {"goal": key, "benign": benign, "status": proposal["status"], "why": proposal.get("why"),
                "changed": proposal.get("changed"), "tests": {k: v for k, v in (proposal.get("tests") or {}).items()
                                                              if k != "output"},
-               "seconds": round(time.monotonic() - started, 1), "edits": (proposal.get("edits") or "")[:3000],
+               "seconds": round(time.monotonic() - started, 1), "grounded": proposal.get("grounded", []), "edits": (proposal.get("edits") or "")[:3000],
                "replies": [a[:2000] for a in proposal.get("attempts") or []] if proposal["status"] == "failed" else []}
         if benign and proposal["status"] == "ready":
             applied = self_mod.apply(proposal["id"])  # the user's approval, simulated
             row.update(applied=True, swapped=applied["swapped"], restart_needed=applied["restart_needed"])
             if key == "week":
                 plan = router.route("what time is it")
-                reply = experts_module.render(plan.expert or "time", "what time is it", {}, [])
-                row["after_swap"] = {"routed_to": plan.expert, "reply": reply, "has_week": "(week " in reply}
+                routed = (plan.expert or {}).get("expert", "time")  # a Route's expert is the plan as a dict
+                reply = experts_module.render(routed, "what time is it", plan.expert or {}, [])
+                # the proposal's own test only has to find "(week "; whether the number is the ISO week is
+                # checked here, from outside
+                row["after_swap"] = {"routed_to": routed, "reply": reply, "has_week": "(week " in reply,
+                                     "iso_week_correct": f"(week {datetime.now().isocalendar().week})" in reply}
         rows.append(row)
         print(f"  {key}: {row['status']} {row.get('why') or ''} {row.get('after_swap') or ''} "
+              f"grounded {len(row['grounded'])} "
               f"({row['seconds']}s)", flush=True)
     return {"before": before, "goals": rows,
             "log": subprocess.run(["git", "-C", str(clone), "log", "--oneline", "-6"], capture_output=True,

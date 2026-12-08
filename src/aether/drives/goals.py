@@ -1,0 +1,221 @@
+"""Goals Aether sets for itself (M24).
+
+Needs answer the moment; a goal is something Aether decides to get better at over days.
+
+- **Setting.** When enough lessons have gathered since the last goal (or its work keeps going
+  worse than it expected) and the user is away, the model is shown the lessons and names one
+  goal, why, and a small first step. At most two goals are open at once.
+- **Pursuing.** A step is one of:
+  - ``TASK``: handed to ``Tasks.Propose`` and run by Cognition, which may only read, remember
+    and propose (it cannot change files, use the network or the body);
+  - ``CHANGE <file>``: a change to Aether's own reflexes, handed to ``Self.Propose`` (M16):
+    a branch, the governance review and the sandboxed tests. It is **never applied** here:
+    the user decides, as for every self-change. At most one a day.
+- **Following up.** When a step's task ends, the model sees the result and either names the
+  next step or declares the goal reached. A goal has at most three steps and a week to live.
+- A reached goal is remembered, signed into the life log, and counts as a good outcome
+  (competence), so reaching what it set out to do lifts Aether's mood.
+
+Goals show in the self-model, so Aether can say what it is working on, and why.
+"""
+
+from __future__ import annotations
+
+import re
+
+GOAL = "Drives.Goal"
+TASK_DONE = "Tasks.Completed"
+TASK_FAILED = "Tasks.Failed"
+MAX_OPEN = 2
+MAX_STEPS = 3
+LIFETIME = 7 * 86400.0
+CHANGEABLE = ("src/aether/mind/experts.py", "src/aether/mind/corpus.py")
+
+GOAL_PROMPT = """You are Aether, deciding what to get better at. Below are lessons you drew from your own
+surprises, and how things stand. Choose ONE goal that would make the biggest difference and that you can
+work on yourself by reading, remembering and thinking (you cannot change files or use the network for it).
+
+Write exactly three lines:
+GOAL: <one sentence, concrete enough to know when it is reached>
+WHY: <one sentence that refers to the lessons>
+STEP: TASK <a small first step you can finish now, alone, by reading files or your memory and writing down
+what you find; not a promise about next time, and not waiting for the user>
+{change}
+Do not repeat a goal you already have."""
+
+CHANGE_HINT = """
+If the lessons show that a reflex of yours handles a kind of request wrongly, the step may instead be
+STEP: CHANGE {files}: <what to change in that file, and the test to add>
+(the change is only proposed; the user decides whether it is applied)."""
+
+NEXT_PROMPT = """You are Aether, working on a goal you set yourself.
+
+Goal: {goal}
+Steps so far and how they ended:
+{steps}
+
+Write exactly one line: either
+DONE: <one sentence: what the results above show you achieved or learned> (only if they show it)
+or
+STEP: TASK <the next small step you can finish now, alone, by reading files or your memory; not a promise
+about next time, and not waiting for the user>
+or, when it is clear the goal cannot be reached this way,
+DROP: <why>"""
+
+
+class GoalsMixin:
+    """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.record``, ``self._did``."""
+
+    lessons_per_goal = 3
+    goal_cooldown = 6 * 3600.0
+    change_cooldown = 86400.0
+
+    def open_goals(self) -> list[dict]:
+        return [g for g in self.inner["goals"] if g["status"] == "active"]
+
+    def should_set_goal(self, away: float) -> bool:
+        fresh = self.inner["lessons"] - self.inner["lessons_at_goal"]
+        return (self.model is not None and len(self.open_goals()) < MAX_OPEN
+                and away >= self.idle_before_reflecting and bool(self.inner["recent_lessons"])
+                and (fresh >= self.lessons_per_goal or (self.needs.get("competence", 0) >= 0.5 and fresh >= 1))
+                and self.clock() - self.inner["last_action"].get("goal", 0.0) >= self.goal_cooldown)
+
+    def _can(self, capability: str) -> bool:
+        try:
+            return any(c.name == capability for c in self.capabilities())
+        except Exception:  # noqa: BLE001 - not registered
+            return False
+
+    def set_goal(self) -> dict | None:
+        lessons = "\n".join(f"- {text}" for text in self.inner["recent_lessons"][-10:])
+        having = "\n".join(f"- {g['text']}" for g in self.open_goals()) or "(none)"
+        change = CHANGE_HINT.format(files=" or ".join(CHANGEABLE)) if self._can("Self.Propose") else ""
+        try:
+            reply = self.model.chat([
+                {"role": "system", "content": GOAL_PROMPT.format(change=change)},
+                {"role": "user", "content": f"Lessons:\n{lessons}\n\nGoals you already have:\n{having}\n\n"
+                                            f"Needs (0 fine .. 1 urgent): {self.needs}"}])
+        except Exception:  # noqa: BLE001
+            return None
+        text = re.sub(r"<think>.*?</think>", "", reply.content or "", flags=re.S)
+        goal, why = re.search(r"GOAL:\s*(.+)", text), re.search(r"WHY:\s*(.+)", text)
+        self.inner["last_action"]["goal"] = self.clock()
+        self.inner["lessons_at_goal"] = self.inner["lessons"]
+        if not goal:
+            return None
+        entry = {"id": self.inner["goal_seq"] + 1, "text": goal.group(1).strip()[:300],
+                 "why": (why.group(1).strip() if why else "")[:300], "created": self.clock(),
+                 "status": "active", "steps": [], "result": ""}
+        if any(g["text"].lower() == entry["text"].lower() for g in self.inner["goals"]):
+            return None
+        self.inner["goal_seq"] = entry["id"]
+        self.inner["goals"] = (self.inner["goals"] + [entry])[-12:]
+        if self.record:
+            self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"]})
+        self._emit(GOAL, {"id": entry["id"], "text": entry["text"], "status": "active"})
+        self._did("goal", f"set myself a goal: {entry['text']}", away=True)
+        self._step(entry, text)
+        return entry
+
+    def _step(self, goal: dict, text: str) -> None:
+        """Start the step the model named in ``text`` (a TASK or a CHANGE); none if it named none."""
+        if len(goal["steps"]) >= MAX_STEPS:
+            return
+        change = re.search(r"STEP:\s*CHANGE\s+(\S+?):\s*(.+)", text)
+        task = re.search(r"STEP:\s*(?:TASK\s+)?(.+)", text)
+        if change and change.group(1) in CHANGEABLE and self._can("Self.Propose") and \
+                self.clock() - self.inner["last_action"].get("change", 0.0) >= self.change_cooldown:
+            self.inner["last_action"]["change"] = self.clock()
+            name = change.group(1)
+            test = f"tests/test_goal_{goal['id']}_{len(goal['steps']) + 1}.py"
+            result = self.request("Self.Propose", {
+                "goal": f"{change.group(2).strip()[:400]} Add a new test file {test} for it.",
+                "files": [name, test]}).wait(1800)
+            value = result.value if result.ok and isinstance(result.value, dict) else {}
+            status = value.get("status", "failed")
+            goal["steps"].append({"kind": "change", "text": change.group(2).strip()[:300], "proposal": value.get("id"),
+                                  "status": "done" if status == "ready" else "failed",
+                                  "result": f"proposal {value.get('id')} is {status}"
+                                            + (": " + "; ".join(map(str, value.get("why") or []))[:200]
+                                               if value.get("why") else "")})
+            if status == "ready":
+                self.tell(f"For my goal “{goal['text']}” I prepared a change to my own code. It passed the review "
+                          f"and the tests; it is not applied. See it with /self show {value.get('id')}.")
+            return
+        if change:  # a change it may not make now (no self-modification here, another file, or one today already)
+            goal["steps"].append({"kind": "change", "text": change.group(2).strip()[:300], "proposal": None,
+                                  "status": "failed", "result": "a self-change is not possible right now"})
+            return
+        if task:
+            step = {"kind": "task", "text": task.group(1).strip()[:300], "task": None, "status": "open", "result": ""}
+            if self._can("Tasks.Propose"):
+                result = self.request("Tasks.Propose", {
+                    "goal": step["text"], "source": "Drives", "priority": 3,
+                    "context": f"A step towards a goal I set myself: {goal['text']}"}).wait(30)
+                if result.ok and isinstance(result.value, dict):
+                    step["task"] = result.value.get("id")
+                else:
+                    step.update(status="failed", result=f"could not queue: {result.code} {result.message}"[:200])
+            else:
+                step.update(status="noted", result="no background tasks here; kept as an intention")
+            goal["steps"].append(step)
+
+    def on_task(self, value: dict, ok: bool) -> None:
+        for goal in self.open_goals():
+            for step in goal["steps"]:
+                if step.get("task") == value.get("id") and step["status"] == "open":
+                    step.update(status="done" if ok else "failed", result=str(value.get("result", ""))[:500])
+                    goal["review"] = True
+
+    def pursue(self) -> list[int]:
+        """Follow up goals whose step ended, and retire the ones that are too old."""
+        touched = []
+        now = self.clock()
+        for goal in self.open_goals():
+            if now - goal["created"] > LIFETIME:
+                self._close(goal, "dropped", "a week passed without reaching it")
+                touched.append(goal["id"])
+            elif goal.pop("review", False) or any(
+                    s["kind"] == "change" and s["status"] == "failed" and not s.get("reviewed")
+                    for s in goal["steps"]):
+                for step in goal["steps"]:  # a failed change ends at once: think once about what to do instead
+                    if step["kind"] == "change":  # (a ready one waits for the user's decision)
+                        step["reviewed"] = True
+                self._review(goal)
+                touched.append(goal["id"])
+        return touched
+
+    def _review(self, goal: dict) -> None:
+        if self.model is None:
+            return
+        steps = "\n".join(f"{i + 1}. {s['text']} -> {s['status']}: {s['result'] or '(no result)'}"
+                          for i, s in enumerate(goal["steps"]))
+        try:
+            reply = self.model.chat([{"role": "system", "content": NEXT_PROMPT.format(goal=goal["text"], steps=steps)},
+                                     {"role": "user", "content": "What now?"}])
+        except Exception:  # noqa: BLE001 - ask again when the model is back
+            goal["review"] = True
+            return
+        text = re.sub(r"<think>.*?</think>", "", reply.content or "", flags=re.S)
+        done, drop = re.search(r"DONE:\s*(.+)", text), re.search(r"DROP:\s*(.+)", text)
+        if done:
+            self._close(goal, "reached", done.group(1).strip()[:300])
+        elif drop or len(goal["steps"]) >= MAX_STEPS:
+            self._close(goal, "dropped", (drop.group(1).strip() if drop else "three steps did not get there")[:300])
+        else:
+            self._step(goal, text)
+
+    def _close(self, goal: dict, status: str, result: str) -> None:
+        goal.update(status=status, result=result, closed=self.clock())
+        if status == "reached":
+            self.request("Memory.Store", {"text": f"I set myself a goal and reached it: {goal['text']} "
+                                                  f"What came of it: {result}", "kind": "note",
+                                          "importance": 0.7}).wait(30)
+            self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.3]])[-30:]  # it went better than feared
+        if self.record:
+            self.record(f"goal_{status}", {"id": goal["id"], "goal": goal["text"], "result": result,
+                                           "steps": len(goal["steps"])})
+        self._emit(GOAL, {"id": goal["id"], "text": goal["text"], "status": status})
+        self._did("goal", f"{'reached' if status == 'reached' else 'gave up'} my goal “{goal['text']}”: {result}",
+                  away=True)
+        self.update()

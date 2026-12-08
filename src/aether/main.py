@@ -12,7 +12,10 @@ HELP = """commands:
   /net             network gateway: rules and recent requests
   /mind            how requests were routed: reflex, focused tools, or the full LLM
   /identity        who Aether is: id, age, embodiments, and a check of the signed life log
-  /mood            how Aether feels: its needs (social, curiosity, integrity, energy, competence) and mood
+  /mood            how Aether feels: its needs (social, curiosity, integrity, energy, competence, rest) and mood
+  /dreams          what Aether dreamt in its last sleeps, and the thoughts it woke with
+  /goals           goals Aether set for itself, their steps and how they ended
+  /sleep           send Aether to sleep now (it tidies memory, replays surprises and dreams; talking wakes it)
   /self            Aether's proposed changes to its own code (/self show|apply|discard <id>)
   /vm              virtual machine world: state and snapshots (AETHER_BODY=vm)
   /mission <goal>  hand the Operator a goal to complete in the desktop world on its own
@@ -244,6 +247,33 @@ def main():
                         print(f"  {need:<11} {'█' * round(level * 20):<20} {level:.2f}")
                     print(f"  lessons drawn from surprises: {status.get('lessons', 0)}, "
                           f"waiting to be thought over: {status.get('unresolved', 0)}")
+                continue
+
+            if command in ("/dreams", "/goals", "/sleep"):
+                if app.drives is None:
+                    print("  no drives (nothing is kept)")
+                elif command == "/sleep":
+                    app.ui.request("Drives.Sleep", None).wait(10)
+                    print("  Aether is falling asleep; say anything to wake it")
+                else:
+                    status = app.ui.request("Drives.Status", None).wait(10).value or {}
+                    if command == "/dreams":
+                        print(f"  slept {status.get('sleeps', 0)} times" + (" (asleep now)" if status.get("asleep") else ""))
+                        for dream in status.get("dreams", []):
+                            print(f"  {time.strftime('%m-%d %H:%M', time.localtime(dream['time']))}  {dream['dream']}")
+                            if dream.get("insight"):
+                                print(f"               -> {dream['insight']}")
+                    else:
+                        for goal in status.get("goals", []) or [{}]:
+                            if not goal:
+                                print("  no goals yet")
+                                break
+                            print(f"  #{goal['id']} [{goal['status']}] {goal['text']}"
+                                  + (f"  => {goal['result']}" if goal.get("result") else ""))
+                            if goal.get("why"):
+                                print(f"       why: {goal['why']}")
+                            for step in goal.get("steps", []):
+                                print(f"       - ({step['kind']}, {step['status']}) {step['text']}")
                 continue
 
             if command == "/identity":

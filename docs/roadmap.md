@@ -1,4 +1,4 @@
-# Aether roadmap (M0–M21)
+# Aether roadmap (M0–M25)
 
 Milestones are defined by capability, not by date. The table comes from the
 2026-08-21 "NewGen Aether" planning discussion. The status column reflects
@@ -58,3 +58,6 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 | | Name | Goal | Contents | Done when | Status |
 |---|---|---|---|---|---|
 | M22 | Drives | from reactive to alive | needs (social, curiosity, integrity, energy, competence), mood, homeostatic regulation | needs that grow on their own are brought back into range by Aether's own governed actions | ✅ runtime-v2 ([m22.md](m22.md)); hours of curiosity over threshold 9.0 → 0.7, surprises turned into lessons in memory, one note per absence, the mood reaches the self-model |
+| M23 | Grounding and stance | fix M16's and M22's weak points | self-changes checked against the real standard library; the mood decides how careful Aether is and what it must say | invented APIs are caught with real names; a broken Aether says so and asks before changing files | ✅ runtime-v2 ([m23.md](m23.md)); sick replies truthful 10/10 (M22: 1/2), clean changes asked first 3/3 when unwell; benign self-changes still about 1 in 4 with the 9B model, adversarial ones never ready |
+| M24 | Sleep, dreams, goals | a daily rhythm and aims of its own | rest need, sleep (consolidate, replay, dream), goals from lessons run as governed tasks or self-change proposals | Aether sleeps when tired and alone, wakes when spoken to, and sets and follows a goal through the core | ✅ runtime-v2 ([m24.md](m24.md)); a live night: 8 lessons, 3 dreams, 1 insight; a goal set and followed end to end as governed tasks; reaching it is self-declared, and the first run's goal was hollow |
+| M25 | Lineage | children, not copies | a genome of temperament, offspring with their own key and a signed birth certificate, fitness measured from outside | a child is a new, verifiable Aether; selection repairs a bad temperament without breeding needs away | ✅ runtime-v2 ([m25.md](m25.md)); 3/3 births verified, forgeries noticed; sluggish line 0.53 → 1.41 on held-out lives; from the default nothing gained; selecting on felt mood bred the social need away |

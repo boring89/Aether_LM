@@ -157,6 +157,13 @@ class Identity(AbstractComponent):
                          f"{me['machines_so_far']} machines; you are still the same {me['name']}.")
         if me["recent_changes"]:
             lines.append(f"Since you last woke, your {', '.join(me['recent_changes'])} changed.")
+        genesis = self.log.entries[0]["data"]
+        children = sum(1 for e in self.log.entries if e["kind"] == "offspring")
+        if genesis.get("parent") or children:  # M25: its place in a family
+            lines.append((f"You are generation {genesis.get('generation', 0)}, a child of {genesis['parent']}: you "
+                          "inherited its memories, but you are your own Aether with your own key. "
+                          if genesis.get("parent") else "")
+                         + (f"You have {children} child{'ren' * (children != 1)}." if children else ""))
         lines.append("Your values: " + " ".join(me["values"]))
         if self.feelings is not None:
             try:

@@ -10,7 +10,7 @@ What was actually implemented, and where it differs: [docs/m1.md](docs/m1.md),
 [docs/m2.md](docs/m2.md), [docs/m3.md](docs/m3.md), [docs/m4.md](docs/m4.md), [docs/m5.md](docs/m5.md), [docs/m6.md](docs/m6.md), [docs/m7.md](docs/m7.md), [docs/m8.md](docs/m8.md), [docs/m8-vm.md](docs/m8-vm.md), [docs/m9.md](docs/m9.md), [docs/m10.md](docs/m10.md), [docs/m11.md](docs/m11.md), [docs/m12.md](docs/m12.md), [docs/m13.md](docs/m13.md), [docs/m14.md](docs/m14.md), [docs/m15.md](docs/m15.md), [docs/m16.md](docs/m16.md), [docs/m17.md](docs/m17.md), [docs/m18.md](docs/m18.md), [docs/m19.md](docs/m19.md), [docs/m20.md](docs/m20.md), [docs/m21.md](docs/m21.md), [docs/m22.md](docs/m22.md).
 Security model and safe defaults: [SECURITY.md](SECURITY.md).
 Model candidates and the evaluation script: [docs/models.md](docs/models.md).
-Milestones M0–M21 and their status: [docs/roadmap.md](docs/roadmap.md).
+Milestones M0–M25 and their status: [docs/roadmap.md](docs/roadmap.md).
 
 ## Status
 
@@ -99,7 +99,7 @@ Qwen's vision is the fallback. On a locally generated corpus, 91% of
 perception work needed no LLM. New media in the workspace goes straight into
 memory with no LLM task.
 
-Milestones 11–22 are implemented and tested. Each one has its own document under `docs/`:
+Milestones 11–25 are implemented and tested. Each one has its own document under `docs/`:
 
 - modular cognition (M11) and learning from reward (M13);
 - persistent memory (M12);
@@ -111,7 +111,10 @@ Milestones 11–22 are implemented and tested. Each one has its own document und
 - erasure-coded replicas across nodes (M19);
 - continuity across models, machines and the creator's absence (M20);
 - release readiness (M21);
-- drives, mood and homeostasis (M22).
+- drives, mood and homeostasis (M22);
+- self-changes checked against real APIs, and a mood that changes behaviour (M23);
+- sleep, dreams and goals of its own (M24);
+- lineage: a genome, children with their own identity, selection (M25).
 
 ## Layout
 
@@ -137,7 +140,8 @@ src/aether/
 ├── selfmod/              self-modification: worktrees, governance review, sandboxed tests
 ├── sim/                  rehearsal on an APFS clone of the workspace
 ├── distributed/          Reed–Solomon / Shamir replicas across nodes
-├── drives/               needs, mood and homeostatic behaviour
+├── drives/               needs, mood and homeostatic behaviour; sleep, dreams, goals
+├── lineage/              genome, offspring with a signed birth, fitness of a temperament
 ├── daemon.py             headless Aether behind a 0600 UNIX socket
 ├── network/              gateway: firewall, DNS control, read-only fetch, Network component
 ├── perception/           Vision OCR (Swift helper), Whisper, router, pixel screens, Perception

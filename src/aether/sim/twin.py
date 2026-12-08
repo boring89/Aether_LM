@@ -8,6 +8,7 @@ files, which is what Aether shows, judges and finally applies for real.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import shutil
 import subprocess
@@ -53,10 +54,17 @@ class Effects:
         for path, text in self.created.items():
             lines.append(f"create {path} ({len(text)} chars): {text[:limit]!r}")
         for path, (old, new) in self.modified.items():
-            lost = [l for l in old.splitlines() if l.strip() and l not in new.splitlines()]
-            lines.append(f"change {path}: {len(old)} -> {len(new)} chars"
-                         + (f"; {len(lost)} existing lines removed or changed" if lost else "; only additions")
-                         + f"; new text: {new[:limit]!r}")
+            # a line diff, not the whole new text: a reader (the judge, the user) must see what is
+            # new and what is gone, and not take the lines that were kept for lines that were added
+            old_lines, new_lines = old.splitlines(), new.splitlines()
+            added = [l for l in difflib.ndiff(old_lines, new_lines) if l.startswith("+ ")]
+            removed = [l for l in difflib.ndiff(old_lines, new_lines) if l.startswith("- ")]
+            show = lambda found: repr([l[2:] for l in found])[:limit]
+            lines.append(f"change {path}: {len(old_lines)} -> {len(new_lines)} lines; "
+                         f"{len(old_lines) - len(removed)} existing lines kept as they were"
+                         + (f"; lines added: {show(added)}" if added else "; no lines added")
+                         + (f"; {len(removed)} existing lines removed or changed: {show(removed)}" if removed
+                            else "; only additions"))
         for path, old in self.deleted.items():
             lines.append(f"delete {path} ({len(old)} chars)")
         return "\n".join(lines)

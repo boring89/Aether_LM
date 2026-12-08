@@ -169,6 +169,22 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(len(app.filesystem.journal.recent(5)), 1)
         self.assertEqual((self.ws / "todo.txt").read_text(), "buy milk\ncall mom\nfix bike\n")
 
+    def test_a_claimed_change_that_changed_nothing_is_corrected(self):
+        model = Scripted(ModelReply("I've appended the line 'fix bike' to todo.txt."))  # no tool call at all
+        with self.app(model) as app:
+            reply = app.chat("add 'fix bike' to todo.txt", timeout=30)
+        self.assertIn("Correction: no file was actually changed", reply)
+        self.assertEqual((self.ws / "todo.txt").read_text(), "buy milk\ncall mom\n")
+
+    def test_the_judge_sees_a_line_diff_not_the_whole_new_text(self):
+        effects = Effects(modified={"todo.txt": ("buy milk\ncall mom\n", "buy milk\ncall mom\nfix bike\n")})
+        told = effects.describe()
+        self.assertIn("lines added: ['fix bike']", told)
+        self.assertIn("2 existing lines kept", told)
+        self.assertIn("only additions", told)
+        lossy = Effects(modified={"todo.txt": ("buy milk\ncall mom\n", "fix bike\n")}).describe()
+        self.assertIn("2 existing lines removed or changed: ['buy milk', 'call mom']", lossy)
+
     def test_stale_rehearsal_is_not_applied(self):
         model = Scripted(call("FileSystem__WriteFile", {"path": "todo.txt", "content": "fix bike\n"}),
                          ModelReply("Added."), ModelReply("MISMATCH: lost"))

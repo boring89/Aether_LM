@@ -24,14 +24,27 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from ..components.lm.base import ModelError
 from ..core import AbstractComponent, Result, Schema
 from ..security import Risk
+from . import grounding
 from .governance import PROTECTED, review
 from .workspace import SelfModError, Workspace, apply_edits, git
 
 PROPOSED = "Self.Proposed"
 APPLIED = "Self.Applied"
 MAX_FILE_CHARS = 24_000
+
+FORMAT = """Write each change as an edit block, exactly in this form (not a unified diff, not the whole file):
+
+FILE: path/relative/to/repo.py
+<<<<<<< SEARCH
+a few lines copied exactly from the current file
+=======
+the lines that replace them
+>>>>>>> REPLACE
+
+For a new file, or to write again a file you created, leave SEARCH empty."""
 
 PROMPT = """You change Aether's own source code. Aether is a Python system; you edit it like a careful engineer.
 
@@ -67,6 +80,19 @@ The blocks that did apply are kept. Write edit blocks again only for what is sti
 files exactly as they are now (shown below). SEARCH must copy the current text exactly; for a file that
 does not exist yet, leave SEARCH empty. Output only edit blocks.
 
+""" + FORMAT + """
+
+Current files:
+{files}"""
+
+CHECK_PROMPT = """Your edit blocks were applied, but the code they produce is wrong before it even runs:
+{problems}
+
+These are facts checked against the real Python standard library; do not argue with them. Fix the code
+with more edit blocks against the files exactly as they are now (shown below). Output only edit blocks.
+
+""" + FORMAT + """
+
 Current files:
 {files}"""
 
@@ -75,10 +101,12 @@ FIX_PROMPT = """Your change was applied and committed, but these tests now fail 
 
 Test output (end):
 {output}
-
+{facts}
 Fix it with more edit blocks against the files as they are now (shown below). The tests that were
 already there describe behaviour other parts rely on: change your code to keep them passing; do not
 weaken or delete them. Output only edit blocks.
+
+""" + FORMAT + """
 
 Current files:
 {files}"""
@@ -192,7 +220,7 @@ class SelfMod(AbstractComponent):
             proposal["attempts"] = []
             for attempt in range(1, self.attempts + 1):
                 proposal["attempts"].append(edits[:8000])
-                more, problems = apply_edits(tree, edits, tuple(files))
+                more, problems = apply_edits(tree, edits, tuple(files), base)
                 changed += [p for p in more if p not in changed]
                 proposal["changed"] = changed
                 if problems == ["no edit blocks found"] and self.model is not None and not proposal.get("reformatted"):
@@ -204,18 +232,24 @@ class SelfMod(AbstractComponent):
                         {"role": "assistant", "content": edits[:6000]},
                         {"role": "user", "content": "That reply had no edit blocks. Answer again with only "
                          "FILE: / <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks."}]).content
-                    more, problems = apply_edits(tree, edits, tuple(files))
+                    more, problems = apply_edits(tree, edits, tuple(files), base)
                     changed += [p for p in more if p not in changed]
                     proposal["changed"] = changed
                     proposal["attempts"].append(edits[:8000])
                 if not problems and not self.workspace.has_changes(tree):
                     problems = ["the edit blocks changed nothing: each REPLACE must differ from its SEARCH"]
+                template = APPLY_PROMPT
+                if not problems:  # M23: names that do not exist are caught here, with the real ones
+                    problems = grounding.check(tree, changed, self.workspace.before(tree, base, changed))
+                    if problems:
+                        template = CHECK_PROMPT
+                        proposal.setdefault("grounded", []).extend(problems)
                 if problems:
                     if attempt == self.attempts or self.model is None:
                         proposal.update(status="failed", why=problems)
                         return proposal
                     # some blocks did not apply: show why, with the files as they are now (good blocks stay)
-                    edits = self.model.chat([{"role": "system", "content": APPLY_PROMPT.format(
+                    edits = self.model.chat([{"role": "system", "content": template.format(
                         problems="\n".join(problems), files=self._files_text(tree, files))},
                         {"role": "user", "content": goal}]).content
                     continue
@@ -240,14 +274,21 @@ class SelfMod(AbstractComponent):
                 if attempt == self.attempts or self.model is None:
                     proposal.update(status="failed", why=new or ["fewer tests ran than on the base commit"])
                     return proposal
+                known = grounding.facts(result["output"])
+                if known:
+                    proposal.setdefault("grounded", []).extend(known)
                 edits = self.model.chat([{"role": "system", "content": FIX_PROMPT.format(
                     failures="\n".join(new) or "(fewer tests ran)", output=result["output"][-3000:],
+                    facts=("\nChecked against the real standard library:\n" + "\n".join(known) + "\n") if known else "",
                     files=self._files_text(tree, changed))}, {"role": "user", "content": goal}]).content
             proposal["edits"] = "\n".join(proposal["attempts"])[:20_000]
             proposal["status"] = "ready"
             return proposal
         except SelfModError as exc:
             proposal.update(status="failed", why=[str(exc)])
+            return proposal
+        except ModelError as exc:  # the model timed out or went away mid-proposal: a failed proposal, no crash
+            proposal.update(status="failed", why=[f"the model did not answer: {exc}"])
             return proposal
         finally:
             if proposal["status"] != "ready":

@@ -42,11 +42,14 @@ def git(repo: Path, *args: str, check: bool = True, timeout: float = 60) -> str:
     return done.stdout
 
 
-def apply_edits(root: Path, text: str, new_files: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+def apply_edits(root: Path, text: str, new_files: tuple[str, ...] = (),
+                base: str | None = None) -> tuple[list[str], list[str]]:
     """Apply SEARCH/REPLACE blocks inside ``root``; returns (changed paths, problems).
 
     A block for a file that does not exist yet but is one of ``new_files`` creates it from REPLACE,
-    whatever its SEARCH says (models often "search" an empty or imagined file).
+    whatever its SEARCH says (models often "search" an empty or imagined file). With ``base`` (the
+    commit the proposal started from), an empty SEARCH may also rewrite a file that this proposal
+    itself created: a model fixing its own new test writes the whole file again.
     """
     changed, problems = [], []
     text = THINK.sub("", text.replace("\r\n", "\n"))
@@ -63,7 +66,9 @@ def apply_edits(root: Path, text: str, new_files: tuple[str, ...] = ()) -> tuple
             continue
         search, replace = block.group("search"), block.group("replace")
         if not search.strip() or (not target.exists() and relative in new_files):
-            if target.exists():
+            own = (base is not None and target.is_file() and not search.strip() and subprocess.run(
+                ["git", "-C", str(root), "cat-file", "-e", f"{base}:{relative}"], capture_output=True).returncode != 0)
+            if target.exists() and not own:
                 problems.append(f"{relative}: exists; an empty SEARCH only creates new files")
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)

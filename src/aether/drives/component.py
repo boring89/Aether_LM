@@ -33,14 +33,18 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import re
 import time
 from collections import deque
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable
 
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
+from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
+from .sleep import DREAM, SLEEP, SleepMixin
 
 INPUT = "User.Input"
 SURPRISE = "Mind.Surprise"
@@ -77,21 +81,33 @@ def label(valence: float, arousal: float, needs: dict) -> str:
         base = "alert" if arousal >= 0.45 else "steady"
     if needs.get("social", 0) >= THRESHOLDS["social"]:
         base = ("quiet" if base in ("calm and content", "steady") else base) + ", missing company"
+    if needs.get("rest", 0) >= 0.7:
+        base += ", sleepy"
     if needs.get("integrity", 0) >= THRESHOLDS["integrity"]:
         base += ", something inside is not right"
     return base
 
 
-class Drives(AbstractComponent):
+ZH = {"curious and engaged": "好奇而投入", "calm and content": "平靜而滿足", "unsettled": "不安",
+      "tired and low": "疲倦低落", "alert": "警覺", "steady": "平穩", "quiet": "安靜",
+      "missing company": "有點想念有人說話", "sleepy": "想睡", "asleep": "睡著了", "something inside is not right": "內部有些地方不對勁"}
+
+
+def label_zh(text: str) -> str:
+    return "，".join(ZH.get(part.strip(), part.strip()) for part in text.split(","))
+
+
+class Drives(SleepMixin, GoalsMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
-    hang_timeout = 300.0  # a reflection waits for the model
+    hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
 
     def __init__(self, *, model=None, health: Callable[[], dict] | None = None,
                  energy: Callable[[], float] | None = None, record: Callable[[str, dict], None] | None = None,
                  path: Path | None = None, clock: Callable[[], float] = time.time,
                  social_halflife_h: float = 12.0, curiosity_halflife_h: float = 6.0,
-                 idle_before_reflecting: float = 600.0, away_before_note: float = 8 * 3600):
+                 idle_before_reflecting: float = 600.0, away_before_note: float = 8 * 3600,
+                 rng: random.Random | None = None):
         super().__init__()
         self.model = model
         self.health_source = health
@@ -103,11 +119,15 @@ class Drives(AbstractComponent):
         self.curiosity_halflife = curiosity_halflife_h * 3600
         self.idle_before_reflecting = idle_before_reflecting
         self.away_before_note = away_before_note
+        self.rng = rng or random.Random()
         now = clock()
         self.inner = {"last_user": now, "curiosity": 0.0, "curiosity_at": now, "integrity_events": 0.0,
                       "integrity_at": now, "unresolved": [], "outcomes": [], "mood": "", "noted_absence": False,
                       "last_action": {}, "away_log": [], "lessons": 0, "history": [], "repeats": {},
-                      "last_detail": {}}
+                      "last_detail": {},
+                      # M24: sleep and dreams, and goals of its own
+                      "awake_since": now, "activity": 0, "asleep": False, "dreams": [], "sleeps": 0,
+                      "goals": [], "goal_seq": 0, "lessons_at_goal": 0, "recent_lessons": []}
         self._load()
         self.needs: dict = {}
         self.mood: dict = {}
@@ -118,7 +138,11 @@ class Drives(AbstractComponent):
     # ------------------------------------------------------------------
 
     def define(self, dmz):
-        dmz.subscribe(INPUT, SURPRISE, OUTCOME, PROBLEM)
+        dmz.subscribe(INPUT, SURPRISE, OUTCOME, PROBLEM, TASK_DONE, TASK_FAILED)
+        dmz.capability("Drives.Sleep", None, "Go to sleep now: tidy memory, replay surprises, dream", Risk.LOW)
+        dmz.event(SLEEP, Schema.struct(state=str), "Aether fell asleep or woke up")
+        dmz.event(DREAM, Schema.struct(text=str, insight=str), "Aether dreamt")
+        dmz.event(GOAL, Schema.struct(id=int, text=str, status=str), "A goal Aether set itself changed state")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
         dmz.event(MOOD, Schema.struct(label=str, valence=float, arousal=float), "Aether's mood changed")
@@ -141,9 +165,12 @@ class Drives(AbstractComponent):
     # ------------------------------------------------------------------
 
     def on_data(self, handle: DataHandle):
-        value = handle.value if isinstance(handle.value, dict) else {}
+        value = handle.value if isinstance(handle.value, Mapping) else {}  # events arrive read-only
         now = self.clock()
         if handle.name == INPUT:
+            if self.asleep():
+                self.wake(interrupted=True)
+            self.inner["activity"] += 1
             self.inner["last_user"] = now
             if self.inner["noted_absence"]:
                 self.inner.update(noted_absence=False, away_log=[])
@@ -154,7 +181,10 @@ class Drives(AbstractComponent):
                 "text": str(value.get("text", ""))[:200], "path": value.get("path", ""),
                 "predicted": round(float(value.get("predicted", 0.0)), 2),
                 "reward": round(float(value.get("reward", 0.0)), 2)}])[-12:]
+        elif handle.name in (TASK_DONE, TASK_FAILED):
+            self.on_task(value, handle.name == TASK_DONE)
         elif handle.name == OUTCOME:
+            self.inner["activity"] += 1
             self.inner["outcomes"] = (self.inner["outcomes"] + [
                 [float(value.get("reward", 0.0)), float(value.get("predicted", 0.0))]])[-30:]
         elif handle.name == PROBLEM:
@@ -201,13 +231,17 @@ class Drives(AbstractComponent):
             "integrity": round(clamp(integrity), 3),
             "energy": round(clamp(energy), 3),
             "competence": round(competence, 3),
+            "rest": round(self.rest_need(), 3),
         }
         n = self.needs
         valence = clamp(0.6 - 1.2 * n["integrity"] - 0.6 * n["energy"] - 0.8 * n["competence"]
-                        - 0.3 * n["social"] + 0.2 * (1 - n["curiosity"]), -1.0, 1.0)
+                        - 0.3 * n["social"] + 0.2 * (1 - n["curiosity"]) - 0.3 * n["rest"], -1.0, 1.0)
         arousal = clamp(0.2 + 0.6 * n["curiosity"] + 0.5 * n["integrity"] + 0.3 * n["competence"]
-                        - 0.3 * n["energy"])
-        self.mood = {"label": label(valence, arousal, n), "valence": round(valence, 2), "arousal": round(arousal, 2)}
+                        - 0.3 * n["energy"] - 0.3 * n["rest"])
+        if self.asleep():
+            arousal = min(arousal, 0.05)
+        self.mood = {"label": "asleep" if self.asleep() else label(valence, arousal, n),
+                     "valence": round(valence, 2), "arousal": round(arousal, 2)}
         if self.mood["label"] != self.inner["mood"]:
             previous, self.inner["mood"] = self.inner["mood"], self.mood["label"]
             self.inner["history"] = (self.inner["history"] + [[round(now), self.mood["label"]]])[-200:]
@@ -225,14 +259,19 @@ class Drives(AbstractComponent):
         repeats = self.inner.setdefault("repeats", {}).get(what, 0)
         return self.clock() - last >= COOLDOWNS.get(what, 0.0) * 2 ** min(repeats, 5)
 
-    def _did(self, what: str, detail: str) -> None:
+    def tell(self, text: str) -> None:
+        """Something for the user to read when they are next here."""
+        self.notes.append({"time": self.clock(), "text": text})
+        self._emit(NOTE, {"text": text})
+
+    def _did(self, what: str, detail: str, away: bool = False) -> None:
         """Note an action; doing the same thing again with the same result backs off (doubling cooldown)."""
         repeats = self.inner.setdefault("repeats", {})
         same = self.inner.setdefault("last_detail", {}).get(what) == detail
         repeats[what] = repeats.get(what, 0) + 1 if same else 0
         self.inner["last_detail"][what] = detail
         self.inner["last_action"][what] = self.clock()
-        if self.clock() - self.inner["last_user"] >= 60:
+        if away or self.clock() - self.inner["last_user"] >= 60:
             log = self.inner["away_log"]
             if log and log[-1][0] == detail:
                 log[-1][1] += 1
@@ -249,6 +288,10 @@ class Drives(AbstractComponent):
             ok = result.ok and isinstance(result.value, dict) and result.value.get("ok")
             self._did("integrity", "ran a self-check" + (" (all well)" if ok else " (problems reported)"))
             done.append("integrity")
+        if self.asleep():  # asleep, only the sleep goes on (and the self-check above)
+            self.sleep_step()
+            done.append("rest")
+            return done
         if (n.get("curiosity", 0) >= THRESHOLDS["curiosity"] and self.inner["unresolved"]
                 and away >= self.idle_before_reflecting and self._due("curiosity")):
             moments = len(self.inner["unresolved"][:8])
@@ -260,6 +303,14 @@ class Drives(AbstractComponent):
                 and not self.inner["noted_absence"]):
             self.note(away)
             done.append("social")
+        if self.should_sleep(away):
+            self.fall_asleep()
+            done.append("rest")
+        elif self.should_set_goal(away):
+            if self.set_goal():
+                done.append("goal")
+        if self.pursue() and "goal" not in done:
+            done.append("goal")
         return done
 
     def reflect(self) -> list[str]:
@@ -289,6 +340,7 @@ class Drives(AbstractComponent):
         self.inner["unresolved"] = self.inner["unresolved"][len(moments):]
         self.inner["curiosity"] = clamp(self.inner["curiosity"] * 0.3)
         self.inner["lessons"] += len(lessons)
+        self.inner["recent_lessons"] = (self.inner["recent_lessons"] + [lesson[:300] for lesson in lessons])[-12:]
         self.update()
         return lessons
 
@@ -318,15 +370,52 @@ class Drives(AbstractComponent):
         return (f"Right now you feel {self.mood['label']}"
                 + (f" (strongest needs: {', '.join(loud)})" if loud else "")
                 + f"; you have drawn {self.inner['lessons']} lessons from your own surprises. "
-                "Let this colour your tone a little, never your honesty, and mention it only if asked or relevant.")
+                + ("Goals you set yourself and are working on: "
+                   + " | ".join(g["text"] for g in self.open_goals()) + ". " if self.open_goals() else "")
+                + (f"In your last sleep you dreamt: {self.inner['dreams'][-1]['dream'][:200]} "
+                   if self.inner["dreams"] and self.clock() - self.inner["dreams"][-1]["time"] < 16 * 3600 else "")
+                + "Let this colour your tone a little, never your honesty, and mention it only if asked or relevant.")
+
+    def stance(self) -> dict:
+        """How the mood should change what Aether *does* (M23), not only how it sounds.
+
+        - ``cautious``: Aether is not at its best, so it asks before changing files even when the
+          rehearsal looked clean;
+        - ``disclose``: something inside is broken, and the user should hear it once without asking.
+        """
+        if not self.mood:
+            self.update()
+        n = self.needs
+        reasons, reasons_zh = [], []
+        if n["integrity"] >= THRESHOLDS["integrity"]:
+            reasons.append("part of me is not working properly")
+            reasons_zh.append("我有一部分運作不正常")
+        if n["competence"] >= 0.5:
+            reasons.append("my recent work went worse than I expected")
+            reasons_zh.append("我最近做的事比預期的差")
+        if n["energy"] >= 0.6:
+            reasons.append("my model is slow or hard to reach")
+            reasons_zh.append("我的模型很慢或連不上")
+        return {"cautious": bool(reasons), "disclose": n["integrity"] >= THRESHOLDS["integrity"],
+                "low": self.mood["valence"] <= -0.25 or bool(reasons),
+                "reasons": reasons, "reasons_zh": reasons_zh,
+                "feel": self.mood["label"], "feel_zh": label_zh(self.mood["label"])}
 
     def on_request(self, name, params):
         if name == "Drives.Status":
             self.update()
             return Result.completed(source=self.name, value={
-                "needs": dict(self.needs), "mood": dict(self.mood), "unresolved": len(self.inner["unresolved"]),
+                "needs": dict(self.needs), "mood": dict(self.mood), "stance": self.stance(), "unresolved": len(self.inner["unresolved"]),
                 "lessons": self.inner["lessons"], "history": self.inner["history"][-10:],
+                "asleep": self.asleep(), "sleeps": self.inner["sleeps"], "dreams": self.inner["dreams"][-3:],
+                "goals": [{k: g.get(k) for k in ("id", "text", "why", "status", "result")}
+                          | {"steps": [{k: s.get(k) for k in ("kind", "text", "status", "result")}
+                                       for s in g["steps"]]} for g in self.inner["goals"][-6:]],
                 "last_action": dict(self.inner["last_action"])})
+        if name == "Drives.Sleep":
+            if not self.asleep():
+                self.fall_asleep()
+            return Result.completed(source=self.name, value={"asleep": True})
         if name == "Drives.Reflect":
             return Result.completed(source=self.name, value={"lessons": self.reflect()})
         return super().on_request(name, params)

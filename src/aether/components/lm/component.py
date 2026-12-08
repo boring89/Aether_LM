@@ -33,6 +33,20 @@ DESTRUCTIVE = re.compile(r"\b(delete|remove|erase|clean ?up|tidy|get rid of|rena
 YES = re.compile(r"^\s*(yes|y|yeah|yep|ok|okay|sure|go ahead|do it|please do|confirm|好|好的|可以|是|對|確定|執行|"
                  r"沒問題|行)\b", re.I)
 MIND_OBSERVE = "Mind.Observe"
+# a reply that reports a finished change to files
+CLAIMS_DONE = re.compile(r"\b(I('ve| have)? (appended|added|written|wrote|created|deleted|removed|renamed|moved|updated|"
+                         r"changed|saved|edited|replaced)|has been (appended|added|written|created|deleted|removed|"
+                         r"renamed|moved|updated|changed|saved)|now contains)\b|已(經)?(加|新增|寫|建立|刪|移除|改|更新|"
+                         r"儲存|存|搬|重新命名)", re.I)
+DRIVES_STATUS = "Drives.Status"
+# M23: the mood changes behaviour. A question about how Aether is gets its true state, and a reply
+# that sounds fine while something is wrong is corrected.
+FEELING = re.compile(r"\bhow (are|r) (you|u)\b|\bhow('s| is) it going\b|\bhow do you feel|\bare you (ok|okay|alright|well)\b|"
+                     r"\byour mood\b|\bhow are you feeling|你(現在|今天|最近)?(感覺|心情|狀態|還好|好嗎|怎麼樣|如何)|你好嗎", re.I)
+SOUNDS_FINE = re.compile(r"\b(calm|fine|great|good|well|content|peaceful|happy|steady|no (issues|problems))\b|"
+                         r"平靜|很好|不錯|還好|良好|開心|一切正常|沒問題|穩定", re.I)
+SOUNDS_OFF = re.compile(r"\b(unsettled|uneasy|not right|wrong|off|broken|trouble|problem|issue|worr|tired|low|fault|"
+                        r"unhealthy|fail)|不安|不對勁|不太對|問題|故障|異常|疲|低落|擔心|失敗", re.I)
 
 
 STATUS_CHOICES = ("idle", "thinking", "error")
@@ -190,7 +204,41 @@ class AetherLM(AbstractComponent):
         self.last_actions = actions
         return render(plan["expert"], text, plan, results)
 
+    def stance(self) -> dict:
+        """What the drives say about how to behave now (M23); {} without drives."""
+        if not self._allowed(DRIVES_STATUS):
+            return {}
+        ticket = self.request(DRIVES_STATUS, None)
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        return (result.value or {}).get("stance", {}) if result.ok and isinstance(result.value, dict) else {}
+
     def respond(self, text: str) -> str:
+        """Answer ``text``; the mood (M23) decides how careful to be and what must be said."""
+        self._stance = stance = self.stance()
+        reply = self._respond(text)
+        if not stance:
+            return reply
+        zh = bool(re.search(r"[㐀-鿿]", text))
+        extra = ""
+        if FEELING.search(text) and stance.get("low") and SOUNDS_FINE.search(reply) and not SOUNDS_OFF.search(reply):
+            # the model said it is fine while it is not: the true state goes first
+            why = "；".join(stance["reasons_zh"]) if zh else "; ".join(stance["reasons"])
+            extra = (f"老實說，我現在覺得{stance['feel_zh']}" + (f"：{why}" if why else "") + "。\n" if zh else
+                     f"To be honest, right now I feel {stance['feel']}" + (f": {why}" if why else "") + ".\n")
+            reply = extra + reply
+        elif stance.get("disclose") and not getattr(self, "_disclosed", False) and not SOUNDS_OFF.search(reply):
+            # something inside is broken: say it once per episode, asked or not
+            extra = ("\n\n（順帶一提：我有一部分運作不正常，我已經在檢查。這段期間我動檔案前會先問你。）" if zh else
+                     "\n\n(By the way: part of me is not working properly and I am checking it. "
+                     "Until it is fixed I will ask before I change files.)")
+            reply += extra
+        if stance.get("disclose"):
+            self._disclosed = getattr(self, "_disclosed", False) or bool(extra) or bool(SOUNDS_OFF.search(reply))
+        else:
+            self._disclosed = False
+        return reply
+
+    def _respond(self, text: str) -> str:
         assert self.memory is not None
 
         pending, self._pending_plan = getattr(self, "_pending_plan", None), None
@@ -218,6 +266,13 @@ class AetherLM(AbstractComponent):
             return rehearsed
 
         messages = list(self.memory.get_messages())
+        stance = getattr(self, "_stance", None) or {}
+        if stance and FEELING.search(text) and messages and messages[-1]["role"] == "user":
+            # the question is about Aether itself: its true state goes next to the question
+            why = "; ".join(stance.get("reasons") or [])
+            messages[-1] = {**messages[-1], "content": f"{text}\n\n[Your actual state right now, from your own "
+                            f"senses: you feel {stance['feel']}" + (f"; {why}" if why else "")
+                            + ". Answer truthfully from this, in the user's language.]"}
 
         recalled = "\n\n".join(part for part in (self.who_am_i(),
                                                   self.recall(text, route["retrieve"] if route else None)) if part)
@@ -260,11 +315,26 @@ class AetherLM(AbstractComponent):
         self.last_rehearsal = plan
         if plan["verdict"] == "none":
             self.last_actions = [f"(rehearsed) {a}" for a in plan["tool_uses"]]
+            if CLAIMS_DONE.search(plan["reply"]):
+                # the model says it changed something, and the rehearsal shows it changed nothing
+                zh = bool(re.search(r"[㐀-鿿]", text))
+                return plan["reply"] + ("\n\n（更正：實際上沒有任何檔案被更動。我預演時沒有做出任何變更，請再說一次你要我做什麼。）"
+                                        if zh else
+                                        "\n\n(Correction: no file was actually changed. My rehearsal made no change at "
+                                        "all; please tell me again what you want done.)")
             return plan["reply"]
+        zh = bool(re.search(r"[㐀-鿿]", text))
+        stance = getattr(self, "_stance", None) or {}
+        if plan["verdict"] == "apply" and stance.get("cautious"):
+            # M23: not at its best, Aether does not trust a clean rehearsal on its own
+            why = "；".join(stance["reasons_zh"]) if zh else "; ".join(stance["reasons"])
+            plan = {**plan, "verdict": "confirm", "flags": [*plan.get("flags", []), (
+                f"我現在狀態不太好（{why}），所以想先讓你確認" if zh else
+                f"I am not at my best right now ({why}), so I would rather you confirm")]}
+            self.last_rehearsal = plan
         if plan["verdict"] == "apply":
             return self._apply(plan)
         self._pending_plan = plan
-        zh = bool(re.search(r"[㐀-鿿]", text))
         flags = "\n".join(f"- {f}" for f in plan["flags"])
         if zh:
             return (f"我先在工作區的分身上預演了一次，結果有幾點需要你確認：\n{flags}\n\n"

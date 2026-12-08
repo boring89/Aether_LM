@@ -1,0 +1,150 @@
+"""Sleep and dreams (M24): rest is a need, and sleeping is when Aether tidies and recombines.
+
+- **rest** grows while Aether is awake (half way after ~16 h) and with each thing it does.
+- When rest is high and the user has been away for a while, Aether **falls asleep**. A sleep
+  is a few steps, one per tick, so it takes real time and can be interrupted:
+
+  1. *consolidate*: ``Memory.Consolidate`` archives what faded and summarises old days;
+  2. *replay*: the surprises that are still unresolved are thought over (the M22 reflection);
+  3. *dream* (a few times): some of today's memories and some older ones that resemble them
+     are put side by side, and the model recombines them loosely. A dream may leave one
+     sober *insight*, stored in memory marked as a guess, never as a fact.
+
+- The user speaking **wakes** it at once; the rest it got counts in proportion.
+- On waking, the sleep goes into the life log and into what Aether tells the user it did.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+
+SLEEP = "Drives.Slept"
+DREAM = "Drives.Dreamt"
+REST_THRESHOLD = 0.5
+DREAM_MARK = "A thought from a dream (a guess, not a fact): "
+
+DREAM_PROMPT = """You are Aether, asleep. Dreaming is how you find connections between what happened today and
+what you already knew. Below are a few things from today and a few older memories.
+
+Write exactly two lines:
+DREAM: <two or three sentences that recombine them loosely, like a dream does>
+INSIGHT: <one sober sentence: a connection, pattern or open question worth keeping when awake; or NONE>
+
+Do not invent facts about the user or the world in the INSIGHT."""
+
+
+class SleepMixin:
+    """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.reflect``, ``self._did``."""
+
+    rest_halflife_h = 16.0
+    idle_before_sleep = 1800.0
+    dreams_per_sleep = 2
+    activity_weight = 300.0  # each thing done counts like five more minutes awake
+
+    def awake_for(self) -> float:
+        return max(0.0, self.clock() - self.inner["awake_since"]) + self.activity_weight * self.inner["activity"]
+
+    def rest_need(self) -> float:
+        return 1 - math.exp(-math.log(2) / (self.rest_halflife_h * 3600) * self.awake_for())
+
+    def asleep(self) -> bool:
+        return bool(self.inner["asleep"])
+
+    def should_sleep(self, away: float) -> bool:
+        return (not self.asleep() and self.needs.get("rest", 0) >= REST_THRESHOLD
+                and away >= self.idle_before_sleep)
+
+    def fall_asleep(self) -> None:
+        steps = ["consolidate", "replay"] + ["dream"] * self.dreams_per_sleep
+        self.inner["asleep"] = {"since": self.clock(), "steps": steps, "done": [], "archived": 0, "summaries": 0,
+                                "lessons": 0, "insights": [], "awake_for": self.awake_for()}
+        self._emit(SLEEP, {"state": "asleep"})
+        self.update()
+
+    def sleep_step(self) -> str | None:
+        """One step of the sleep; wakes when none is left."""
+        state = self.inner["asleep"]
+        if not state:
+            return None
+        if not state["steps"]:
+            self.wake()
+            return "wake"
+        step = state["steps"].pop(0)
+        if step == "consolidate":
+            result = self.request("Memory.Consolidate").wait(280)
+            if result.ok and isinstance(result.value, dict):
+                state["archived"] = int(result.value.get("archived", 0))
+                state["summaries"] = len(result.value.get("summaries") or [])
+        elif step == "replay":
+            state["lessons"] = len(self.reflect())
+        elif step == "dream":
+            dream = self.dream()
+            if dream and dream.get("insight"):
+                state["insights"].append(dream["insight"])
+        if self.inner["asleep"]:  # not woken meanwhile
+            state["done"].append(step)
+        return step
+
+    def dream(self) -> dict | None:
+        if self.model is None:
+            return None
+        result = self.request("Memory.Timeline", {"hours_ago": 24, "hours": 24}).wait(30)
+        today = [r for r in (result.value or []) if not r.get("archived") and DREAM_MARK not in r["text"]] \
+            if result.ok else []
+        if not today:
+            return None
+        seeds = self.rng.sample(today, min(3, len(today)))
+        found = self.request("Memory.Search", {"query": seeds[0]["text"][:200], "limit": 6, "deep": True}).wait(30)
+        seen = {r["id"] for r in today}
+        older = [h for h in (found.value or []) if h.get("id") not in seen and DREAM_MARK not in h.get("text", "")][:2] \
+            if found.ok else []
+        listing = ("Today:\n" + "\n".join(f"- {s['text'][:200]}" for s in seeds)
+                   + ("\n\nOlder:\n" + "\n".join(f"- {o['text'][:200]}" for o in older) if older else ""))
+        try:
+            reply = self.model.chat([{"role": "system", "content": DREAM_PROMPT},
+                                     {"role": "user", "content": listing}])
+        except Exception:  # noqa: BLE001 - no model tonight: a dreamless sleep
+            return None
+        text = re.sub(r"<think>.*?</think>", "", reply.content or "", flags=re.S)
+        told = re.search(r"DREAM:\s*(.+?)(?=\n\s*INSIGHT:|\Z)", text, re.S)
+        insight = re.search(r"INSIGHT:\s*(.+)", text)
+        dream = {"time": self.clock(), "dream": (told.group(1).strip() if told else "")[:600],
+                 "insight": (insight.group(1).strip() if insight else "")[:300]}
+        if not dream["dream"]:
+            return None
+        if dream["insight"].strip(" .").upper() == "NONE":
+            dream["insight"] = ""
+        if dream["insight"] and all(d["insight"] != dream["insight"] for d in self.inner["dreams"]):
+            self.request("Memory.Store", {"text": DREAM_MARK + dream["insight"], "kind": "note",
+                                          "importance": 0.3}).wait(30)
+        self.inner["dreams"] = (self.inner["dreams"] + [dream])[-10:]
+        self._emit(DREAM, {"text": dream["dream"], "insight": dream["insight"]})
+        return dream
+
+    def wake(self, interrupted: bool = False) -> None:
+        state = self.inner["asleep"]
+        if not state:
+            return
+        total = len(state["done"]) + len(state["steps"]) + (1 if interrupted else 0)
+        fraction = len(state["done"]) / total if total else 1.0
+        now = self.clock()
+        self.inner["awake_since"] = now - (1 - fraction) * state["awake_for"]  # an interrupted sleep rests less
+        self.inner["activity"] = 0
+        self.inner["asleep"] = False
+        self.inner["sleeps"] += 1
+        minutes = round((now - state["since"]) / 60)
+        dreams = sum(1 for s in state["done"] if s == "dream")
+        parts = [f"slept for {minutes} min"]
+        if state["archived"] or state["summaries"]:
+            parts.append(f"tidied my memory ({state['archived']} faded, {state['summaries']} summaries)")
+        if dreams:
+            parts.append(f"dreamt {dreams} time{'s' * (dreams != 1)}"
+                         + (f" and woke with a thought: {state['insights'][-1]}" if state["insights"] else ""))
+        self._did("rest", ", ".join(parts) + (" (you woke me)" if interrupted else ""), away=True)
+        if self.record:
+            self.record("sleep", {"minutes": minutes, "interrupted": interrupted, "archived": state["archived"],
+                                  "summaries": state["summaries"], "lessons": state["lessons"],
+                                  "insights": [i[:200] for i in state["insights"]]})
+        self._emit(SLEEP, {"state": "awake"})
+        self.update()

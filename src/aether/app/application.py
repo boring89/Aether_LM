@@ -184,6 +184,15 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.READ, "Maintenance.Problem")
         .allow("Drives", Operation.EXEC, "Maintenance.Check")
         .allow("Drives", Operation.EXEC, "Memory.Store")
+        # M24: asleep it tidies memory and dreams over it; its own goals become read-only tasks
+        # or proposals for a self-change, which only the user can apply
+        .allow("Drives", Operation.EXEC, "Memory.Consolidate")
+        .allow("Drives", Operation.EXEC, "Memory.Timeline")
+        .allow("Drives", Operation.EXEC, "Memory.Search")
+        .allow("Drives", Operation.READ, "Tasks.Completed")
+        .allow("Drives", Operation.READ, "Tasks.Failed")
+        .allow("Drives", Operation.EXEC, "Tasks.Propose")
+        .allow("Drives", Operation.EXEC, "Self.Propose")
         .allow("User", Operation.EXEC, "Drives.*")
         .allow("User", Operation.READ, "Drives.Note")
         .allow("AetherLM", Operation.EXEC, "Drives.Status")
@@ -476,6 +485,9 @@ class Application:
                 model=model, health=health, energy=energy,
                 record=(lambda kind, value: identity_ref.log.append(kind, value)) if identity_ref else None,
                 path=None if mind_path is None else mind_path.with_name("drives.json"))
+            if mind_path is not None:  # M25: its temperament, inherited and mutated at birth
+                from aether.lineage import genome
+                genome.apply(self.drives, genome.load(mind_path.parent.parent))
             components.append(self.drives)
 
         self.sim: Sim | None = None

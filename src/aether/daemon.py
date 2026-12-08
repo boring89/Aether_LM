@@ -67,7 +67,9 @@ class Daemon:
                     "quarantined": self.app.core.supervisor.quarantined, "inbox": len(self.inbox),
                     "deferred": len(self.app.lm.deferred), "resources": report.get("resources"),
                     "leaks": report.get("leaks", []),
-                    "mood": dict(self.app.drives.mood) if self.app.drives is not None else None}
+                    "mood": dict(self.app.drives.mood) if self.app.drives is not None else None,
+                    "asleep": self.app.drives.asleep() if self.app.drives is not None else None,
+                    "goals": [g["text"] for g in self.app.drives.open_goals()] if self.app.drives is not None else []}
         if op == "say":
             result = self.app.ui.say(str(request.get("text", "")))
             return {"accepted": result.ok, "note": "the reply will be in the inbox"}
