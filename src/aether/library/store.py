@@ -68,6 +68,7 @@ class Library:
     def add_many(self, rows: list[tuple]) -> int:
         """rows: (source, lang, title, url, license, text). Existing (source, title) pairs are replaced."""
         added = 0
+        self._ranges = None  # Random's source ranges are recounted
         with self._lock, self.conn:
             for source, lang, title, url, license_, text in rows:
                 old = self.conn.execute("select id from docs where source=? and title=?", (source, title)).fetchone()
@@ -135,16 +136,21 @@ class Library:
                 "text": pieces[part - 1]}
 
     def random(self, lang: str | None = None, min_chars: int = 2000, rng: random.Random | None = None) -> dict | None:
+        """A source first, then a document in it: the big dumps do not drown the chosen articles and the books."""
         rng = rng or random.Random()
         with self._lock:
-            top = self.conn.execute("select max(id) from docs").fetchone()[0]
-            if not top:
-                return None
+            if getattr(self, "_ranges", None) is None:
+                self._ranges = self.conn.execute(
+                    "select source, lang, min(id), max(id) from docs group by source, lang").fetchall()
+            ranges = [r for r in self._ranges if not lang or r[1] == lang]
             for _ in range(30):
+                if not ranges:
+                    return None
+                source, doc_lang, low, high = rng.choice(ranges)
                 row = self.conn.execute(
-                    "select id, source, lang, title, chars from docs where id>=? and chars>=?"
-                    + (" and lang=?" if lang else "") + " order by id limit 1",
-                    [rng.randint(1, top), min_chars, *([lang] if lang else [])]).fetchone()
+                    "select id, source, lang, title, chars from docs where id>=? and id<=? and source=? and lang=?"
+                    " and chars>=? order by id limit 1",
+                    [rng.randint(low, high), high, source, doc_lang, min_chars]).fetchone()
                 if row:
                     return self._brief(row)
         return None

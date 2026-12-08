@@ -78,6 +78,14 @@ class StoreTest(StoreCase):
         self.assertEqual(last["part"], last["parts"])
         self.assertTrue(all(len(p) <= 4500 for p in parts("x" * 10_000)))
 
+    def test_wandering_is_not_drowned_by_a_big_source(self):
+        self.library.add_many([("enwikibooks", "en", f"Registry Hacks/{i}", "", "CC BY-SA 4.0", "regedit " * 400)
+                               for i in range(300)])
+        rng = random.Random(5)
+        picks = [self.library.random(rng=rng)["source"] for _ in range(200)]
+        self.assertLess(picks.count("enwikibooks"), 100)
+        self.assertGreater(picks.count("gutenberg"), 20)
+
     def test_random_and_stats(self):
         self.assertIsNotNone(self.library.random(rng=random.Random(1)))
         self.assertEqual(self.library.stats()["by_language"], {"en": 2, "zh": 1, "ja": 1})
