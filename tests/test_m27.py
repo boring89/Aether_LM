@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from aether.app.application import Application
 from aether.components.lm.base import ModelReply
-from aether.drives.reading import KEYWORDS_PROMPT, READ_PROMPT
+from aether.drives.reading import CHOOSE_PROMPT, KEYWORDS_PROMPT, READ_PROMPT
 from aether.library import Library, clean, parts
 from aether.library import build
 from aether.security import Budgets
@@ -141,12 +141,20 @@ class Reader:
     """Plays the model for the reading prompts."""
 
     def __init__(self, surprise="NONE", question="How do whales sleep?"):
-        self.surprise, self.question, self.seen = surprise, question, []
+        self.surprise, self.question, self.seen, self.choices = surprise, question, [], []
+        self.pick = None
 
     def chat(self, messages, tools=None):
         system = messages[0]["content"]
         if system == KEYWORDS_PROMPT:
             return ModelReply("WORDS: whale")
+        if system == CHOOSE_PROMPT:
+            self.choices.append(messages[1]["content"])
+            lines = [l for l in messages[1]["content"].splitlines() if l[:1].isdigit()]
+            if self.pick is not None:
+                return ModelReply(f"PICK: {self.pick}")
+            whale = next((l.split(".")[0] for l in lines if "Moby" in l), "1")
+            return ModelReply(f"PICK: {whale}")
         if system == READ_PROMPT:
             self.seen.append(messages[1]["content"][:80])
             return ModelReply(f"NOTE：<鲸鱼在每一章都继续游着。>\nCONNECTION: 無\n"
@@ -196,6 +204,26 @@ class ReadingTest(StoreCase):
         self.assertEqual(self.app.identity.log.last("read")["data"]["source"], "gutenberg")
         self.assertNotIn("reading", self.away(10))  # not again so soon
         self.assertIn("Lately you read", self.app.identity.prompt())
+
+    def test_the_reader_picks_the_title_that_is_about_the_topic(self):
+        self.app.library.library.close()
+        writer = Library(self.tmp / "library.db")
+        writer.add_many([("kowiki", "ko", "Whale (Unix)", "", "CC BY-SA 4.0", "whale is a shell command. " * 100)])
+        writer.close()
+        self.app.library.library = Library(self.tmp / "library.db", readonly=True)
+        self.drives._topic = lambda: ("what we talked about", "whales")
+        self.away(15)
+        self.assertIn("Moby Dick", self.drives.inner["readings"][-1]["title"])
+        self.assertIn("Whale (Unix)", self.model.choices[-1])
+        self.model.pick = "NONE"  # nothing fits: wander instead of reading the wrong thing
+        self.drives.inner["questions"] = []
+        self.drives._topic = lambda: ("what we talked about", "shell commands for whales")
+        count = len(self.drives.inner["readings"])
+        for _ in range(12):
+            self.away(31)
+            if len(self.drives.inner["readings"]) > count:
+                break
+        self.assertEqual(self.drives.inner["readings"][-1]["why"], "wandering")
 
     def test_one_remark_leads_to_one_reading(self):
         self.drives.inner["talk"] = ["tell me about whales"]

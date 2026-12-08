@@ -30,6 +30,10 @@ READ = "Drives.Read"
 KEYWORDS_PROMPT = """Give search words for looking this up in an encyclopedia. Write one line:
 WORDS: <one to three short keywords or names, in the language most likely to find it>"""
 
+CHOOSE_PROMPT = """You want to read about a topic. Below are titles found in your library, numbered. Which one is
+really about the topic (not just sharing a word with it)? Write one line:
+PICK: <the number, or NONE if none of them is about it>"""
+
 READ_PROMPT = """You are Aether, reading on your own because you are curious. Below is part of a text from your
 library, in whatever language it is written. Read it, then write exactly these four lines. Keep the labels as
 they are, but write what follows each label in Traditional Chinese (繁體中文), whatever the text's language:
@@ -92,7 +96,20 @@ class ReadingMixin:
         read = {r["id"] for r in self.inner["readings"]}
         found = self.request("Library.Search", {"query": query, "limit": 8}).wait(30)
         hits = [h for h in (found.value or []) if h["id"] not in read] if found.ok else []
-        return hits[0] if hits else None
+        if not hits:
+            return None
+        titles = "\n".join(f"{i}. {h['title']} ({h['lang']})" for i, h in enumerate(hits, 1))
+        try:  # a word in a title is not a subject: "sleep" finds the Unix command first
+            reply = self.model.chat([{"role": "system", "content": CHOOSE_PROMPT},
+                                     {"role": "user", "content": f"Topic: {topic[:300]}\n\n{titles}"}])
+            pick = re.search(r"PICK\s*[:：]\s*(\d+|NONE)", self._clean(reply.content), re.I)
+        except Exception:  # noqa: BLE001
+            return hits[0]
+        if pick is None:
+            return hits[0]
+        if pick.group(1).upper() == "NONE":
+            return None
+        return hits[int(pick.group(1)) - 1] if 1 <= int(pick.group(1)) <= len(hits) else hits[0]
 
     def read_something(self) -> dict | None:
         why, topic = self._topic()
