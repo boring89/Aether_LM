@@ -36,7 +36,7 @@ class LibraryComponent(AbstractComponent):
         dmz.capability("Library.Stats", None, "What the library holds", Risk.LOW)
 
     def on_initialize(self):
-        self.library = Library(self.path)
+        self.library = Library(self.path, readonly=True)  # Aether reads; only the builder writes (and migrates)
 
     def on_stop(self):
         if self.library is not None:

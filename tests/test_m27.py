@@ -207,6 +207,9 @@ class ReadingTest(StoreCase):
         names = [str(getattr(c, "name", c)) for c in self.app.library.dmz.capabilities]
         self.assertTrue(names)
         self.assertFalse([n for n in names if any(w in n for w in ("Add", "Write", "Delete", "Store"))])
+        import sqlite3
+        with self.assertRaises(sqlite3.OperationalError):  # the component's connection is read-only
+            self.app.library.library.conn.execute("delete from docs")
         found = self.app.ui.request("Library.Search", {"query": "記憶"}).wait(10)
         self.assertEqual(found.value[0]["title"], "記憶")
 
