@@ -250,6 +250,14 @@ class ReadingTest(StoreCase):
                 break
         self.assertEqual(self.drives.inner["readings"][-1]["part"], 2)
 
+    def test_a_book_begun_is_not_dropped_for_the_next_one_met(self):
+        self.drives.inner["bookmarks"] = {"999": 7}  # another book, half read
+        self.drives.inner["talk"] = ["whales"]
+        self.drives._topic = lambda: ("what we talked about", "whales")
+        self.away(15)
+        self.assertIn("Moby Dick", self.drives.inner["readings"][-1]["title"])
+        self.assertEqual(self.drives.inner["bookmarks"], {"999": 7})
+
     def test_a_surprise_from_reading_waits_for_reflection(self):
         self.model.surprise = "I thought whales stop swimming to sleep."
         self.drives.inner["talk"] = ["whales"]

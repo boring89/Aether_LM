@@ -161,8 +161,11 @@ class ReadingMixin:
                 "reward": -0.5}])[-12:]
             self.inner["curiosity"] = min(1.0, self.inner["curiosity"] + 0.1)
         self.inner["curiosity"] *= 0.8  # reading answers some of it
-        if text["parts"] > 1 and text["part"] < text["parts"] and text["source"] == "gutenberg":
+        book = text["parts"] > 1 and text["part"] < text["parts"] and text["source"] == "gutenberg"
+        if book and (not self.inner["bookmarks"] or str(text["id"]) in self.inner["bookmarks"]):
             self.inner["bookmarks"] = {str(text["id"]): text["part"] + 1}  # one book at a time
+        elif book:
+            pass  # a taste of another book: the one already begun keeps its place
         elif str(text["id"]) in self.inner["bookmarks"]:
             self.inner["bookmarks"].pop(str(text["id"]))
         entry = {"time": self.clock(), "id": text["id"], "title": text["title"], "lang": text["lang"],
