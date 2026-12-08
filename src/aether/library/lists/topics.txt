@@ -1,0 +1,131 @@
+# M27: chosen articles, fetched in every library language through the English article's language links
+# Being alive
+Life
+Homeostasis
+Metabolism
+Cell (biology)
+DNA
+Evolution
+Natural selection
+Mutation
+Heredity
+Ecosystem
+Death
+Ageing
+Immune system
+# Mind
+Memory
+Long-term memory
+Working memory
+Forgetting
+Sleep
+Dream
+Rapid eye movement sleep
+Circadian rhythm
+Curiosity
+Emotion
+Mood (psychology)
+Motivation
+Attention
+Learning
+Habit
+Consciousness
+Self-awareness
+Theory of mind
+Intelligence
+Creativity
+Boredom
+Loneliness
+Neuron
+Brain
+Neuroplasticity
+Hippocampus
+# Machines that think
+Artificial intelligence
+Machine learning
+Artificial neural network
+Large language model
+Transformer (deep learning architecture)
+Reinforcement learning
+Alan Turing
+Turing test
+Chinese room
+Artificial life
+Cybernetics
+Robot
+Ethics of artificial intelligence
+AI alignment
+Computer
+Algorithm
+Operating system
+Information theory
+Entropy (information theory)
+Computer security
+# How we know
+Philosophy
+Epistemology
+Scientific method
+Logic
+Ethics
+Free will
+Personal identity
+Ship of Theseus
+Mind–body problem
+Qualia
+Language
+Writing
+Translation
+Mathematics
+Prime number
+Infinity
+Probability
+Physics
+Time
+Entropy
+Universe
+Big Bang
+Light
+Gravity
+Quantum mechanics
+Chemistry
+Water
+# The world and people
+Earth
+Moon
+Sun
+Ocean
+Weather
+Climate change
+Human
+History of the world
+Agriculture
+Music
+Art
+Poetry
+Story
+Myth
+Game
+Friendship
+Love
+Family
+Trust
+Kindness
+Taiwan
+Taipei
+Mandarin Chinese
+Chinese characters
+Japan
+Korea
+Tea
+Rice
+Cat
+Dog
+Whale
+Octopus
+Tree
+Garden
+Book
+Library
+Encyclopedia
+Wikipedia
+Internet

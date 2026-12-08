@@ -1,0 +1,190 @@
+"""M27: an offline library, and an Aether that reads when it is curious and alone."""
+
+import random
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from aether.app.application import Application
+from aether.components.lm.base import ModelReply
+from aether.drives.reading import KEYWORDS_PROMPT, READ_PROMPT
+from aether.library import Library, clean, parts
+from aether.library import build
+from aether.security import Budgets
+from test_m22 import Clock
+
+WIKI = """{{Infobox animal|name=Cat|image=Cat.jpg}}
+The '''cat''' (''Felis catus'') is a small [[carnivore|carnivorous]] [[mammal]].<ref>Smith 2001</ref>
+[[File:Cat poster.jpg|thumb|A cat]]
+== Behaviour ==
+Cats sleep 12 to 16 hours a day.<ref name="a"/> See [https://example.org this page].
+* They groom.
+{| class="wikitable"
+| a || b
+|}
+== References ==
+* Smith, J. (2001).
+[[Category:Cats]]
+[[de:Hauskatze]]"""
+
+
+class WikitextTest(unittest.TestCase):
+    def test_markup_goes_and_the_reading_stays(self):
+        text = clean(WIKI)
+        self.assertIn("The cat (Felis catus) is a small carnivorous mammal.", text)
+        self.assertIn("Behaviour", text)
+        self.assertIn("Cats sleep 12 to 16 hours a day. See this page.", text)
+        self.assertIn("- They groom.", text)
+        for gone in ("Infobox", "Smith", "Cat poster", "wikitable", "Category", "Hauskatze", "References", "<ref"):
+            self.assertNotIn(gone, text)
+
+    def test_chinese_conversion_markup(self):
+        self.assertEqual(clean("-{zh-hans:软件;zh-hant:軟體}-與-{硬體}-"), "软件與硬體")
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.library = Library(self.tmp / "library.db")
+        book = "\n".join(f"Chapter {i}. " + "The whale swam on. " * 200 for i in range(1, 6))
+        self.library.add_many([
+            ("enwiki", "en", "Homeostasis", "", "CC BY-SA 4.0",
+             "Homeostasis is the state of steady internal conditions maintained by living systems. " * 30),
+            ("zhwiki", "zh", "記憶", "", "CC BY-SA 4.0", "記憶是大腦儲存、保持和提取資訊的能力。" * 80),
+            ("jawiki", "ja", "睡眠", "", "CC BY-SA 4.0", "睡眠とは、眠ることである。" * 200),
+            ("gutenberg", "en", "Moby Dick (Herman Melville)", "", "Public domain", book)])
+
+    def tearDown(self):
+        self.library.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class StoreTest(StoreCase):
+    def test_search_in_several_languages_and_short_words(self):
+        self.assertEqual(self.library.search("homeostasis")[0]["title"], "Homeostasis")
+        self.assertEqual(self.library.search("提取資訊")[0]["title"], "記憶")
+        self.assertEqual(self.library.search("記憶")[0]["title"], "記憶")  # two characters: by title
+        self.assertEqual(self.library.search("睡眠", lang="ja")[0]["lang"], "ja")
+        self.assertEqual(self.library.search("nothing like this at all"), [])
+
+    def test_a_long_text_is_read_in_parts(self):
+        hit = self.library.search("whale")[0]
+        first = self.library.read(hit["id"])
+        self.assertGreater(first["parts"], 1)
+        self.assertTrue(first["text"].startswith("Chapter 1."))
+        last = self.library.read(hit["id"], 999)
+        self.assertEqual(last["part"], last["parts"])
+        self.assertTrue(all(len(p) <= 4500 for p in parts("x" * 10_000)))
+
+    def test_random_and_stats(self):
+        self.assertIsNotNone(self.library.random(rng=random.Random(1)))
+        self.assertEqual(self.library.stats()["by_language"], {"en": 2, "zh": 1, "ja": 1})
+
+
+class GutenbergTest(unittest.TestCase):
+    def test_the_licence_header_and_footer_are_cut(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "raw").mkdir()
+            (tmp / "raw" / "pg1.txt").write_text("Title: A Book\nAuthor: Someone\n*** START OF THE PROJECT GUTENBERG "
+                                                  "EBOOK A BOOK ***\nOnce upon a time.\n*** END OF THE PROJECT "
+                                                  "GUTENBERG EBOOK A BOOK ***\nLicence text")
+            library = Library(tmp / "library.db")
+            build.gutenberg([(1, "en")], library, tmp / "raw")  # already on disk: nothing is downloaded
+            doc = library.read(library.search("A Book")[0]["id"])
+            self.assertEqual(doc["text"], "Once upon a time.")
+            self.assertEqual(doc["title"], "A Book (Someone)")
+            library.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class Reader:
+    """Plays the model for the reading prompts."""
+
+    def __init__(self, surprise="NONE", question="How do whales sleep?"):
+        self.surprise, self.question, self.seen = surprise, question, []
+
+    def chat(self, messages, tools=None):
+        system = messages[0]["content"]
+        if system == KEYWORDS_PROMPT:
+            return ModelReply("WORDS: whale")
+        if system == READ_PROMPT:
+            self.seen.append(messages[1]["content"][:80])
+            return ModelReply(f"NOTE: The whale swims on through every chapter.\nCONNECTION: NONE\n"
+                              f"QUESTION: {self.question}\nSURPRISE: {self.surprise}")
+        return ModelReply("ok")
+
+
+class ReadingTest(StoreCase):
+    def setUp(self):
+        super().setUp()
+        self.library.close()
+        (self.tmp / "ws").mkdir()
+        self.model = Reader()
+        self.app = Application(self.model, workspace=self.tmp / "ws", data_dir=self.tmp / "data", body=None,
+                               vectors=False, budgets=Budgets(()), perception=False,
+                               library=self.tmp / "library.db")
+        self.clock = Clock()
+        drives = self.drives = self.app.drives
+        drives.tick_interval = 3600
+        drives.clock = self.clock
+        drives.rng = random.Random(3)
+        drives.inner.update(last_user=self.clock.t, curiosity_at=self.clock.t, integrity_at=self.clock.t,
+                            awake_since=self.clock.t)
+        self.app.start()
+
+    def tearDown(self):
+        self.app.stop()
+        super().tearDown()
+
+    def away(self, minutes):
+        self.clock.t += minutes * 60
+        self.drives.update()
+        return self.drives.regulate()
+
+    def test_alone_it_reads_keeps_a_note_and_follows_its_question(self):
+        self.drives.inner["talk"] = ["tell me about whales"]
+        self.assertNotIn("reading", self.drives.regulate())  # the user is here
+        self.assertIn("reading", self.away(15))
+        entry = self.drives.inner["readings"][-1]
+        self.assertIn("Moby Dick", entry["title"])
+        notes = [r.text for r in self.app.memory.store.recent(10) if r.text.startswith("From my reading of")]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("part 1 of", notes[0])
+        self.assertEqual(self.drives.inner["questions"], ["How do whales sleep?"])
+        self.assertEqual(self.app.identity.log.last("read")["data"]["source"], "gutenberg")
+        self.assertNotIn("reading", self.away(10))  # not again so soon
+        self.assertIn("Lately you read", self.app.identity.prompt())
+
+    def test_a_book_is_continued_part_by_part(self):
+        self.drives.inner["talk"] = ["whales"]
+        self.away(15)
+        book = self.drives.inner["readings"][-1]["id"]
+        self.assertEqual(self.drives.inner["bookmarks"], {str(book): 2})
+        self.drives.inner["questions"] = []
+        self.drives.inner["talk"] = []
+        for _ in range(12):
+            self.away(31)
+            if self.drives.inner["readings"][-1]["part"] == 2:
+                break
+        self.assertEqual(self.drives.inner["readings"][-1]["part"], 2)
+
+    def test_a_surprise_from_reading_waits_for_reflection(self):
+        self.model.surprise = "I thought whales stop swimming to sleep."
+        self.drives.inner["talk"] = ["whales"]
+        self.away(15)
+        self.assertEqual(self.drives.inner["unresolved"][-1]["path"], "reading")
+
+    def test_the_drives_may_read_but_the_library_has_nothing_to_write_with(self):
+        names = [str(getattr(c, "name", c)) for c in self.app.library.dmz.capabilities]
+        self.assertTrue(names)
+        self.assertFalse([n for n in names if any(w in n for w in ("Add", "Write", "Delete", "Store"))])
+        found = self.app.ui.request("Library.Search", {"query": "記憶"}).wait(10)
+        self.assertEqual(found.value[0]["title"], "記憶")
+
+
+if __name__ == "__main__":
+    unittest.main()

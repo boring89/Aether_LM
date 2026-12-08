@@ -24,6 +24,7 @@ TRAITS: dict[str, tuple[float, float, float, bool]] = {
     "away_before_note": (8 * 3600.0, 2 * 3600.0, 48 * 3600.0, False),
     "dreams_per_sleep": (2, 0, 5, True),
     "lessons_per_goal": (3, 1, 8, True),
+    "reading_every": (1800.0, 600.0, 4 * 3600.0, False),  # M27: how often it reads when alone
 }
 
 
@@ -95,4 +96,5 @@ def apply(drives, genome: dict) -> None:
     drives.away_before_note = genome["away_before_note"]
     drives.dreams_per_sleep = genome["dreams_per_sleep"]
     drives.lessons_per_goal = genome["lessons_per_goal"]
+    drives.reading_every = genome["reading_every"]
     drives.genome = genome

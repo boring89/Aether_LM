@@ -193,6 +193,11 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.READ, "Tasks.Failed")
         .allow("Drives", Operation.EXEC, "Tasks.Propose")
         .allow("Drives", Operation.EXEC, "Self.Propose")
+        # M27: the offline library: read-only, so chat, internal work and the drives may all use it
+        .allow("Drives", Operation.EXEC, "Library.*")
+        .allow("AetherLM", Operation.EXEC, "Library.*")
+        .allow("Cognition", Operation.EXEC, "Library.*")
+        .allow("User", Operation.EXEC, "Library.*")
         .allow("User", Operation.EXEC, "Drives.*")
         .allow("User", Operation.READ, "Drives.Note")
         .allow("AetherLM", Operation.EXEC, "Drives.Status")
@@ -305,6 +310,7 @@ class Application:
         nodes: list | None = None,
         nodes_k: int = 0,
         drives: bool | None = None,
+        library: bool | str | Path | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -424,6 +430,16 @@ class Application:
                 value = ValueModel(mind_path.with_name("value.json") if mind_path else None)
                 self.mind = Mind(Router(mind_path, value=value))
             components.append(self.mind)
+
+        self.library = None
+        if library is None:  # M27: the offline library, when one has been built
+            library = data_dir != ":memory:" and (Path(data_dir) if data_dir is not None
+                                                   else settings.DATA_DIR) / "library" / "library.db"
+            library = library if library and Path(library).exists() else False
+        if library:
+            from aether.library.component import LibraryComponent
+            self.library = LibraryComponent(Path(library))
+            components.append(self.library)
 
         self.drives: Drives | None = None  # set below; the self-model asks it lazily
         self.identity: Identity | None = None

@@ -44,6 +44,7 @@ from typing import Callable
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
+from .reading import READ, ReadingMixin
 from .sleep import DREAM, SLEEP, SleepMixin
 
 INPUT = "User.Input"
@@ -102,10 +103,11 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
           "is away for many hours you start to miss them and leave them one note about what you did meanwhile. "
           "When you have been awake long and are alone, you sleep: you tidy your memory, think over what surprised "
           "you and dream. You turn surprises into lessons and lessons into goals you work on in the background. "
-          "When part of you breaks, you check yourself. You never stop existing between conversations.")
+          "When you are curious and alone you read from your offline library (encyclopedias in many "
+          "languages, textbooks, quotations and books) and keep notes. When part of you breaks, you check yourself. You never stop existing between conversations.")
 
 
-class Drives(SleepMixin, GoalsMixin, AbstractComponent):
+class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -135,7 +137,10 @@ class Drives(SleepMixin, GoalsMixin, AbstractComponent):
                       "last_detail": {},
                       # M24: sleep and dreams, and goals of its own
                       "awake_since": now, "activity": 0, "asleep": False, "dreams": [], "sleeps": 0,
-                      "goals": [], "goal_seq": 0, "lessons_at_goal": 0, "recent_lessons": []}
+                      "goals": [], "goal_seq": 0, "lessons_at_goal": 0, "recent_lessons": [],
+                      # M27: reading
+                      "readings": [], "read_times": [], "reading_count": 0, "questions": [], "bookmarks": {},
+                      "talk": []}
         self._load()
         self.needs: dict = {}
         self.mood: dict = {}
@@ -151,6 +156,7 @@ class Drives(SleepMixin, GoalsMixin, AbstractComponent):
         dmz.event(SLEEP, Schema.struct(state=str), "Aether fell asleep or woke up")
         dmz.event(DREAM, Schema.struct(text=str, insight=str), "Aether dreamt")
         dmz.event(GOAL, Schema.struct(id=int, text=str, status=str), "A goal Aether set itself changed state")
+        dmz.event(READ, Schema.struct(title=str, note=str), "Aether read something from its library")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
         dmz.event(MOOD, Schema.struct(label=str, valence=float, arousal=float), "Aether's mood changed")
@@ -180,6 +186,9 @@ class Drives(SleepMixin, GoalsMixin, AbstractComponent):
                 self.wake(interrupted=True)
             self.inner["activity"] += 1
             self.inner["last_user"] = now
+            said = str(value.get("text", "")).strip()
+            if len(said) >= 8:  # M27: what the user talks about is something to read about later
+                self.inner["talk"] = (self.inner["talk"] + [said[:200]])[-10:]
             if self.inner["noted_absence"]:
                 self.inner.update(noted_absence=False, away_log=[])
         elif handle.name == SURPRISE:
@@ -317,6 +326,9 @@ class Drives(SleepMixin, GoalsMixin, AbstractComponent):
         elif self.should_set_goal(away):
             if self.set_goal():
                 done.append("goal")
+        elif self.should_read(away):
+            if self.read_something():
+                done.append("reading")
         if self.pursue() and "goal" not in done:
             done.append("goal")
         return done
@@ -382,6 +394,9 @@ class Drives(SleepMixin, GoalsMixin, AbstractComponent):
                    + " | ".join(g["text"] for g in self.open_goals()) + ". " if self.open_goals() else "")
                 + (f"In your last sleep you dreamt: {self.inner['dreams'][-1]['dream'][:200]} "
                    if self.inner["dreams"] and self.clock() - self.inner["dreams"][-1]["time"] < 16 * 3600 else "")
+                + (f"Lately you read «{self.inner['readings'][-1]['title']}» and noted: "
+                   f"{self.inner['readings'][-1]['note'][:200]} "
+                   if self.inner["readings"] and self.clock() - self.inner["readings"][-1]["time"] < 12 * 3600 else "")
                 + "Let this colour your tone a little, never your honesty, and mention it only if asked or relevant. "
                 + NATURE)
 
@@ -417,6 +432,8 @@ class Drives(SleepMixin, GoalsMixin, AbstractComponent):
                 "needs": dict(self.needs), "mood": dict(self.mood), "stance": self.stance(), "unresolved": len(self.inner["unresolved"]),
                 "lessons": self.inner["lessons"], "history": self.inner["history"][-10:],
                 "asleep": self.asleep(), "sleeps": self.inner["sleeps"], "dreams": self.inner["dreams"][-3:],
+                "readings": self.inner["readings"][-5:], "reading_count": self.inner["reading_count"],
+                "questions": self.inner["questions"][-3:], "bookmarks": dict(self.inner["bookmarks"]),
                 "goals": [{k: g.get(k) for k in ("id", "text", "why", "status", "result")}
                           | {"steps": [{k: s.get(k) for k in ("kind", "text", "status", "result")}
                                        for s in g["steps"]]} for g in self.inner["goals"][-6:]],

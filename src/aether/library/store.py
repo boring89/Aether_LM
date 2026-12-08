@@ -1,0 +1,157 @@
+"""Aether's library (M27): texts to read, searchable, outside the workspace.
+
+One SQLite file. Each document keeps its source, language, title, address and
+licence; its full text is stored compressed. Search uses an FTS5 index over the
+title and the first part of the text (trigram tokens, so Chinese, Japanese and
+Korean work without word segmentation). Queries shorter than three characters
+fall back to the titles.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+import sqlite3
+import threading
+import zlib
+from pathlib import Path
+
+LEAD = 1500
+PART = 3000
+
+SCHEMA = """
+create table if not exists docs(
+    id integer primary key, source text not null, lang text not null, title text not null,
+    url text, license text, chars integer not null, body blob not null,
+    unique(source, title));
+create virtual table if not exists docs_fts using fts5(title, lead, tokenize='trigram');
+create table if not exists sources(
+    name text primary key, origin text, license text, file text, bytes integer, docs integer, added real);
+"""
+
+
+def parts(text: str, size: int = PART) -> list[str]:
+    """Split at paragraph ends into pieces of about ``size`` characters."""
+    pieces, current = [], ""
+    for paragraph in text.split("\n"):
+        if current and len(current) + len(paragraph) > size:
+            pieces.append(current.strip())
+            current = ""
+        while len(paragraph) > size * 1.5:  # a wall of text without breaks
+            pieces.append(paragraph[:size])
+            paragraph = paragraph[size:]
+        current += paragraph + "\n"
+    if current.strip():
+        pieces.append(current.strip())
+    return pieces or [""]
+
+
+class Library:
+    def __init__(self, path: Path, readonly: bool = False):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        if readonly:
+            self.conn = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False, timeout=30)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=600)
+            self.conn.executescript(SCHEMA)
+            self.conn.execute("pragma journal_mode=wal")
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ------------------------------------------------------------------
+    # Writing (the builder)
+    # ------------------------------------------------------------------
+
+    def add_many(self, rows: list[tuple]) -> int:
+        """rows: (source, lang, title, url, license, text). Existing (source, title) pairs are replaced."""
+        added = 0
+        with self._lock, self.conn:
+            for source, lang, title, url, license_, text in rows:
+                old = self.conn.execute("select id from docs where source=? and title=?", (source, title)).fetchone()
+                if old:
+                    self.conn.execute("delete from docs where id=?", old)
+                    self.conn.execute("delete from docs_fts where rowid=?", old)
+                cursor = self.conn.execute(
+                    "insert into docs(source, lang, title, url, license, chars, body) values (?,?,?,?,?,?,?)",
+                    (source, lang, title, url, license_, len(text), zlib.compress(text.encode(), 6)))
+                self.conn.execute("insert into docs_fts(rowid, title, lead) values (?,?,?)",
+                                  (cursor.lastrowid, title, text[:LEAD]))
+                added += 1
+        return added
+
+    def note_source(self, name: str, origin: str, license_: str, file: str, size: int) -> None:
+        import time
+        with self._lock, self.conn:
+            count = self.conn.execute("select count(*) from docs where source=?", (name,)).fetchone()[0]
+            self.conn.execute("insert or replace into sources values (?,?,?,?,?,?,?)",
+                              (name, origin, license_, file, size, count, time.time()))
+
+    # ------------------------------------------------------------------
+    # Reading
+    # ------------------------------------------------------------------
+
+    def _brief(self, row) -> dict:
+        return {"id": row[0], "source": row[1], "lang": row[2], "title": row[3], "chars": row[4],
+                "parts": max(1, -(-row[4] // PART))}
+
+    def search(self, query: str, lang: str | None = None, limit: int = 5) -> list[dict]:
+        query = query.strip()
+        if not query:
+            return []
+        terms = [t for t in re.split(r"[\s,，。、;；:：!?！？\"'()（）「」]+", query) if t]
+        long_terms = [t for t in terms if len(t) >= 3]
+        where_lang = "and d.lang=?" if lang else ""
+        args_lang = [lang] if lang else []
+        with self._lock:
+            rows = []
+            if long_terms:
+                match = " OR ".join('"' + t.replace('"', '""') + '"' for t in long_terms[:8])
+                rows = self.conn.execute(
+                    f"select d.id, d.source, d.lang, d.title, d.chars from docs_fts f join docs d on d.id=f.rowid "
+                    f"where docs_fts match ? {where_lang} order by bm25(docs_fts, 5.0, 1.0) limit ?",
+                    [match, *args_lang, limit]).fetchall()
+            if len(rows) < limit:  # short words: titles only
+                seen = {r[0] for r in rows}
+                for term in terms[:4]:
+                    more = self.conn.execute(
+                        f"select d.id, d.source, d.lang, d.title, d.chars from docs d where d.title like ? "
+                        f"{where_lang} order by (d.title = ?) desc, length(d.title) limit ?",
+                        [f"%{term}%", *args_lang, term, limit]).fetchall()
+                    rows += [r for r in more if r[0] not in seen and not seen.add(r[0])]
+        return [self._brief(r) for r in rows[:limit]]
+
+    def read(self, doc_id: int, part: int = 1) -> dict | None:
+        with self._lock:
+            row = self.conn.execute("select id, source, lang, title, chars, url, license, body from docs where id=?",
+                                    (doc_id,)).fetchone()
+        if row is None:
+            return None
+        pieces = parts(zlib.decompress(row[7]).decode())
+        part = max(1, min(part, len(pieces)))
+        return {**self._brief(row[:5]), "parts": len(pieces), "part": part, "url": row[5], "license": row[6],
+                "text": pieces[part - 1]}
+
+    def random(self, lang: str | None = None, min_chars: int = 2000, rng: random.Random | None = None) -> dict | None:
+        rng = rng or random.Random()
+        with self._lock:
+            top = self.conn.execute("select max(id) from docs").fetchone()[0]
+            if not top:
+                return None
+            for _ in range(30):
+                row = self.conn.execute(
+                    "select id, source, lang, title, chars from docs where id>=? and chars>=?"
+                    + (" and lang=?" if lang else "") + " order by id limit 1",
+                    [rng.randint(1, top), min_chars, *([lang] if lang else [])]).fetchone()
+                if row:
+                    return self._brief(row)
+        return None
+
+    def stats(self) -> dict:
+        with self._lock:
+            by_lang = dict(self.conn.execute("select lang, count(*) from docs group by lang").fetchall())
+            sources = [dict(zip(("name", "origin", "license", "file", "bytes", "docs"), r[:6]))
+                       for r in self.conn.execute("select * from sources order by name")]
+        return {"documents": sum(by_lang.values()), "by_language": by_lang, "sources": sources}

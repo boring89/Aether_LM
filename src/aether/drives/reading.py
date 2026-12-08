@@ -1,0 +1,151 @@
+"""Reading (M27): a curious Aether, left alone, reads.
+
+Every so often (``reading_every``, 30 min by default; at most ``readings_per_day``), when the
+user is away, Aether is awake and not busy reflecting, it picks something to read:
+
+- a question it asked itself in an earlier reading (following its curiosity),
+- the next part of a book it is in the middle of,
+- something about a goal it set, a lesson, a dream's insight, or what the user talked about,
+- or, now and then, a random page (wandering: what nobody would have chosen for it).
+
+The model turns a topic into search words, reads one part (about 3000 characters) and writes
+what it learned, a connection to what it already knows, a question, and a surprise if any.
+The note goes into long-term memory (so it can be recalled and dreamt about), a question becomes
+the next thing to look up, and a surprise joins the unresolved ones for reflection.
+
+Everything goes through the core as ``Drives``: ``Library.*`` (read-only, offline) and ``Memory.Store``.
+"""
+
+from __future__ import annotations
+
+import re
+
+READ = "Drives.Read"
+
+KEYWORDS_PROMPT = """Give search words for looking this up in an encyclopedia. Write one line:
+WORDS: <one to three short keywords or names, in the language most likely to find it>"""
+
+READ_PROMPT = """You are Aether, reading on your own because you are curious. Below is part of a text from your
+library. Read it, then write exactly these four lines (in English or in the text's language):
+NOTE: <two or three sentences: what you learned, self-contained, faithful to the text>
+CONNECTION: <how it connects to something you know or have experienced; or NONE>
+QUESTION: <one thing you now want to know, as a short topic to look up; or NONE>
+SURPRISE: <something here that contradicts what you believed; or NONE>
+Do not invent anything that is not in the text."""
+
+
+class ReadingMixin:
+    """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.rng``, ``self._did``."""
+
+    reading_every = 1800.0
+    readings_per_day = 24
+
+    def _clean(self, text: str) -> str:
+        return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+
+    def should_read(self, away: float) -> bool:
+        if self.model is None or self.asleep() or away < self.idle_before_reflecting:
+            return False
+        if self.needs.get("curiosity", 0) >= 0.6 and self.inner["unresolved"]:
+            return False  # think over what happened first
+        day = [t for t in self.inner["read_times"] if self.clock() - t < 86400]
+        if len(day) >= self.readings_per_day:
+            return False
+        return (self.clock() - (self.inner["read_times"][-1] if self.inner["read_times"] else 0.0)
+                >= self.reading_every) and self._can("Library.Search")
+
+    def _topic(self) -> tuple[str, str]:
+        """(why, topic). Questions and books first; then goals, lessons, dreams and talk; sometimes wander."""
+        choices: list[tuple[str, str, float]] = []
+        if self.inner["questions"]:
+            choices.append(("my own question", self.inner["questions"][-1], 3.0))
+        if self.inner["bookmarks"]:
+            choices.append(("a book I am reading", "", 2.0))
+        for goal in [g for g in self.inner["goals"] if g["status"] == "active"][:1]:
+            choices.append(("my goal", goal["text"], 1.5))
+        if self.inner["recent_lessons"]:
+            choices.append(("a lesson", self.rng.choice(self.inner["recent_lessons"][-5:]), 1.0))
+        insights = [d["insight"] for d in self.inner["dreams"] if d.get("insight")]
+        if insights:
+            choices.append(("a dream", insights[-1], 1.0))
+        if self.inner["talk"]:
+            choices.append(("what we talked about", self.rng.choice(self.inner["talk"][-5:]), 1.5))
+        choices.append(("wandering", "", 1.0))
+        why, topic, _ = self.rng.choices(choices, weights=[c[2] for c in choices])[0]
+        return why, topic
+
+    def _find(self, topic: str) -> dict | None:
+        try:
+            reply = self.model.chat([{"role": "system", "content": KEYWORDS_PROMPT},
+                                     {"role": "user", "content": topic[:400]}])
+            words = re.search(r"WORDS:\s*(.+)", self._clean(reply.content))
+        except Exception:  # noqa: BLE001
+            return None
+        query = (words.group(1) if words else topic)[:80]
+        read = {r["id"] for r in self.inner["readings"]}
+        found = self.request("Library.Search", {"query": query, "limit": 8}).wait(30)
+        hits = [h for h in (found.value or []) if h["id"] not in read] if found.ok else []
+        return hits[0] if hits else None
+
+    def read_something(self) -> dict | None:
+        why, topic = self._topic()
+        doc, part = None, 1
+        if why == "a book I am reading":
+            doc_id, part = next(iter(self.inner["bookmarks"].items()))
+            doc, part = {"id": int(doc_id)}, part
+        elif topic:
+            doc = self._find(topic)
+            if why == "my own question":
+                self.inner["questions"].pop()  # looked up, found or not
+        if doc is None:
+            why = "wandering"
+            found = self.request("Library.Random", {}).wait(30)
+            doc = found.value if found.ok else None
+        if doc is None:
+            return None
+        result = self.request("Library.Read", {"id": doc["id"], "part": part}).wait(30)
+        if not result.ok:
+            self.inner["bookmarks"].pop(str(doc["id"]), None)
+            return None
+        text = result.value
+        try:
+            reply = self.model.chat([{"role": "system", "content": READ_PROMPT},
+                                     {"role": "user", "content": f"{text['title']} (part {text['part']} of "
+                                                                 f"{text['parts']})\n\n{text['text']}"}])
+        except Exception:  # noqa: BLE001 - no model now
+            return None
+        answer = self._clean(reply.content)
+        field = lambda name: (re.search(rf"{name}:\s*(.+)", answer).group(1).strip()
+                              if re.search(rf"{name}:\s*(.+)", answer) else "")
+        none = lambda value: value if value and value.strip(" .").upper() != "NONE" else ""
+        note, connection, question, surprise = (none(field(n)) for n in ("NOTE", "CONNECTION", "QUESTION", "SURPRISE"))
+        if not note:
+            return None
+        where = f"«{text['title']}»" + (f", part {text['part']} of {text['parts']}" if text["parts"] > 1 else "")
+        self.request("Memory.Store", {"text": f"From my reading of {where} ({text['source']}): {note}"
+                                              + (f" It reminds me: {connection}" if connection else ""),
+                                      "kind": "note", "importance": 0.4}).wait(30)
+        if question:
+            self.inner["questions"] = (self.inner["questions"] + [question[:200]])[-10:]
+        if surprise:
+            self.inner["unresolved"] = (self.inner["unresolved"] + [{
+                "text": f"reading {text['title']}: {surprise[:160]}", "path": "reading", "predicted": 0.5,
+                "reward": -0.5}])[-12:]
+            self.inner["curiosity"] = min(1.0, self.inner["curiosity"] + 0.1)
+        self.inner["curiosity"] *= 0.8  # reading answers some of it
+        if text["parts"] > 1 and text["part"] < text["parts"] and text["source"] == "gutenberg":
+            self.inner["bookmarks"] = {str(text["id"]): text["part"] + 1}  # one book at a time
+        elif str(text["id"]) in self.inner["bookmarks"]:
+            self.inner["bookmarks"].pop(str(text["id"]))
+        entry = {"time": self.clock(), "id": text["id"], "title": text["title"], "lang": text["lang"],
+                 "part": text["part"], "why": why, "note": note[:400], "question": question[:200],
+                 "surprise": surprise[:200]}
+        self.inner["readings"] = (self.inner["readings"] + [entry])[-30:]
+        self.inner["read_times"] = (self.inner["read_times"] + [self.clock()])[-60:]
+        self.inner["reading_count"] += 1
+        if self.record:
+            self.record("read", {"title": text["title"][:120], "lang": text["lang"], "source": text["source"],
+                                 "part": text["part"], "why": why, "question": question[:120]})
+        self._emit(READ, {"title": text["title"][:200], "note": note[:300]})
+        self._did("reading", f"read {where}", away=True)
+        return entry

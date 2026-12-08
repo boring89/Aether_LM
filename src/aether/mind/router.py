@@ -32,11 +32,11 @@ from .experts import EXPERTS, Expert
 GROUPS: dict[str, tuple[str, ...] | None] = {
     "chat": (),
     "time": (),
-    "recall": ("Memory.Search", "Memory.Timeline"),
+    "recall": ("Memory.Search", "Memory.Timeline", "Library."),
     "remember": ("Memory.",),
     "files": ("FileSystem.", "Perception."),
     "screen": ("Body.", "Eye.", "Screen."),
-    "web": ("Network.", "Memory.Store"),
+    "web": ("Network.", "Memory.Store", "Library."),
     "system": ("Habitat.", "VM.", "Tasks.", "Network.Status", "Perception.Stats"),
     "reason": None,
 }
