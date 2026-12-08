@@ -109,6 +109,7 @@ class Router:
         self.value_experience = value_experience
         self.confidence = confidence
         self.expert_confidence = expert_confidence
+        self.explicit_floor = 0.1  # M26: an explicit command needs only some support from the intent module
         self.experts = experts if experts is not None else EXPERTS
         self.stats = Stats()
         self._lock = threading.Lock()
@@ -166,6 +167,14 @@ class Router:
                     plan = expert.plan(text)
                     if plan is not None:
                         route = Route(intent, confidence, probs, (), 0, 0, plan.as_dict())
+                        path = "expert"
+                        break
+        if route is None:  # M26: an explicit command is taken even when the intent module is unsure
+            for expert in self.experts.values():
+                if expert.explicit and probs.get(expert.intent, 0.0) >= self.explicit_floor:
+                    plan = expert.plan(text)
+                    if plan is not None:
+                        route = Route(expert.intent, confidence, probs, (), 0, 0, plan.as_dict())
                         path = "expert"
                         break
         if route is None and confidence >= self.confidence and GROUPS.get(intent) is not None:

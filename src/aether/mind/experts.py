@@ -52,6 +52,9 @@ class Expert:
     name = ""
     intent = ""
     min_confidence = 0.5
+    # M26: an expert whose parser only accepts explicit commands (anchored, with the command word) may
+    # take a request the intent module is unsure about; a long sentence can dilute the intent features
+    explicit = False
 
     def plan(self, text: str) -> Plan | None:
         raise NotImplementedError
@@ -114,6 +117,7 @@ class ReadFileExpert(Expert):
 
 class RememberExpert(Expert):
     name, intent = "remember", "remember"
+    explicit = True  # "remember …" / 「請記住…」 at the start of the message
 
     def plan(self, text):
         match = _REMEMBER.match(text)
