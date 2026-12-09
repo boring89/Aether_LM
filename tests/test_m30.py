@@ -682,8 +682,22 @@ class SelfReportTest(Base):
             return ModelReply("<think>x</think>有，我今天解了一題數論謎題。")
         self.model.chat = chat
         self.assertEqual(self.check(asked, "還沒，今天還沒解數論謎題。"), "有，我今天解了一題數論謎題。")
-        self.assertIn("played: puzzle", second[0][-1]["content"])  # its own record is put before it
-        self.assertEqual(second[0][-2], {"role": "assistant", "content": "還沒，今天還沒解數論謎題。"})
+        self.assertIn("played: puzzle", second[0][0]["content"])  # its own record is put before it
+        self.assertEqual(second[0][-1]["content"], asked)  # answered afresh: the wrong draft is not shown
+        self.assertNotIn("還沒", str(second[0]))
+
+    def test_the_record_about_a_question_comes_before_the_answer(self):
+        self.drives._did("play", "played: puzzle (我解了一題數論謎題，答對了。)")
+        self.drives._did("quiz", "quizzed myself on Tide: I remembered")
+        self.drives._did("reading", "read 《Tide》")
+        lm = self.app.lm
+        lm._self_cache = None
+        note = lm._on_record("[Claude, a visitor and not your user, says:] 你剛剛的小考考得怎樣？")
+        self.assertIn("quizzed myself on Tide: I remembered", note)
+        self.assertNotIn("puzzle", note)
+        self.assertIn("答對了", lm._on_record("你今天解過謎題嗎？"))
+        self.assertIn("you read 1 text", lm._on_record("你今天讀了什麼？"))
+        self.assertEqual(lm._on_record("你喜歡下雨嗎？"), "")
 
     def test_other_replies_are_left_alone(self):
         self.drives._did("play", "played: puzzle")

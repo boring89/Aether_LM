@@ -303,7 +303,8 @@ class AetherLM(AbstractComponent):
                             + ". Answer truthfully from this, in the user's language.]"}
 
         recalled = "\n\n".join(part for part in (self.who_am_i(),
-                                                  self.recall(text, route["retrieve"] if route else None)) if part)
+                                                  self.recall(text, route["retrieve"] if route else None),
+                                                  self._on_record(text)) if part)
         if recalled:
             # Many chat templates (Qwen's included) accept one system message, first.
             if messages and messages[0]["role"] == "system":
@@ -328,21 +329,39 @@ class AetherLM(AbstractComponent):
         self.memory.add_assistant(result.text)
         return result.text
 
+    def _record_about(self, text: str) -> list[str]:
+        """The entries of Aether's own record of what it did that are about what ``text`` asks."""
+        did = DOINGS.search(self.who_am_i() or "")
+        if not did:
+            return []
+        asked = VISITOR_TAG.sub("", text)
+        marks = [mark for topic, group in TOPICS if topic.search(asked) for mark in group]
+        entries = re.split(r";\s+(?=\d\d-\d\d \d\d:\d\d |and you read )", did.group(0).split("): ", 1)[-1])
+        return [entry.rstrip(".") for entry in entries if any(mark in entry for mark in marks)]
+
+    def _on_record(self, text: str) -> str:
+        """Put the part of its own record that a question is about right before the answer: a 9B model
+        passed over it in the middle of a long self-model (12-09)."""
+        found = self._record_about(text)
+        return ("About what you are asked now, your own record of what you did says: " + "; ".join(found)
+                + ". Answer from it.") if found else ""
+
     def _check_self_report(self, text: str, reply: str, messages: list[dict]) -> str | None:
-        """A second look when the reply denies doing something that Aether's own list says it did; the
-        new reply, or None to keep the first."""
+        """A second answer when the first denies doing something that Aether's own record says it did; the
+        new reply, or None to keep the first. The first is not shown again: shown it, the model apologised
+        for an answer the person had never seen (12-09)."""
         if not reply or not DENIES.search(reply):
             return None
-        did = DOINGS.search(self.who_am_i() or "")
-        asked = VISITOR_TAG.sub("", text)
-        if not did or not any(topic.search(asked) and any(mark in did.group(0) for mark in marks)
-                              for topic, marks in TOPICS):
+        found = self._record_about(text)
+        if not found:
             return None
-        again = [*messages, {"role": "assistant", "content": reply}, {"role": "user", "content": (
-            "[A check you make yourself, not a message from anyone. Your own record says: " + did.group(0)
-            + " Compare your answer above with it. If the answer denies something this record shows you did, "
-            "answer the last message again, correctly; if the answer was right, repeat it. Same language, "
-            "brief, and do not mention this check.]")}]
+        again = [dict(m) for m in messages]
+        note = ("Before you answer: your own record shows that you did this: " + "; ".join(found)
+                + ". Your answer must agree with it; do not say you have not done it.")
+        if again and again[0]["role"] == "system":
+            again[0]["content"] = f"{again[0]['content']}\n\n{note}"
+        else:
+            again.insert(0, {"role": "system", "content": note})
         try:
             second = self.loop.model.chat(again)
         except ModelError:
@@ -350,7 +369,7 @@ class AetherLM(AbstractComponent):
         better = re.sub(r"<think>.*?</think>", "", second.content or "", flags=re.S).strip()
         if not better or better == reply.strip():
             return None
-        self.log.info("looked again at a self-report: %r -> %r", reply[:80], better[:80])
+        self.log.warning("looked again at a self-report: %r -> %r", reply[:80], better[:80])
         return better
 
     # ------------------------------------------------------------------
