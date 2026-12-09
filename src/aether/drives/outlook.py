@@ -71,6 +71,11 @@ class OutlookMixin:
         # musing over what the subconscious found
         waiting = (self.inner.get("subconscious") or {}).get("incubating") or []
         row("muse", last.get("muse", 0.0) + self.muse_every, "" if waiting else "nothing incubating yet")
+        # M28: the garden, pictures, drawing (only when their components are on)
+        for what, every, capability in (("tend", self.tend_every, "Garden.Visit"), ("look", self.look_every, "Sight.Pick"),
+                                        ("draw", self.draw_every, "Sight.Render")):
+            if self._can(capability):
+                row(what, last.get(what, 0.0) + every)
         # writing
         since_letter = max(last.get("letter", 0.0), self.inner["last_user"])
         row("letter", last.get("letter", 0.0) + self.letter_every,

@@ -1,0 +1,202 @@
+"""A small garden to look after (M28): a world that changes whether or not Aether is there.
+
+A 6×4 plot. Each bed holds nothing, a seed, a sprout, a plant in flower, a plant gone to seed, or a dead
+plant; it has water and weeds. The weather comes and goes day by day (seeded, so the same history
+replays). Time runs on the real clock, one step for every six hours passed, so what Aether does today
+shows up days later: a bed watered before a dry spell lives; a bed left to weeds chokes; a plant left to
+seed sows its neighbours.
+
+Aether visits (``state``, and a picture: ``drawing``), and may do up to three things a visit: ``plant``,
+``water``, ``weed`` or ``harvest`` a bed. Nothing here calls a model.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import time
+from pathlib import Path
+
+COLS, ROWS = 6, 4
+STEP = 6 * 3600.0
+STAGES = ("empty", "seed", "sprout", "flowering", "seeding", "dead")
+SPECIES = {"sunflower": "#e8b923", "poppy": "#d7263d", "lavender": "#8e6cc4", "bean": "#4a9d3f"}
+WEATHER = ("sunny", "cloudy", "rain", "dry wind")
+ACTIONS = ("plant", "water", "weed", "harvest")
+
+
+def _empty_bed() -> dict:
+    return {"stage": "empty", "species": "", "age": 0, "water": 0.5, "weeds": 0.0, "health": 1.0}
+
+
+class Garden:
+    def __init__(self, path: Path | None, clock=time.time, seed: int = 28):
+        self.path, self.clock = (Path(path) if path else None), clock
+        self.state = None
+        if self.path and self.path.exists():
+            try:
+                self.state = json.loads(self.path.read_text())
+            except (OSError, ValueError):
+                self.state = None
+        if self.state is None:
+            self.state = {"seed": seed, "steps": 0, "started": self.clock(), "weather": "sunny",
+                          "beds": [_empty_bed() for _ in range(COLS * ROWS)], "events": [], "harvested": 0,
+                          "visits": 0}
+            beds = self.state["beds"]
+            for index, species in ((7, "sunflower"), (8, "poppy"), (15, "bean")):
+                beds[index].update(stage="sprout", species=species, age=2)
+
+    # ------------------------------------------------------------------ time
+
+    def _rng(self, step: int) -> random.Random:
+        return random.Random(self.state["seed"] * 100003 + step)
+
+    def advance(self) -> list[str]:
+        """Run the world up to now; what happened, in words."""
+        due = int((self.clock() - self.state["started"]) // STEP)
+        happened: list[str] = []
+        while self.state["steps"] < due:
+            happened += self._step()
+        if happened:
+            self.state["events"] = (self.state["events"] + happened)[-60:]
+        self.save()
+        return happened
+
+    def _step(self) -> list[str]:
+        step = self.state["steps"] = self.state["steps"] + 1
+        rng = self._rng(step)
+        notes: list[str] = []
+        if step % 4 == 0:  # a new day's weather
+            previous = self.state["weather"]
+            weather = previous if rng.random() < 0.55 else rng.choice(WEATHER)
+            self.state["weather"] = weather
+            if weather != previous:
+                notes.append(f"day {step // 4}: the weather turned {weather}")
+        weather = self.state["weather"]
+        beds = self.state["beds"]
+        for index, bed in enumerate(beds):
+            bed["water"] = min(1.0, max(0.0, bed["water"] + {"rain": 0.15, "cloudy": -0.02, "sunny": -0.05,
+                                                                 "dry wind": -0.1}[weather]))
+            bed["weeds"] = min(1.0, bed["weeds"] + rng.uniform(0.0, 0.035) + (0.01 if weather == "rain" else 0.0))
+            if bed["stage"] in ("empty", "dead"):
+                continue
+            thirst, choked = bed["water"] < 0.15, bed["weeds"] > 0.7
+            drowned = bed["water"] > 0.95 and weather == "rain" and bed["stage"] in ("seed", "sprout")
+            stress = (0.12 if thirst else 0.0) + (0.06 if choked else 0.0) + (0.04 if drowned else 0.0)
+            bed["health"] = round(min(1.0, max(0.0, bed["health"] - stress + (0.08 if not stress else 0.0))), 3)
+            if bed["health"] <= 0.0:
+                bed["stage"] = "dead"
+                cause = "of thirst" if thirst else "among the weeds" if choked else "in waterlogged soil"
+                notes.append(f"bed {index} ({bed['species']}) died {cause}")
+                continue
+            bed["age"] += 1
+            stage = bed["stage"]
+            if stage == "seed" and bed["age"] >= 3 and bed["water"] > 0.2:
+                bed["stage"] = "sprout"
+                notes.append(f"bed {index}: the {bed['species']} came up")
+            elif stage == "sprout" and bed["age"] >= 10 and bed["health"] > 0.5:
+                bed["stage"] = "flowering"
+                notes.append(f"bed {index}: the {bed['species']} is in flower")
+            elif stage == "flowering" and bed["age"] >= 22:
+                bed["stage"] = "seeding"
+                notes.append(f"bed {index}: the {bed['species']} went to seed")
+            elif stage == "seeding":
+                neighbours = [n for n in self._neighbours(index) if beds[n]["stage"] == "empty"]
+                if neighbours and rng.random() < 0.15:
+                    n = rng.choice(neighbours)
+                    beds[n].update(stage="seed", species=bed["species"], age=0, health=1.0)
+                    notes.append(f"bed {n}: the {bed['species']} from bed {index} sowed itself")
+                if bed["age"] >= 34:
+                    bed["stage"] = "dead"
+                    notes.append(f"bed {index}: the {bed['species']} withered, its season over")
+        return notes
+
+    @staticmethod
+    def _neighbours(index: int) -> list[int]:
+        col, row = index % COLS, index // COLS
+        return [r * COLS + c for c, r in ((col - 1, row), (col + 1, row), (col, row - 1), (col, row + 1))
+                if 0 <= c < COLS and 0 <= r < ROWS]
+
+    # ------------------------------------------------------------------ Aether's hands
+
+    def act(self, action: str, bed: int, species: str = "") -> str:
+        if action not in ACTIONS:
+            raise ValueError(f"unknown action {action!r}; one of {', '.join(ACTIONS)}")
+        if not 0 <= int(bed) < COLS * ROWS:
+            raise ValueError(f"no bed {bed}; beds are 0..{COLS * ROWS - 1}")
+        b = self.state["beds"][int(bed)]
+        if action == "plant":
+            species = species if species in SPECIES else ""
+            if not species:
+                raise ValueError(f"plant what? one of {', '.join(SPECIES)}")
+            if b["stage"] not in ("empty", "dead"):
+                return f"bed {bed} is not free ({b['stage']} {b['species']})"
+            b.update(stage="seed", species=species, age=0, health=1.0)
+            done = f"planted {species} in bed {bed}"
+        elif action == "water":
+            b["water"] = min(1.0, b["water"] + 0.4)
+            done = f"watered bed {bed}"
+        elif action == "weed":
+            b["weeds"] = 0.0
+            done = f"weeded bed {bed}"
+        else:
+            if b["stage"] not in ("flowering", "seeding", "dead"):
+                return f"nothing to harvest in bed {bed}"
+            if b["stage"] != "dead":
+                self.state["harvested"] += 1
+            b.update(_empty_bed() | {"water": b["water"], "weeds": b["weeds"]})
+            done = f"cleared bed {bed}"
+        self.state["events"] = (self.state["events"] + [f"Aether {done}"])[-60:]
+        self.save()
+        return done
+
+    # ------------------------------------------------------------------ looking at it
+
+    def describe(self) -> dict:
+        beds = self.state["beds"]
+        counts: dict[str, int] = {}
+        for bed in beds:
+            if bed["stage"] != "empty":
+                key = f"{bed['stage']} {bed['species']}".strip()
+                counts[key] = counts.get(key, 0) + 1
+        needs = [i for i, b in enumerate(beds) if b["stage"] not in ("empty", "dead")
+                 and (b["water"] < 0.25 or b["weeds"] > 0.5)]
+        return {"day": self.state["steps"] // 4, "weather": self.state["weather"], "plants": counts,
+                "harvested": self.state["harvested"],
+                "beds": [{"bed": i, "stage": b["stage"], "species": b["species"], "water": round(b["water"], 2),
+                          "weeds": round(b["weeds"], 2), "health": round(b["health"], 2)}
+                         for i, b in enumerate(beds) if b["stage"] != "empty" or b["weeds"] > 0.5],
+                "needs_care": needs, "recent": self.state["events"][-8:]}
+
+    def drawing(self) -> str:
+        """The garden as drawing commands for ``Sight.Render`` (600×400)."""
+        sky = {"sunny": "#9fd3f2", "cloudy": "#b8c2cc", "rain": "#7d8a99", "dry wind": "#e6d3a3"}
+        lines = [f"@bg {sky[self.state['weather']]}", "@rect 0 120 600 280 #7a5230"]
+        if self.state["weather"] == "sunny":
+            lines.append("@circle 540 50 28 #ffd23f")
+        for i, b in enumerate(self.state["beds"]):
+            x, y = 50 + (i % COLS) * 100, 160 + (i // COLS) * 62
+            soil = "#5d3b1e" if b["water"] > 0.3 else "#a07850"
+            lines.append(f"@rect {x - 40} {y - 22} 80 48 {soil}")
+            for k in range(int(b["weeds"] * 6)):
+                lines.append(f"@line {x - 34 + k * 13} {y + 24} {x - 30 + k * 13} {y + 10} 2 #6b8e23")
+            colour = SPECIES.get(b["species"], "#888888")
+            if b["stage"] == "seed":
+                lines.append(f"@circle {x} {y + 12} 3 #3b2a14")
+            elif b["stage"] == "sprout":
+                lines += [f"@line {x} {y + 20} {x} {y} 3 #3c8d2f", f"@ellipse {x + 6} {y + 2} 7 4 #3c8d2f"]
+            elif b["stage"] in ("flowering", "seeding"):
+                lines += [f"@line {x} {y + 22} {x} {y - 12} 4 #2e7d32",
+                          f"@circle {x} {y - 16} {10 if b['stage'] == 'flowering' else 6} "
+                          f"{colour if b['stage'] == 'flowering' else '#8d6e63'}"]
+            elif b["stage"] == "dead":
+                lines.append(f"@line {x - 10} {y + 20} {x + 8} {y - 4} 3 #6d5d4b")
+        lines.append(f"@text 12 12 20 #222222 day {self.state['steps'] // 4}, {self.state['weather']}")
+        return "\n".join(lines)
+
+    def save(self) -> None:
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.state))
+            tmp.replace(self.path)

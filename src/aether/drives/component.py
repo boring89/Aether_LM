@@ -48,6 +48,7 @@ from .making import MADE, MakingMixin
 from .outlook import OutlookMixin
 from .play import PLAYED, PlayMixin
 from .quiz import QUIZZED, QuizMixin
+from .sight import SightMixin
 from .subconscious import MUSED, SubconsciousMixin
 from .reading import READ, ReadingMixin
 from .sleep import DREAM, SLEEP, SleepMixin
@@ -113,7 +114,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
           "languages, textbooks, quotations and books) and keep notes. When part of you breaks, you check yourself. You never stop existing between conversations.")
 
 
-class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
+class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
              SubconsciousMixin, OutlookMixin,
              AbstractComponent):
     name = "Drives"
@@ -388,6 +389,15 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         elif self.should_muse(away):
             if self.muse():
                 done.append("muse")
+        elif self.should_tend(away):  # M28, only with AETHER_SIGHT=1
+            if self.tend_garden():
+                done.append("tend")
+        elif self.should_look(away):
+            if self.look_at_something():
+                done.append("look")
+        elif self.should_draw(away):
+            if self.draw_something():
+                done.append("draw")
         elif self.should_read(away):
             if self.read_something():
                 done.append("reading")

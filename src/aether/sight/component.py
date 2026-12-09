@@ -1,0 +1,162 @@
+"""The Sight component (M28): two layers of vision over the image library and Aether's own drawings.
+
+- ``Sight.Pick``: a picture from the library not looked at yet.
+- ``Sight.Look``: the reflex layer, Apple's Vision on the device in about 0.3 s, no language model: labels,
+  where the eye goes, faces, any text, and how new the picture is to Aether.
+- ``Sight.See``: the understanding layer, the language model's vision projector: a glance at the whole
+  picture (384 px) and a closer look at up to two regions the reflex layer picked (``boxes``).
+- ``Sight.Render``: drawing commands (``@line``, ``@ellipse``, ...; see ``vision.swift``) into a picture
+  in ``drawings/``.
+
+Only pictures inside the library and the drawings folder can be opened: an id, or a drawing's name.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from ..core import AbstractComponent, Result, Schema
+from ..security import Risk
+from .library import ImageLibrary
+
+BOX = Schema.struct(x=float, y=float, w=float, h=float)
+
+
+class SightComponent(AbstractComponent):
+    name = "Sight"
+    hang_timeout = 300.0
+
+    def __init__(self, library_root: Path, drawings: Path, vision=None, eyes=None):
+        super().__init__()
+        self.library_root, self.drawings = Path(library_root), Path(drawings)
+        self.vision, self.eyes = vision, eyes  # VisionKit (reflex) and VisionModel (understanding)
+        self.library: ImageLibrary | None = None
+        self._seq = threading.Lock()
+
+    def define(self, dmz):
+        dmz.capability("Sight.Pick", Schema.struct(about=Schema(str, optional=True)),
+                       "A picture from Aether's image library that it has not looked at yet", Risk.LOW)
+        target = dict(id=Schema(int, optional=True, description="A picture of the library"),
+                      drawing=Schema(str, optional=True, description="One of Aether's drawings, by name"))
+        dmz.capability("Sight.Look", Schema.struct(**target),
+                       "The reflex layer of vision (on-device, no language model)", Risk.LOW)
+        dmz.capability("Sight.See", Schema.struct(
+            **target, question=Schema(str, optional=True),
+            boxes=Schema(list, optional=True, description="Up to two regions to look at closer")),
+            "Look at a picture with the language model's eyes", Risk.LOW)
+        dmz.capability("Sight.Render", Schema.struct(commands=str, name=Schema(str, optional=True)),
+                       "Turn drawing commands into a picture among Aether's drawings", Risk.LOW)
+        dmz.capability("Sight.Stats", None, "What the image library holds", Risk.LOW)
+
+    def on_initialize(self):
+        self.library = ImageLibrary(self.library_root)
+        self.drawings.mkdir(parents=True, exist_ok=True)
+        if self.vision is None:
+            from ..perception.vision import VisionKit
+            self.vision = VisionKit()
+        if self.eyes is None:
+            from ..perception.vlm import VisionModel
+            self.eyes = VisionModel(timeout=180.0)
+
+    def on_stop(self):
+        if self.library is not None:
+            self.library.close()
+
+    def _path(self, params) -> tuple[Path, dict | None]:
+        if params.get("id") is not None:
+            entry = self.library.get(int(params["id"]))
+            if entry is None:
+                raise LookupError(f"no picture {params['id']}")
+            return Path(entry["path"]), entry
+        name = Path(str(params.get("drawing") or "")).name  # a name, never a path
+        path = self.drawings / name
+        if not name or not path.is_file():
+            raise LookupError(f"no drawing {name!r}")
+        return path, None
+
+    def on_request(self, name, params):
+        if name == "Sight.Pick":
+            entry = self.library.pick(query=str(params.get("about") or ""))
+            return Result.completed(source=self.name, value=entry) if entry else self.reject("NOT_FOUND", "nothing new")
+        if name == "Sight.Stats":
+            return Result.completed(source=self.name, value=self.library.stats())
+        if name == "Sight.Render":
+            commands = "\n".join(line for line in str(params["commands"]).splitlines()[:3000] if line.startswith("@"))
+            if not commands:
+                return self.reject("INVALID_TYPE", "no drawing commands (lines starting with @)")
+            stem = "".join(c for c in str(params.get("name") or "") if c.isalnum() or c in "-_")[:40] or "drawing"
+            out = self.drawings / f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}.png"
+            self.vision.render(commands, out, 600, 400, 14)
+            return Result.completed(source=self.name, value={"drawing": out.name})
+        try:
+            path, entry = self._path(params)
+        except LookupError as exc:
+            return self.reject("NOT_FOUND", str(exc))
+        if name == "Sight.Look":
+            seen = self.vision.look(path)
+            vector = seen.pop("featureprint", [])
+            if entry is not None:
+                seen["novelty"] = self.library.novelty(vector, exclude=entry["id"])
+                self.library.mark_looked(entry["id"], vector)
+            return Result.completed(source=self.name, value=seen)
+        if name == "Sight.See":
+            if not self.eyes.available():
+                return self.reject("UNAVAILABLE", "the model server has no vision projector")
+            question = str(params.get("question") or "What do you see? Two sentences.")
+            with tempfile.TemporaryDirectory() as tmp:
+                whole = self.vision.crop(path, Path(tmp) / "whole.png", max_side=384)
+                answer = {"glance": self.eyes.describe(whole, question)}
+                closer = []
+                for index, box in enumerate((params.get("boxes") or [])[:2]):
+                    part = self.vision.crop(path, Path(tmp) / f"part{index}.png",
+                                            (box["x"], box["y"], box["w"], box["h"]), max_side=384)
+                    closer.append(self.eyes.describe(part, "A closer look at one part of the picture. What is "
+                                                           "here? One sentence."))
+                answer["closer"] = closer
+            return Result.completed(source=self.name, value=answer)
+        return super().on_request(name, params)
+
+
+class GardenComponent(AbstractComponent):
+    """The garden (M28): ``Garden.Visit`` runs it up to now and tells how it is; ``Garden.Tend`` does one thing
+    to one bed; ``Garden.Drawing`` gives it as drawing commands for ``Sight.Render``."""
+
+    name = "Garden"
+
+    def __init__(self, path: Path, clock=time.time):
+        super().__init__()
+        self.path, self.clock = Path(path), clock
+        self.garden = None
+
+    def define(self, dmz):
+        from .garden import ACTIONS, SPECIES
+        dmz.capability("Garden.Visit", None, "Go and see the garden: what grew, what died, what needs care", Risk.LOW)
+        dmz.capability("Garden.Tend", Schema.struct(
+            action=Schema(str, description=" | ".join(ACTIONS)), bed=Schema(int, minimum=0, maximum=23),
+            species=Schema(str, optional=True, description="To plant: " + ", ".join(SPECIES))),
+            "Do one thing to one bed of the garden", Risk.LOW)
+        dmz.capability("Garden.Drawing", None, "The garden as drawing commands", Risk.LOW)
+
+    def on_initialize(self):
+        from .garden import Garden
+        self.garden = Garden(self.path, clock=self.clock)
+
+    def on_request(self, name, params):
+        if name == "Garden.Visit":
+            happened = self.garden.advance()
+            self.garden.state["visits"] += 1
+            self.garden.save()
+            return Result.completed(source=self.name, value={**self.garden.describe(), "since_last_visit": happened})
+        if name == "Garden.Tend":
+            self.garden.advance()
+            try:
+                done = self.garden.act(str(params["action"]), int(params["bed"]), str(params.get("species") or ""))
+            except ValueError as exc:
+                return self.reject("INVALID_TYPE", str(exc))
+            return Result.completed(source=self.name, value=done)
+        if name == "Garden.Drawing":
+            return Result.completed(source=self.name, value=self.garden.drawing())
+        return super().on_request(name, params)

@@ -55,6 +55,9 @@ MODELS_DIR = Path(os.environ.get("AETHER_MODELS_DIR", Path.home() / "models"))
 WHISPER_MODEL = Path(os.environ.get("AETHER_WHISPER_MODEL", MODELS_DIR / "ggml-base.bin"))
 WHISPER_CLI = os.environ.get("AETHER_WHISPER_CLI", "whisper-cli")
 VISION_BIN = Path(os.environ.get("AETHER_VISION_BIN", DATA_DIR / "bin" / "aether-vision"))
+# M28: pictures, drawing and the garden. Built, but off until the user turns it on (AETHER_SIGHT=1).
+SIGHT = os.environ.get("AETHER_SIGHT", "0").lower() in ("1", "true", "yes")
+IMAGES_DIR = Path(os.environ.get("AETHER_IMAGES_DIR", DATA_DIR / "images"))
 
 # Self-modification (M16): Aether may propose changes to its own code (applying one always asks the user).
 SELFMOD = os.environ.get("AETHER_SELFMOD", "1").lower() in ("1", "true", "yes") and (PROJECT_ROOT / ".git").exists()

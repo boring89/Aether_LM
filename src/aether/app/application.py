@@ -190,6 +190,10 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Memory.Timeline")
         .allow("Drives", Operation.EXEC, "Memory.Search")
         .allow("Drives", Operation.EXEC, "Memory.Associate")  # M30: the subconscious
+        .allow("Drives", Operation.EXEC, "Sight.*")   # M28 (the components exist only with AETHER_SIGHT=1)
+        .allow("Drives", Operation.EXEC, "Garden.*")
+        .allow("User", Operation.EXEC, "Sight.*")
+        .allow("User", Operation.EXEC, "Garden.*")
         .allow("Drives", Operation.READ, "Tasks.Completed")
         .allow("Drives", Operation.READ, "Tasks.Failed")
         .allow("Drives", Operation.EXEC, "Tasks.Propose")
@@ -318,6 +322,7 @@ class Application:
         drives: bool | None = None,
         library: bool | str | Path | None = None,
         workshop: bool = False,
+        sight: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -456,6 +461,17 @@ class Application:
             from aether.library.component import LibraryComponent
             self.library = LibraryComponent(Path(library))
             components.append(self.library)
+
+        self.sight = self.garden = None
+        if sight is None:  # M28: off unless AETHER_SIGHT=1
+            sight = settings.SIGHT and data_dir != ":memory:"
+        if sight:
+            from aether.sight.component import GardenComponent, SightComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            images = base / "images" if data_dir not in (None, ":memory:") else settings.IMAGES_DIR
+            self.sight = SightComponent(images, base / "drawings")
+            self.garden = GardenComponent(base / "mind" / "garden.json")
+            components += [self.sight, self.garden]
 
         self.drives: Drives | None = None  # set below; the self-model asks it lazily
         self.identity: Identity | None = None

@@ -80,6 +80,19 @@ class VisionKit:
     def classify(self, image: str | Path, top: int = 5) -> list[Label]:
         return [Label(l["label"], l["confidence"]) for l in self._run("classify", str(image), str(top))["labels"]]
 
+    def look(self, image: str | Path) -> dict:
+        """The reflex layer (M28), one pass in about 0.3 s: size, labels, attention and object boxes
+        (fractions, origin top-left), a 768-number feature print, faces, a quick read of any text,
+        brightness and colourfulness (0..1)."""
+        return self._run("look", str(image))
+
+    def crop(self, image: str | Path, out: str | Path, box: tuple[float, float, float, float] = (0, 0, 1, 1),
+             max_side: int = 768) -> Path:
+        """A region of an image (fractions, origin top-left) scaled to at most ``max_side``, as PNG."""
+        x, y, w, h = box
+        self._run("crop", str(image), str(out), f"{x:.4f}", f"{y:.4f}", f"{w:.4f}", f"{h:.4f}", str(int(max_side)))
+        return Path(out)
+
     def render(self, text: str, out: str | Path, width: int = 800, height: int = 400, font_size: float = 14,
                workdir: Path | None = None) -> Path:
         """Draw text (and ``@circle``/``@rect`` shapes) into a PNG: test images without any download."""
