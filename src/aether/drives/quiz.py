@@ -106,7 +106,9 @@ class QuizMixin:
             self.record("quizzed", {"title": reading["title"][:120], "right": right, "found": len(memories),
                                     "score": f"{state['right']}/{state['asked']}"})
         self._emit(QUIZZED, {"title": reading["title"][:200], "right": right})
-        self._did("quiz", f"quizzed myself on {reading['title'][:60]}", away=True)
+        self._did("quiz", f"quizzed myself on {reading['title'][:60]}: "
+                          + ("I remembered" if right else f"I forgot (said «{given[:40]}», it was «{expected[:40]}»)"),
+                  away=True)
         return state["history"][-1]
 
 

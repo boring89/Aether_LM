@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -97,11 +98,22 @@ def main() -> int:
         lines.append(f"- daemon.log: {len(errors)} error lines in the last {len(tail)}"
                      + (f"; last: {errors[-1][:160]}" if errors else ""))
     model = run("curl", "-s", "-m", "5", "http://localhost:8080/health")
-    # its memory, to see growth: the server keeps earlier prompts in RAM (--cache-ram, 8 GB unless set)
-    server = [line.split(None, 1)[0] for line in run("ps", "-axo", "rss=,comm=").splitlines()
+    # M30: the server unloads the model when idle (--sleep-idle-seconds); /health and /props do not wake it.
+    # "own memory" is its footprint (what it holds that is not the model file): growth shows here.
+    try:
+        sleeping = json.loads(run("curl", "-s", "-m", "5", "http://localhost:8080/props") or "{}").get("is_sleeping")
+    except ValueError:
+        sleeping = None
+    server = [line.split() for line in run("ps", "-axo", "pid=,rss=,comm=").splitlines()
               if line.strip().endswith("llama-server")]
+    own = ""
+    if server:
+        found = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", run("footprint", "-p", server[0][0]))
+        if found:
+            own = f", own memory {float(found.group(1)) * {'KB': 1e-6, 'MB': 1e-3, 'GB': 1.0}[found.group(2)]:.2f} GB"
     lines.append(f"- model server: {model or 'not reachable'}"
-                 + (f"; {sum(int(kb) for kb in server) / 1e6:.2f} GB resident" if server else ""))
+                 + (" (model unloaded while idle)" if sleeping else "")
+                 + (f"; {sum(int(row[1]) for row in server) / 1e6:.2f} GB resident{own}" if server else ""))
     try:  # M29/M30: what it makes, plays, remembers and writes
         inner = json.loads((DATA_DIR / "mind" / "drives.json").read_text())
         play = inner.get("play") or {}

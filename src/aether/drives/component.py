@@ -319,9 +319,12 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         repeats[what] = repeats.get(what, 0) + 1 if same else 0
         self.inner["last_detail"][what] = detail
         self.inner["last_action"][what] = self.clock()
-        doings = self.inner.get("doings") or []  # M30: what it did, for its own talk (not cleared by the user)
+        # M30: what it did, for its own talk (not cleared by the user). A day and more of it: with only the
+        # last ten, hourly readings pushed a morning's puzzle out by the evening (12-09).
+        doings = self.inner.get("doings") or []
         if not (doings and doings[-1][1] == detail):
-            self.inner["doings"] = (doings + [[self.clock(), detail]])[-10:]
+            doings = doings + [[self.clock(), detail]]
+        self.inner["doings"] = [d for d in doings if self.clock() - d[0] < self.doings_kept][-80:]
         if away or self.clock() - self.inner["last_user"] >= 60:
             log = self.inner["away_log"]
             if log and log[-1][0] == detail:
@@ -434,14 +437,24 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
     # Self-model and requests
     # ------------------------------------------------------------------
 
-    def recently(self, limit: int = 8) -> str:
-        """What Aether did on its own lately, for the self-model: without it Aether, asked about a puzzle
-        it had solved an hour before, said it had not taken part (12-09)."""
-        doings = (self.inner.get("doings") or [])[-limit:]
-        if not doings:
+    doings_kept = 48 * 3600.0
+
+    def recently(self, hours: float = 24.0, limit: int = 14) -> str:
+        """What Aether did on its own in the last ``hours``, for the self-model: without it Aether, asked
+        about a puzzle it had solved an hour before, said it had not taken part (12-09). Readings, about one
+        an hour, are counted in one line so that the rest stays in view."""
+        now = self.clock()
+        recent = [(t, d) for t, d in self.inner.get("doings") or [] if now - t < hours * 3600]
+        if not recent:
             return ""
-        return ("Things you yourself did lately, on your own (newest last): "
-                + "; ".join(f"{time.strftime('%m-%d %H:%M', time.localtime(t))} {d}" for t, d in doings) + ".")
+        reads = [d[5:] for _, d in recent if d.startswith("read ")]
+        others = [(t, d) for t, d in recent if not d.startswith("read ")][-limit:]
+        parts = [f"{time.strftime('%m-%d %H:%M', time.localtime(t))} {d}" for t, d in others]
+        if reads:
+            parts.append(f"and you read {len(reads)} text{'s' * (len(reads) != 1)} (the latest: "
+                         + "; ".join(reads[-3:]) + ")")
+        return (f"Things you yourself did in the last {hours:.0f} hours, on your own (oldest first; it is now "
+                f"{time.strftime('%m-%d %H:%M', time.localtime(now))}): " + "; ".join(parts) + ".")
 
     def feeling(self) -> str:
         """One line for the self-model (M14 prompt)."""

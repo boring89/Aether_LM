@@ -57,7 +57,7 @@ STATUS_CHOICES = ("idle", "thinking", "error")
 # something and Aether's own list of what it did lately names that kind of thing, it looks once more.
 DENIES = re.compile(r"還沒|尚未|沒有|我沒|並未|不曾|無法得知|\b(not yet|haven'?t|have not|did ?n'?t|did not|never|no record|"
                     r"don'?t (recall|remember))\b", re.I)
-DOINGS = re.compile(r"Things you yourself did lately[^\n]*")
+DOINGS = re.compile(r"Things you yourself did[^\n]*")
 TOPICS = ((re.compile(r"謎|puzzle", re.I), ("played: puzzle",)),
           (re.compile(r"棋|chess", re.I), ("played: chess",)),
           (re.compile(r"冒險|adventure|interactive fiction", re.I), ("played: story",)),

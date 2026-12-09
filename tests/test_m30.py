@@ -610,9 +610,17 @@ class RecentlyTest(Base):
         drives._did("reading", "read 《Transformer》")  # once, not twice
         line = drives.recently()
         self.assertIn("played: puzzle", line)
-        self.assertEqual(line.count("read 《Transformer》"), 1)
-        prompt = self.app.identity.prompt()
-        self.assertIn("played: puzzle", prompt)
+        self.assertEqual(line.count("《Transformer》"), 1)
+        self.assertIn("you read 1 text (the latest: 《Transformer》)", line)
+        for hour in range(20):  # a day of hourly reading does not push the puzzle out
+            self.clock.t += 3600
+            drives._did("reading", f"read 《Book {hour}》")
+        line = drives.recently()
+        self.assertIn("played: puzzle", line)
+        self.assertIn("you read 21 texts", line)  # 《Transformer》 and twenty more
+        self.assertIn("played: puzzle", self.app.identity.prompt())
+        self.clock.t += 5 * 3600
+        self.assertNotIn("played: puzzle", drives.recently())  # older than a day
 
 
 class VisitorRecallTest(unittest.TestCase):

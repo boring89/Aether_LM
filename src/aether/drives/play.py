@@ -141,7 +141,7 @@ class PlayMixin:
         if self.record:
             self.record("played", {k: v for k, v in result.items() if k not in ("memory",)})
         self._emit(PLAYED, {"kind": kind, "summary": result["memory"][:300]})
-        self._did("play", f"played: {kind}", away=True)
+        self._did("play", f"played: {kind} ({result['memory'][:110]})", away=True)
         return result
 
     # ------------------------------------------------------------------ puzzles
