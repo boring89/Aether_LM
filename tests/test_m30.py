@@ -277,6 +277,25 @@ class QuizTest(Base):
         self.assertFalse(drives.should_quiz(3600 * 24))  # both done
 
 
+class QuizRecallTest(Base):
+    def test_the_search_knows_what_the_question_is_about(self):
+        drives = self.drives
+        self.app.memory.store.store("我讀了《Special Relativity/Aether》第 1 段：光速的恆常性源自時空幾何。", kind="note")
+        drives.inner["readings"] = [{"time": self.clock.t - 30 * 3600, "id": 7, "part": 1,
+                                     "title": "Special Relativity/Aether", "note": "光速的恆常性源自時空幾何。"}]
+        chat = self.model.chat
+
+        def asked_without_the_title(messages, tools=None):
+            if messages[0]["content"] == ASK_PROMPT:
+                return ModelReply("Q: What is the cause of the constancy of the speed of light?\nA: 時空幾何")
+            return chat(messages, tools)
+        self.model.chat = asked_without_the_title
+        self.model.judge = ["RIGHT"]
+        drives.quiz_myself()
+        recalled = self.model.seen[ANSWER_PROMPT[:40]][-1]
+        self.assertIn("光速的恆常性源自時空幾何", recalled)  # found by the title, though the question is English
+
+
 class WritingTest(Base):
     def test_readings_fill_shelves_and_a_letter_and_an_essay_follow(self):
         drives = self.drives

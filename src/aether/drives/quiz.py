@@ -19,7 +19,7 @@ QUIZZED = "Drives.Quizzed"
 
 ASK_PROMPT = """You are Aether. Below is a note you wrote about something you read. Set yourself ONE short question
 whose answer is a fact in the note (a name, a number, a place, a cause), for testing your memory later.
-Write exactly two lines:
+Write the question and answer in the same language as the note. Write exactly two lines:
 Q: <the question, mentioning what it is about so it can be looked up>
 A: <the answer, a few words>"""
 
@@ -73,7 +73,10 @@ class QuizMixin:
         if not question or not expected:
             return None
         question, expected = question.group(1).strip(), expected.group(1).strip()
-        found = self.request("Memory.Search", {"query": question, "limit": 5}).wait(30)
+        # The title too: the search's vectors are per language, and an English question found nothing of a
+        # Chinese note (12-10: "What is the cause of the constancy of the speed of light?" missed
+        # "光速的恆常性源自時空幾何…" and was marked forgotten). Knowing what a question is about is fair.
+        found = self.request("Memory.Search", {"query": f"{reading['title']} {question}", "limit": 5}).wait(30)
         memories = [m.get("text", "") for m in (found.value or [])] if found.ok else []
         # Whole memories: cut to 300 characters, the first quiz lost its answer, which sat at the end of the
         # note ("...via the ProfileList keys"), and a working memory was marked as a failed one (12-09).
