@@ -73,11 +73,17 @@ class QuizMixin:
         if not question or not expected:
             return None
         question, expected = question.group(1).strip(), expected.group(1).strip()
-        # The title too: the search's vectors are per language, and an English question found nothing of a
-        # Chinese note (12-10: "What is the cause of the constancy of the speed of light?" missed
-        # "光速的恆常性源自時空幾何…" and was marked forgotten). Knowing what a question is about is fair.
-        found = self.request("Memory.Search", {"query": f"{reading['title']} {question}", "limit": 5}).wait(30)
-        memories = [m.get("text", "") for m in (found.value or [])] if found.ok else []
+        # The title too, in a search of its own: the vectors are per language, and an English question found
+        # nothing of a Chinese note (12-10 02:11). Title and question in ONE query were worse: a mixed-language
+        # vector matched dozens of memories alike and the note fell out of the top five (12-10 05:12). Knowing
+        # what a question is about is fair.
+        memories: list[str] = []
+        for query, limit in ((reading["title"], 3), (question, 5)):
+            found = self.request("Memory.Search", {"query": query, "limit": limit}).wait(30)
+            for m in (found.value or []) if found.ok else []:
+                text = m.get("text", "")
+                if text and text not in memories:
+                    memories.append(text)
         # Whole memories: cut to 300 characters, the first quiz lost its answer, which sat at the end of the
         # note ("...via the ProfileList keys"), and a working memory was marked as a failed one (12-09).
         recalled = "\n".join(f"- {m[:self.quiz_memory_chars]}" for m in memories) or "(nothing came back)"
