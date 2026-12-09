@@ -509,3 +509,32 @@ class ContextFitTest(unittest.TestCase):
         self.assertEqual(loop.run(messages).text, "好的")
         self.assertLess(model.sizes[1], model.sizes[0])
         self.assertEqual(messages[-1]["content"], "現在")
+
+
+class ContextFitRoundsTest(unittest.TestCase):
+    def test_later_rounds_of_one_run_still_fit(self):
+        from aether.components.lm.toolloop import ToolLoop, estimate_tokens
+
+        class Model:
+            def __init__(self):
+                self.calls = []
+
+            def chat(self, messages, tools=None):
+                self.calls.append(sum(estimate_tokens(m) for m in messages))
+                return ModelReply("好的")
+
+        component = type("C", (), {"capabilities": lambda self: []})()
+        model = Model()
+        loop = ToolLoop(component, model, context_tokens=3000, reply_tokens=500)
+        messages = [{"role": "system", "content": "s"}]
+        for i in range(30):
+            messages += [{"role": "user", "content": "話" * 300}, {"role": "assistant", "content": "答" * 300}]
+        anchor = {"role": "user", "content": "現在"}
+        messages.append(anchor)
+        loop._chat(messages, None, anchor)  # round 1 drops most of the history
+        messages += [{"role": "assistant", "content": "", "tool_calls": []},
+                     {"role": "tool", "tool_call_id": "c1", "content": "結果" * 200}]
+        loop._chat(messages, None, anchor)  # round 2: the boundary is found again, not remembered
+        self.assertTrue(all(c <= 2500 for c in model.calls))
+        self.assertIs(messages[messages.index(anchor)], anchor)
+        self.assertEqual(messages[-1]["role"], "tool")

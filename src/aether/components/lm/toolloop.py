@@ -59,7 +59,7 @@ class ToolLoop:
 
         tools, names = self.tool_specs(focus)
         result = LoopResult("")
-        keep_from = max(1, len(messages) - 1)  # the message being answered, and this run's turns, stay
+        anchor = messages[-1] if messages else None  # the message being answered (and all after it) stays
         rounds = self.max_rounds if max_rounds is None else max_rounds
         if focus is not None and tools:
             rounds = max(rounds, 1)  # room to widen, then act
@@ -77,7 +77,7 @@ class ToolLoop:
                     "No more tool calls are possible now. Answer in plain text with what you have "
                     "done and found so far; do not write tool calls.")})
 
-            reply = self._chat(messages, offered, keep_from)
+            reply = self._chat(messages, offered, anchor)
             result.rounds += 1
             round_index += 1
             if offered:
@@ -125,10 +125,12 @@ class ToolLoop:
 
         return result
 
-    def _chat(self, messages: list[dict], offered: list[dict] | None, keep_from: int):
+    def _chat(self, messages: list[dict], offered: list[dict] | None, anchor: dict | None):
         if self.context_tokens is None:
             return self.model.chat(messages, offered)
         budget = self.context_tokens - self.reply_tokens
+        # found by identity each round: earlier rounds may already have dropped messages before it
+        keep_from = next((i for i, m in enumerate(messages) if m is anchor), len(messages))
         keep_from -= fit(messages, offered, budget, keep_from)
         try:
             return self.model.chat(messages, offered)
@@ -211,6 +213,7 @@ def fit(messages: list[dict], tools: list[dict] | None, budget: int, keep_from: 
     memories are). Changes ``messages`` in place; returns how many messages were dropped."""
     used = estimate_tokens(tools or []) + sum(estimate_tokens(m) for m in messages)
     first = 1 if messages and messages[0].get("role") == "system" else 0
+    keep_from = min(keep_from, len(messages))
     dropped = 0
     while used > budget and first < keep_from - dropped:
         used -= estimate_tokens(messages.pop(first))
