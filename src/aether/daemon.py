@@ -13,6 +13,8 @@ controlled through a UNIX socket that only this user can open
     python -m aether.daemon approvals        # HIGH-risk requests waiting for you
     python -m aether.daemon approve 3 yes
     python -m aether.daemon stop
+    python -m aether.daemon sleep [WHY]      # stop Aether and its model server: the computer is needed (M30)
+    python -m aether.daemon wake             # start them again, the model server first
     python -m aether.daemon plist > ~/Library/LaunchAgents/com.aether.daemon.plist   # you install it
 
 The launchd agent is not installed for you: printing it is all this does.
@@ -24,6 +26,7 @@ that it slept, and the stores are closed.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import socket
@@ -56,6 +59,15 @@ class Daemon:
         self._visit_done = threading.Event()
         self.started = time.time()
         self._stop = threading.Event()
+        self.yielder = None  # M30: steps aside while something else keeps the GPU busy (aether.hosting)
+        self.yield_every = 60.0
+
+    def _yield_loop(self) -> None:
+        while not self._stop.wait(self.yield_every):
+            try:
+                self.yielder.step()
+            except Exception:  # noqa: BLE001 - a failed sample must not end the watch
+                logging.getLogger("aether.Daemon").warning("yield check failed", exc_info=True)
 
     def _save_inbox(self) -> None:
         try:
@@ -82,6 +94,12 @@ class Daemon:
                     self._save_inbox()
                     self._notes_seen = note["time"]
 
+    def _outlook(self) -> list[dict]:
+        try:
+            return self.app.drives.outlook() if self.app.drives is not None else []
+        except Exception as exc:  # noqa: BLE001 - a status question must not fail on its newest line
+            return [{"what": "outlook", "at": None, "due": False, "why": f"unknown: {exc}"}]
+
     def handle(self, request: dict) -> dict:
         op = request.get("op")
         if op == "status":
@@ -93,7 +111,14 @@ class Daemon:
                     "leaks": report.get("leaks", []),
                     "mood": dict(self.app.drives.mood) if self.app.drives is not None else None,
                     "asleep": self.app.drives.asleep() if self.app.drives is not None else None,
-                    "goals": [g["text"] for g in self.app.drives.open_goals()] if self.app.drives is not None else []}
+                    "goals": [g["text"] for g in self.app.drives.open_goals()] if self.app.drives is not None else [],
+                    "outlook": self._outlook(),
+                    "yield": self.yielder.status() if self.yielder is not None else None}
+        if op == "wake":  # come back now from stepping aside; the model server takes a minute or two
+            if self.yielder is None or not self.yielder.yielding:
+                return {"awake": True}
+            threading.Thread(target=self.yielder.resume, daemon=True).start()
+            return {"awake": False, "note": "starting the model server; ask status in a minute or two"}
         if op == "say":
             result = self.app.ui.say(str(request.get("text", "")))
             return {"accepted": result.ok, "note": "the reply will be in the inbox"}
@@ -142,6 +167,8 @@ class Daemon:
         server.listen(4)
         server.settimeout(0.5)
         threading.Thread(target=self._collect, daemon=True).start()
+        if self.yielder is not None:
+            threading.Thread(target=self._yield_loop, daemon=True).start()
         try:
             while not self._stop.is_set():
                 try:
@@ -180,6 +207,7 @@ def run() -> int:
     app = Application(autonomy=True, habitat=habitat, network=settings.NETWORK, body=settings.BODY,
                       selfmod=settings.SELFMOD, rehearse=settings.REHEARSE, workshop=settings.WORKSHOP)
     daemon = Daemon(app)
+    daemon.yielder = _yielder(app)
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)
     PIDFILE.write_text(str(os.getpid()))
@@ -190,6 +218,26 @@ def run() -> int:
         app.stop()
         PIDFILE.unlink(missing_ok=True)
     return 0
+
+
+def _yielder(app):
+    """The watch that lets Aether step aside for other GPU work; None where it cannot work (no launchd
+    agent for the model server, no GPU counter, no drives, or switched off with AETHER_YIELD=0)."""
+    from aether import hosting
+
+    if (not settings.YIELD or app.drives is None or not (hosting.AGENTS / f"{hosting.SERVER}.plist").exists()
+            or not (hosting.loaded(hosting.SERVER) or hosting.YIELDED.exists())
+            or hosting.gpu_busy_percent() is None):
+        return None
+    identity = getattr(app, "identity", None)
+    return hosting.Yielder(
+        sample=lambda: (hosting.gpu_busy_average(), hosting.server_cpu_percent()),
+        hold=lambda reason: setattr(app.drives, "held", reason),
+        release=lambda: setattr(app.drives, "held", None),
+        stop_server=lambda: hosting.unload(hosting.SERVER),
+        start_server=lambda: hosting.load(hosting.SERVER) and hosting.wait_for(hosting.model_ready, 240),
+        record=(lambda kind, data: identity.log.append(kind, data)) if identity is not None else None,
+        state=hosting.YIELDED)
 
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
@@ -235,6 +283,19 @@ def main(argv: list[str]) -> int:
     if argv[0] == "plist":
         print(PLIST.format(python=sys.executable, src=settings.PROJECT_ROOT / "src", root=settings.PROJECT_ROOT,
                            log=settings.DATA_DIR / "daemon.log"))
+        return 0
+    if argv[0] == "sleep":
+        from aether import hosting
+        print(json.dumps(hosting.pause(" ".join(argv[1:])), ensure_ascii=False, indent=1))
+        return 0
+    if argv[0] == "wake":
+        from aether import hosting
+        try:
+            reply = call({"op": "wake"})  # it is running: it may only have stepped aside
+        except (OSError, ValueError):
+            reply = hosting.resume(ask=lambda: call({"op": "status"}))
+        hosting.PAUSED.unlink(missing_ok=True)
+        print(json.dumps(reply, ensure_ascii=False, indent=1))
         return 0
     ops = {"status": {}, "inbox": {}, "approvals": {}, "stop": {}}
     if argv[0] == "say" and len(argv) > 1:

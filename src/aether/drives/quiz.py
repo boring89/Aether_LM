@@ -39,6 +39,7 @@ class QuizMixin:
 
     quiz_every = 3 * 3600.0
     quiz_after = 20 * 3600.0
+    quiz_memory_chars = 1200
 
     def _quiz(self) -> dict:
         if not self.inner.get("quiz"):
@@ -74,7 +75,9 @@ class QuizMixin:
         question, expected = question.group(1).strip(), expected.group(1).strip()
         found = self.request("Memory.Search", {"query": question, "limit": 5}).wait(30)
         memories = [m.get("text", "") for m in (found.value or [])] if found.ok else []
-        recalled = "\n".join(f"- {m[:300]}" for m in memories) or "(nothing came back)"
+        # Whole memories: cut to 300 characters, the first quiz lost its answer, which sat at the end of the
+        # note ("...via the ProfileList keys"), and a working memory was marked as a failed one (12-09).
+        recalled = "\n".join(f"- {m[:self.quiz_memory_chars]}" for m in memories) or "(nothing came back)"
         try:
             given = self._clean(self.model.chat([
                 {"role": "system", "content": ANSWER_PROMPT},

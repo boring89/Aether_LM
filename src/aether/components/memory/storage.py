@@ -38,6 +38,13 @@ class ConversationStorage:
 
         self.conn.commit()
 
+    def set_system(self, content):
+        """Replace the stored system prompt (the first message)."""
+        row = self.conn.execute("SELECT id, role FROM messages ORDER BY id LIMIT 1").fetchone()
+        if row and row[1] == "system":
+            self.conn.execute("UPDATE messages SET content = ? WHERE id = ?", (content, row[0]))
+            self.conn.commit()
+
     def delete_last(self, role, content):
         """Take back the newest message if it is this one (a question kept for later, M18)."""
         row = self.conn.execute("SELECT id, role, content FROM messages ORDER BY id DESC LIMIT 1").fetchone()

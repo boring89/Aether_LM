@@ -37,6 +37,13 @@ def main() -> int:
     facts = {k: v for k, v in (line.strip().split(" = ", 1) for line in launchd.splitlines() if " = " in line)
              if k in ("state", "pid", "runs", "last exit code")}
     lines.append(f"- launchd: {facts or 'agent not loaded'}")
+    try:  # M30: stopped on purpose (python -m aether.daemon sleep) is not a fault
+        note = json.loads((DATA_DIR / "paused.json").read_text())
+        lines.append(f"- PAUSED by the user since {time.strftime('%m-%d %H:%M', time.localtime(note['since']))}"
+                     f"{': ' + note['reason'] if note.get('reason') else ''}; "
+                     "start it with `python -m aether.daemon wake` only when the user says")
+    except (OSError, ValueError, KeyError):
+        pass
     try:
         status = ask({"op": "status"})
         bad = [name for name, ok in status.get("healthy", {}).items() if not ok]
@@ -45,6 +52,15 @@ def main() -> int:
                      f"leaks: {status.get('leaks') or 'none'}")
         lines.append(f"- mood: {(status.get('mood') or {}).get('label')}; asleep: {status.get('asleep')}; "
                      f"goals: {status.get('goals') or 'none'}; inbox: {status.get('inbox')}")
+        stepped = status.get("yield") or {}
+        if stepped.get("yielding"):
+            lines.append(f"- STEPPED ASIDE since {time.strftime('%m-%d %H:%M', time.localtime(stepped['since']))}: "
+                         f"something else is using the GPU ({stepped.get('gpu')}%); the model server is stopped "
+                         "on purpose and comes back by itself")
+        for entry in status.get("outlook") or []:  # M30: what comes next and what holds it back
+            when = time.strftime("%m-%d %H:%M", time.localtime(entry["at"])) if entry.get("at") else "-"
+            lines.append(f"  - next {entry['what']}: {'now' if entry.get('due') else when}"
+                         + (f" (waiting: {entry['why']})" if entry.get("why") else ""))
         waiting = ask({"op": "approvals"})
         lines.append(f"- waiting for approval: {waiting.get('approvals') or waiting or 'none'}")
     except Exception as exc:  # noqa: BLE001 - the daemon not answering is itself the finding

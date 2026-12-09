@@ -52,6 +52,21 @@ SOUNDS_OFF = re.compile(r"\b(unsettled|uneasy|not right|wrong|off|broken|trouble
 STATUS_CHOICES = ("idle", "thinking", "error")
 
 
+# M30: a wrong self-report must not be remembered. Asked about a puzzle it had solved an hour before, Aether
+# said it had not taken part; the answer was stored and then repeated as fact (12-09). When a reply denies
+# something and Aether's own list of what it did lately names that kind of thing, it looks once more.
+DENIES = re.compile(r"還沒|尚未|沒有|我沒|並未|不曾|無法得知|\b(not yet|haven'?t|have not|did ?n'?t|did not|never|no record|"
+                    r"don'?t (recall|remember))\b", re.I)
+DOINGS = re.compile(r"Things you yourself did lately[^\n]*")
+TOPICS = ((re.compile(r"謎|puzzle", re.I), ("played: puzzle",)),
+          (re.compile(r"棋|chess", re.I), ("played: chess",)),
+          (re.compile(r"冒險|adventure|interactive fiction", re.I), ("played: story",)),
+          (re.compile(r"程式|program|\bcode\b", re.I), ("wrote and ran",)),
+          (re.compile(r"小考|測驗|quiz", re.I), ("quizzed myself",)),
+          (re.compile(r"信|週記|essay|letter", re.I), ("wrote letter", "wrote essay")),
+          (re.compile(r"讀|看了|\bread", re.I), ("read ",)),
+          (re.compile(r"睡|夢|sleep|slept|dream", re.I), ("slept", "dreamt")))
+
 # M30: how a visitor's message is marked (see on_data); searches and routing use the words without it
 VISITOR_TAG = re.compile(r"^\[[^\]\n]{1,60}, a visitor and not your user, says:\]\s*")
 
@@ -306,8 +321,37 @@ class AetherLM(AbstractComponent):
             result = self.loop.run(messages)
         # Ground truth for the user, independent of what the model says it did.
         self.last_actions = [f"{capability}:{status}" for capability, status in result.tool_uses]
+        checked = self._check_self_report(text, result.text, messages)
+        if checked is not None:
+            result.text = checked
+            self.last_actions.append("self-check:looked again")
         self.memory.add_assistant(result.text)
         return result.text
+
+    def _check_self_report(self, text: str, reply: str, messages: list[dict]) -> str | None:
+        """A second look when the reply denies doing something that Aether's own list says it did; the
+        new reply, or None to keep the first."""
+        if not reply or not DENIES.search(reply):
+            return None
+        did = DOINGS.search(self.who_am_i() or "")
+        asked = VISITOR_TAG.sub("", text)
+        if not did or not any(topic.search(asked) and any(mark in did.group(0) for mark in marks)
+                              for topic, marks in TOPICS):
+            return None
+        again = [*messages, {"role": "assistant", "content": reply}, {"role": "user", "content": (
+            "[A check you make yourself, not a message from anyone. Your own record says: " + did.group(0)
+            + " Compare your answer above with it. If the answer denies something this record shows you did, "
+            "answer the last message again, correctly; if the answer was right, repeat it. Same language, "
+            "brief, and do not mention this check.]")}]
+        try:
+            second = self.loop.model.chat(again)
+        except ModelError:
+            return None
+        better = re.sub(r"<think>.*?</think>", "", second.content or "", flags=re.S).strip()
+        if not better or better == reply.strip():
+            return None
+        self.log.info("looked again at a self-report: %r -> %r", reply[:80], better[:80])
+        return better
 
     # ------------------------------------------------------------------
     # M17: rehearse, then act

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Talk to the long-running Aether from anywhere:  scripts/aether status | say ... | sleep | wake
+root="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$root/src" exec "$root/.venv/bin/python" -m aether.daemon "$@"

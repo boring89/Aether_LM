@@ -28,6 +28,8 @@ class FakeVM(AbstractComponent):
         super().__init__()
         self.runs, self.sent, self.starts, self.chess_calls = [], [], [], []
         self.lose_game_once = False
+        self.judging, self.judged = None, []  # move -> centipawns it loses; None: an agent without the review
+        self.story_down = 0
 
     def define(self, dmz):
         dmz.capability("VM.Run", Schema.struct(name=str, code=str), "run", Risk.MEDIUM)
@@ -35,7 +37,8 @@ class FakeVM(AbstractComponent):
                                                  command=Schema(str, optional=True),
                                                  seed=Schema(int, optional=True)), "story", Risk.LOW)
         dmz.capability("VM.Chess", Schema.struct(moves=Schema(list), skill=Schema(int, optional=True),
-                                                 engine=Schema(bool, optional=True)), "chess", Risk.LOW)
+                                                 engine=Schema(bool, optional=True),
+                                                 judge=Schema(int, optional=True)), "chess", Risk.LOW)
 
     def on_request(self, name, params):
         if name == "VM.Run":
@@ -44,6 +47,9 @@ class FakeVM(AbstractComponent):
             return Result.completed(source=self.name, value={"code": 0, "stdout": out, "stderr": ""})
         if name == "VM.Story":
             action = params["action"]
+            if self.story_down:
+                self.story_down -= 1
+                return self.reject("EIO", "Input/output error")
             if action == "games":
                 return Result.completed(source=self.name, value={"games": ["Advent.z5", "shade.z5"]})
             if action == "start":
@@ -56,6 +62,15 @@ class FakeVM(AbstractComponent):
                 self.sent.append(params["command"])
                 return Result.completed(source=self.name, value={
                     "text": f"Score: {len(self.sent) * 5}\nYou {params['command']}.\n>", "running": True})
+        if name == "VM.Chess" and params.get("judge"):
+            if self.judging is None:  # a guest agent from before the review
+                return self.reject("UNKNOWN_OP", "unknown op 'chess.review'")
+            move = params["moves"][-1]
+            self.judged.append(move)
+            after = -self.judging.get(move, 0)  # white's score after white's move
+            return Result.completed(source=self.name, value={"evals": [
+                {"ply": len(params["moves"]) - 1, "white": 0, "best": "e2e4"},
+                {"ply": len(params["moves"]), "white": after, "best": "d8h4"}]})
         if name == "VM.Chess":
             moves = list(params["moves"])
             self.chess_calls.append((moves, params.get("engine"), params.get("skill")))
@@ -85,7 +100,12 @@ class Player:
             return ModelReply("THINK: go on\nCOMMAND: north")
         if system.startswith(STORY_NOTES_PROMPT.split("{")[0]):
             return ModelReply("I walked north three times.\nFELT: 有点好玩。")
+        if system.startswith(CHESS_PROMPT.split("{")[0]) and "Choose again" in user:
+            self.chess_warnings = getattr(self, "chess_warnings", []) + [user]
+            again = getattr(self, "chess_again", None) or ["e2e4"]
+            return ModelReply(f"THINK: safer\nMOVE: {again.pop(0)}")
         if system.startswith(CHESS_PROMPT.split("{")[0]):
+            self.chess_prompts = getattr(self, "chess_prompts", []) + [system]
             return ModelReply("THINK: open\nMOVE: f2f3" if "f2f3" not in system.split("Moves so far")[1].split("\n")[0]
                               else "THINK: and\nMOVE: g2g4")
         if system == ASK_PROMPT:
@@ -610,3 +630,271 @@ class DatedRecallTest(unittest.TestCase):
         stamp = _t.mktime((2026, 12, 9, 18, 5, 0, 0, 0, -1))
         self.assertEqual(_when(stamp), "2026-12-09 18:05")
         self.assertEqual(_when(None), "?")
+
+
+class WhoItIsNowTest(unittest.TestCase):
+    """An old conversation gets today's description of Aether, not the one it began with."""
+
+    def test_a_stored_system_prompt_is_brought_up_to_date(self):
+        from aether.components.memory.conversation import DEFAULT_SYSTEM_PROMPT, ConversationMemory
+        from aether.components.memory.storage import ConversationStorage
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            storage = ConversationStorage(tmp / "c.db")
+            storage.save_message("system", "You are Aether, a personal AI assistant.")
+            storage.save_message("user", "hello")
+            memory = ConversationMemory(storage)
+            self.assertEqual(memory.messages[0]["content"], DEFAULT_SYSTEM_PROMPT)
+            self.assertEqual(memory.messages[1]["content"], "hello")
+            again = ConversationStorage(tmp / "c.db").load_messages()
+            self.assertEqual((again[0]["content"], len(again)), (DEFAULT_SYSTEM_PROMPT, 2))
+            for phrase in ("a visitor and not your user", "do not deny it", "briefly"):
+                self.assertIn(phrase, DEFAULT_SYSTEM_PROMPT)
+            self.assertNotIn("personal AI assistant", DEFAULT_SYSTEM_PROMPT)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class SelfReportTest(Base):
+    """A reply that denies what Aether's own record shows is looked at again before it is remembered."""
+
+    def check(self, asked, reply):
+        lm = self.app.lm
+        lm._self_cache = None
+        return lm._check_self_report(asked, reply, [{"role": "system", "content": "s"},
+                                                    {"role": "user", "content": asked}])
+
+    def test_a_denial_against_the_record_gets_a_second_look(self):
+        self.drives._did("play", "played: puzzle")
+        asked = "[Claude, a visitor and not your user, says:] 你今天解過數論謎題嗎？"
+        second = []
+
+        def chat(messages, tools=None):
+            second.append(messages)
+            return ModelReply("<think>x</think>有，我今天解了一題數論謎題。")
+        self.model.chat = chat
+        self.assertEqual(self.check(asked, "還沒，今天還沒解數論謎題。"), "有，我今天解了一題數論謎題。")
+        self.assertIn("played: puzzle", second[0][-1]["content"])  # its own record is put before it
+        self.assertEqual(second[0][-2], {"role": "assistant", "content": "還沒，今天還沒解數論謎題。"})
+
+    def test_other_replies_are_left_alone(self):
+        self.drives._did("play", "played: puzzle")
+        self.model.chat = lambda messages, tools=None: self.fail("no second look was needed")
+        self.assertIsNone(self.check("你今天解過謎題嗎？", "有，我解了一題。"))        # no denial
+        self.assertIsNone(self.check("你今天下過棋嗎？", "還沒，今天還沒下棋。"))      # nothing on record
+        self.assertIsNone(self.check("你喜歡下雨嗎？", "我沒有特別的偏好。"))          # not about what it did
+
+
+class ChessLookTest(Base):
+    """Before a move that gives material away, Aether is told and chooses again; a game leaves a lesson."""
+
+    def test_a_losing_move_is_warned_about_and_the_game_is_reviewed(self):
+        self.vm.judging = {"f2f3": 350, "e2e4": 0, "g2g4": 900}
+        self.model.chess_again = ["e2e4", "g2g4"]  # its second thought is good once, then worse
+        drives = self.drives
+        drives._play()["turn"] = 2  # chess
+        result = drives.play_something()
+        self.assertEqual(self.vm.judged[:2], ["f2f3", "e2e4"])  # judged, warned, then the second choice
+        self.assertIn("f2f3 loses about 4 pawn(s)", self.model.chess_warnings[0])
+        self.assertIn("d8h4", self.model.chess_warnings[0])  # what the engine would answer
+        first = self.vm.chess_calls[1][0]
+        self.assertEqual(first, ["e2e4"])  # the move played is the second thought
+        self.assertTrue(result["over"])
+        lessons = drives.inner["play"]["chess_lessons"]
+        self.assertEqual(len(lessons), 1)
+        self.assertIn("第 2 手 g2g4 是我最差的一步，約損失 9 兵，當時引擎會走 e2e4", lessons[0])
+        self.assertIn("覆盤", result["memory"])
+        drives._play()["turn"] = 2
+        drives.play_something()  # the next game is played with the lesson in view
+        self.assertIn(lessons[0], self.model.chess_prompts[-1])
+
+    def test_a_guest_without_the_review_still_plays(self):
+        drives = self.drives
+        drives._play()["turn"] = 2
+        result = drives.play_something()
+        self.assertEqual((result["over"], result["result"]), (True, "lost"))
+        self.assertFalse(drives.inner["play"].get("chess_lessons"))
+
+    def test_the_vm_asks_the_guest_for_a_review(self):
+        from aether.vm.component import VMComponent
+        calls = []
+
+        class VM:
+            cpus, memory_mb = 2, 768
+            def provisioned(self): return True
+            def alive(self): return True
+            def snapshots(self): return []
+            def call(self, op, **params):
+                calls.append((op, params))
+                return {"evals": []}
+
+        component = VMComponent(VM(), open_apps=())
+        component.push = lambda *a, **k: None
+        component._up = True
+        reply = component.on_request("VM.Chess", {"moves": ["e2e4"], "judge": 2})
+        self.assertTrue(reply.ok)
+        self.assertEqual(calls[-1], ("chess.review", {"moves": ["e2e4"], "last": 2}))
+
+
+class QuizWholeMemoryTest(Base):
+    """The quiz reads whole memories: the first one lost its answer at character 300."""
+
+    def test_an_answer_at_the_end_of_a_long_note_is_seen(self):
+        drives = self.drives
+        note = "This text explains many things about the registry. " * 6 + "Paths are redirected via the ProfileList keys."
+        self.app.memory.store.store(f"From my reading of «Registry»: {note}", kind="note")
+        drives.inner["readings"] = [{"time": self.clock.t - 86400, "id": 9, "part": 1, "title": "Registry",
+                                     "note": note}]
+        seen = []
+        chat = self.model.chat
+
+        def watch(messages, tools=None):
+            if messages[0]["content"] == ASK_PROMPT:
+                return ModelReply("Q: Which registry keys redirect the paths?\nA: ProfileList keys")
+            if messages[0]["content"] == ANSWER_PROMPT:
+                seen.append(messages[-1]["content"])
+            return chat(messages, tools)
+        self.model.chat = watch
+        drives.quiz_myself()
+        self.assertIn("ProfileList keys", seen[0])
+
+
+class PlayAgainTest(Base):
+    """A game that could not be played for a reason outside it keeps its turn."""
+
+    def test_a_story_the_vm_could_not_run_is_tried_again_soon(self):
+        drives = self.drives
+        play = drives._play()
+        play["turn"] = 1  # the story's turn
+        self.vm.story_down = 99
+        self.assertIsNone(drives.play_something())
+        self.assertEqual((play["turn"], play["failed"]), (1, 1))  # still the story's turn
+        soon = drives.clock() - drives.inner["last_action"]["play"]
+        self.assertAlmostEqual(drives.play_cooldown - soon, drives.play_retry_after)
+        self.assertIsNone(drives.play_something())
+        self.assertEqual(play["turn"], 1)
+        self.assertIsNone(drives.play_something())  # the third failure: the other games go on
+        self.assertEqual((play["turn"], play["failed"]), (2, 0))
+        play["turn"] = 1
+        self.vm.story_down = 0
+        self.assertEqual(drives.play_something()["game"], "story")
+        self.assertEqual((play["turn"], play["failed"]), (2, 0))
+
+
+class OutlookTest(Base):
+    """What comes next and what holds it back, without guessing."""
+
+    def by_name(self):
+        return {entry["what"].split(" ")[0]: entry for entry in self.drives.outlook()}
+
+    def test_it_says_when_each_thing_is_due_and_why_not(self):
+        drives = self.drives
+        self.clock.t += 3600
+        now = self.clock.t
+        drives.inner["read_times"] = [now - 600]
+        look = self.by_name()
+        self.assertEqual(look["reading"]["why"], "no library")  # these tests run without one
+        self.assertEqual(look["play"]["what"], "play (puzzle)")
+        self.assertTrue(look["play"]["due"])
+        self.assertEqual(look["quiz"]["why"], "every reading has been quizzed")
+        self.assertEqual(look["making"]["why"], "nothing newly read to build on")
+        drives._can = lambda capability: True
+        cap = max(drives.readings_per_day, -(-86400 // int(drives.reading_every)))
+        drives.inner["read_times"] = [now - 80000 + i for i in range(cap)]
+        reading = self.by_name()["reading"]
+        self.assertIn("its share for a day is read", reading["why"])
+        self.assertAlmostEqual(reading["at"], now - 80000 + 86400)  # when the oldest leaves the day
+        drives.inner["read_times"] = [now - 600]
+        reading = self.by_name()["reading"]
+        self.assertEqual((reading["why"], reading["due"]), ("", False))
+        self.assertAlmostEqual(reading["at"], now - 600 + drives.reading_every)
+        drives.held = "the computer is busy (GPU 76%)"
+        self.assertEqual(self.by_name()["play"]["why"], "stepped aside: the computer is busy (GPU 76%)")
+        self.assertFalse(self.by_name()["play"]["due"])
+
+    def test_held_drives_do_nothing(self):
+        drives = self.drives
+        drives.reading_every = 10 ** 9
+        self.clock.t += 3600
+        drives.held = "the computer is busy"
+        drives.tick()
+        self.assertFalse(drives.inner.get("play"))
+        drives.held = None
+        drives.tick()
+        puzzle = drives.inner["play"]["puzzle"]
+        self.assertEqual(puzzle["won"] + puzzle["lost"], 1)
+
+
+class YielderTest(unittest.TestCase):
+    """Aether steps aside when something else keeps the GPU busy, and comes back when it is free."""
+
+    def make(self, tmp=None):
+        from aether.hosting import Yielder
+        self.now, self.samples, self.events, self.held = [1000.0], [], [], []
+        self.server_ok = True
+        yielder = Yielder(sample=lambda: self.samples.pop(0),
+                          hold=lambda reason: self.held.append(reason), release=lambda: self.held.append(None),
+                          stop_server=lambda: self.events.append("stop") or self.server_ok,
+                          start_server=lambda: self.events.append("start") or self.server_ok,
+                          record=lambda kind, data: self.events.append(kind),
+                          clock=lambda: self.now[0], state=tmp)
+        return yielder
+
+    def run_samples(self, yielder, samples):
+        self.samples = list(samples)
+        out = []
+        while self.samples:
+            self.now[0] += 60
+            out.append(yielder.step())
+        return out
+
+    def test_five_busy_minutes_then_ten_free_ones(self):
+        tmp = Path(tempfile.mkdtemp()) / "yielded.json"
+        try:
+            yielder = self.make(tmp)
+            self.now[0] += 3600
+            self.assertEqual(self.run_samples(yielder, [(76, 0)] * 4 + [(10, 0)] + [(76, 0)] * 4), [None] * 9)
+            self.assertEqual(self.run_samples(yielder, [(76, 0)]), ["yielded"])  # five in a row
+            self.assertTrue(yielder.yielding and tmp.exists())
+            self.assertEqual(self.held, ["the computer is busy (GPU 76%)"])
+            self.assertEqual(self.events, ["stop", "yielded"])
+            self.assertEqual(self.run_samples(yielder, [(5, 0)] * 9 + [(80, 0)] + [(5, 0)] * 9), [None] * 19)
+            self.assertEqual(self.run_samples(yielder, [(5, 0)]), ["resumed"])
+            self.assertFalse(yielder.yielding or tmp.exists())
+            self.assertEqual((self.held[-1], self.events[-2:]), (None, ["start", "resumed"]))
+            # just back, its own catching up must not send it away again
+            self.assertEqual(self.run_samples(yielder, [(90, 0)] * 8), [None] * 8)
+        finally:
+            shutil.rmtree(tmp.parent, ignore_errors=True)
+
+    def test_its_own_thinking_is_not_someone_else(self):
+        yielder = self.make()
+        self.now[0] += 3600
+        self.assertEqual(self.run_samples(yielder, [(95, 180)] * 12), [None] * 12)  # the model server is working
+        self.assertEqual(self.run_samples(yielder, [(None, 0)] * 12), [None] * 12)  # no GPU counter
+        self.assertEqual(self.events, [])
+
+    def test_a_server_that_will_not_stop_or_start(self):
+        yielder = self.make()
+        self.now[0] += 3600
+        self.server_ok = False
+        self.assertEqual(self.run_samples(yielder, [(76, 0)] * 5), [None] * 5)
+        self.assertEqual(self.held, ["the computer is busy (GPU 76%)", None])  # held, then let go
+        self.server_ok = True
+        self.assertEqual(self.run_samples(yielder, [(76, 0)] * 5)[-1], "yielded")
+        self.server_ok = False
+        self.assertEqual(self.run_samples(yielder, [(5, 0)] * 10)[-1], None)
+        self.assertTrue(yielder.yielding)  # still aside: it tries again later
+        self.server_ok = True
+        self.assertEqual(yielder.resume(), "resumed")
+
+    def test_a_restarted_daemon_remembers_it_stepped_aside(self):
+        tmp = Path(tempfile.mkdtemp()) / "yielded.json"
+        try:
+            tmp.write_text('{"since": 500.0, "gpu": 76}')
+            yielder = self.make(tmp)
+            self.assertTrue(yielder.yielding)
+            self.assertEqual(self.held, ["the computer is busy"])
+            self.assertEqual(self.run_samples(yielder, [(5, 0)] * 10)[-1], "resumed")
+        finally:
+            shutil.rmtree(tmp.parent, ignore_errors=True)

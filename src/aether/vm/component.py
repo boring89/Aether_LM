@@ -85,7 +85,10 @@ class VMComponent(AbstractComponent):
         dmz.capability("VM.Chess", Schema.struct(
             moves=Schema(list, description="The game so far, in UCI (e2e4 ...)"),
             skill=Schema(int, minimum=0, maximum=20, optional=True),
-            engine=Schema(bool, optional=True)),
+            engine=Schema(bool, optional=True),
+            judge=Schema(int, minimum=1, maximum=400, optional=True,
+                         description="Instead of playing: a strong engine's score and best move for the "
+                                     "last N positions of the game")),
             "Chess against Stockfish in the VM: the board, the legal moves, and the engine's reply", Risk.LOW)
 
     def _boot(self) -> None:
@@ -277,6 +280,9 @@ class VMComponent(AbstractComponent):
                 value = self.vm.call("if.stop")
             else:
                 return self.reject("INVALID_PARAMS", f"unknown action {action!r}")
+            return Result.completed(source=self.name, value=value)
+        if name == "VM.Chess" and params.get("judge"):
+            value = self.vm.call("chess.review", moves=[str(m) for m in params["moves"]], last=params["judge"])
             return Result.completed(source=self.name, value=value)
         if name == "VM.Chess":
             value = self.vm.call("chess.play", moves=[str(m) for m in params["moves"]],

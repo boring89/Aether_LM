@@ -288,6 +288,42 @@ class Stockfish:
                 sf.kill()
                 sf.wait(5)
 
+    def review(self, moves=(), depth=8, last=None):
+        """What a strong engine thinks of the game (M30): for each of the ``last`` positions (all, if None),
+        the score in centipawns from white's side and the engine's best move there. Aether uses it to look
+        before it moves and to learn from a finished game."""
+        import re
+        moves = list(moves)
+        depth = max(1, min(12, int(depth)))
+        first = 0 if last is None else max(0, len(moves) + 1 - max(1, int(last)))
+        with self.lock:
+            sf = subprocess.Popen([STOCKFISH], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, preexec_fn=lambda: _limits(cpu=False))
+            try:
+                self._ask(sf, "uci", lambda l: l == "uciok")
+                for option in ("setoption name Threads value 1", "setoption name Hash value 16"):
+                    sf.stdin.write((option + "\n").encode())
+                self._ask(sf, "isready", lambda l: l == "readyok")
+                evals = []
+                for ply in range(first, len(moves) + 1):
+                    position = "position startpos" + (" moves " + " ".join(moves[:ply]) if ply else "")
+                    sf.stdin.write((position + "\n").encode())
+                    out = self._ask(sf, f"go depth {depth}", lambda l: l.startswith("bestmove"), limit=20.0)
+                    best = out[-1].split()[1] if out and out[-1].startswith("bestmove") else "(none)"
+                    score = None
+                    for line in out:
+                        found = re.search(r"\bscore (cp|mate) (-?\d+)", line)
+                        if found:
+                            value = int(found.group(2))
+                            score = value if found.group(1) == "cp" else (10000 if value > 0 else -10000)
+                    if score is not None and ply % 2 == 1:
+                        score = -score  # the engine scores for the side to move; black moves on odd plies
+                    evals.append({"ply": ply, "white": score, "best": None if best == "(none)" else best})
+                return {"evals": evals}
+            finally:
+                sf.kill()
+                sf.wait(5)
+
     def _legal(self, sf, position):
         sf.stdin.write((position + "\n").encode())
         out = self._ask(sf, "go perft 1", lambda l: l.startswith("Nodes searched"))
@@ -318,6 +354,7 @@ OPS = {
     "if.send": STORY.send,
     "if.stop": STORY.stop,
     "chess.play": CHESS.play,
+    "chess.review": CHESS.review,
 }
 
 

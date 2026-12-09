@@ -45,6 +45,7 @@ from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .making import MADE, MakingMixin
+from .outlook import OutlookMixin
 from .play import PLAYED, PlayMixin
 from .quiz import QUIZZED, QuizMixin
 from .reading import READ, ReadingMixin
@@ -112,6 +113,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 
 class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
+             OutlookMixin,
              AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
@@ -184,9 +186,12 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
     def on_stop(self):
         self._save()
 
+    held: str | None = None  # M30: why the drives wait (the computer is needed for something else)
+
     def tick(self):
         self.update()
-        self.regulate()
+        if not self.held:
+            self.regulate()
         self._save()
 
     # ------------------------------------------------------------------

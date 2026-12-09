@@ -61,16 +61,30 @@ CHESS_PROMPT = """You are Aether, playing chess as {color} against an engine. Th
 Moves so far (UCI): {moves}
 {check}
 Legal moves for you (UCI): {legal}
+{lessons}
+Before you choose: after your move, can one of your pieces be taken for nothing?
 
 Reply with exactly two lines:
 THINK: <one sentence>
 MOVE: <one move from the legal list, in UCI like e2e4>"""
 
 
+CHESS_AGAIN_PROMPT = """{why}
+Choose again. Legal moves for you (UCI): {legal}
+
+Reply with exactly two lines:
+THINK: <one sentence>
+MOVE: <one move from the legal list, in UCI like e2e4>"""
+
+_MOVE = re.compile(r"MOVE\s*[:：]\s*([a-h][1-8][a-h][1-8][qrbn]?)")
+
+
 class PlayMixin:
     """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.record``, ``self._did``, ``self.rng``."""
 
     play_cooldown = 2 * 3600.0
+    play_retries = 2             # times the same game is tried again after a failure that was not its own
+    play_retry_after = 20 * 60.0
     story_moves = 12
     chess_moves = 8
     max_story_commands = 400
@@ -108,9 +122,18 @@ class PlayMixin:
             result = {"puzzle": self._solve_puzzle, "story": self._play_story, "chess": self._play_chess}[kind]()
         except Exception as exc:  # noqa: BLE001 - a game that breaks must not stop the drives
             self.log.warning("play (%s) failed: %s", kind, exc)
-            return None
+            result = None
         if result is None:
+            # It did not get to play (the VM, the disk, the model): the same game keeps its turn and comes
+            # back sooner. Before this the turn moved on, and a week could pass without one text adventure.
+            play["failed"] = play.get("failed", 0) + 1
+            if play["failed"] <= self.play_retries:
+                play["turn"] -= 1
+                self.inner["last_action"]["play"] = self.clock() - self.play_cooldown + self.play_retry_after
+            else:
+                play["failed"] = 0  # it keeps failing: let the other games have their turns
             return None
+        play["failed"] = 0
         good = result.get("good")
         if good is not None:
             self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.5] if good else [0.2, 0.5]])[-30:]
@@ -250,16 +273,43 @@ class PlayMixin:
         for _ in range(self.chess_moves):
             if state["over"]:
                 break
-            reply = self.model.chat([
-                {"role": "system", "content": CHESS_PROMPT.format(
-                    color=game["color"], board=state["board"], moves=" ".join(game["moves"][-20:]) or "(none)",
-                    check="You are in check." if state["check"] else "", legal=" ".join(state["legal"]))},
-                {"role": "user", "content": "Your move."}])
-            move = re.search(r"MOVE\s*[:：]\s*([a-h][1-8][a-h][1-8][qrbn]?)", self._clean(reply.content))
-            mine = move.group(1) if move and move.group(1) in state["legal"] else self.rng.choice(state["legal"])
+            lessons = play.get("chess_lessons") or []
+            ask = [{"role": "system", "content": CHESS_PROMPT.format(
+                color=game["color"], board=state["board"], moves=" ".join(game["moves"][-20:]) or "(none)",
+                check="You are in check." if state["check"] else "", legal=" ".join(state["legal"]),
+                lessons=("What you learned from earlier games:\n" + "\n".join(f"- {l}" for l in lessons[-3:])
+                         if lessons else ""))},
+                   {"role": "user", "content": "Your move."}]
+            said = self._clean(self.model.chat(ask).content)
+            move = _MOVE.search(said)
+            mine = move.group(1) if move and move.group(1) in state["legal"] else None
+            judged = self._judge_move(game, mine) if mine else None
             game.setdefault("blunders", 0)
-            if not move or move.group(1) not in state["legal"]:
-                game["blunders"] += 1  # it named no legal move: one is chosen for it
+            why = None
+            if mine is None:
+                why = "That is not a move from the legal list."
+            elif judged and judged["drop"] >= self.chess_warn_drop and len(state["legal"]) > 1:
+                # look before you move: a strong engine says what this move gives away (M30)
+                why = (f"Careful: {mine} loses about {judged['drop'] / 100:.0f} pawn(s) of material or position; the "
+                       f"engine would answer {judged['answer'] or 'strongly'}.")
+            if why:
+                again = self._clean(self.model.chat(ask + [
+                    {"role": "assistant", "content": said},
+                    {"role": "user", "content": CHESS_AGAIN_PROMPT.format(why=why, legal=" ".join(state["legal"]))}
+                ]).content)
+                second = _MOVE.search(again)
+                if second and second.group(1) in state["legal"]:
+                    if second.group(1) != mine:
+                        game["second_thoughts"] = game.get("second_thoughts", 0) + 1
+                        mine = second.group(1)
+                        judged = self._judge_move(game, mine)
+                elif mine is None:
+                    game["blunders"] += 1  # it named no legal move twice: one is chosen for it
+                    mine = self.rng.choice(state["legal"])
+                    judged = self._judge_move(game, mine)
+            if judged:
+                game["log"] = (game.get("log") or []) + [{"ply": len(game["moves"]) + 1, "move": mine,
+                                                         "drop": judged["drop"], "better": judged["better"]}]
             game["moves"].append(mine)
             state = self._chess(game["moves"], engine=True, skill=game["skill"])
             if state.get("reply"):
@@ -283,10 +333,41 @@ class PlayMixin:
                 record["skill"], record["losses_in_row"] = max(0, record["skill"] - 1), 0
         play["chess"] = None
         words = {"won": "我贏了", "lost": "我輸了", "drawn": "和棋"}[outcome]
+        lesson = self._chess_lesson(game)
+        if lesson:
+            play["chess_lessons"] = ((play.get("chess_lessons") or []) + [lesson])[-6:]
+            words += "。覆盤：" + lesson
         return {"game": "chess", "moves": len(game["moves"]), "over": True, "result": outcome, "good": won,
                 "memory": f"一盤西洋棋下完了（我執{'白' if game['color'] == 'white' else '黑'}，引擎等級 "
                           f"{game['skill']}，共 {len(game['moves'])} 步）：{words}。戰績 {record['won']} 勝 "
                           f"{record['lost']} 負 {record['drawn']} 和。"}
+
+    chess_warn_drop = 200  # centipawns: a move that gives away two pawns' worth gets a second look
+
+    def _judge_move(self, game: dict, move: str) -> dict | None:
+        """How much ``move`` gives away, by a strong engine: the drop in centipawns from Aether's side, the
+        engine's answer to it and what the engine would have played instead. None if it cannot be judged
+        (an older guest agent, a VM error): the game goes on without the advice."""
+        try:
+            result = self.request("VM.Chess", {"moves": game["moves"] + [move], "judge": 2}).wait(60 + VM_BOOT_WAIT)
+            evals = result.value["evals"] if result.ok else None
+        except Exception:  # noqa: BLE001
+            evals = None
+        if not evals or len(evals) < 2 or evals[0].get("white") is None or evals[1].get("white") is None:
+            return None
+        side = 1 if game["color"] == "white" else -1
+        before, after = (max(-2000, min(2000, side * e["white"])) for e in evals)
+        return {"drop": max(0, before - after), "answer": evals[1].get("best"), "better": evals[0].get("best")}
+
+    def _chess_lesson(self, game: dict) -> str:
+        """The worst move of a game, in a sentence: what Aether takes into the next one."""
+        log = [entry for entry in game.get("log") or [] if entry["drop"] >= self.chess_warn_drop]
+        if not log:
+            return ""
+        worst = max(log, key=lambda entry: entry["drop"])
+        better = f"，當時引擎會走 {worst['better']}" if worst.get("better") and worst["better"] != worst["move"] else ""
+        return (f"第 {(worst['ply'] + 1) // 2} 手 {worst['move']} 是我最差的一步，約損失 {worst['drop'] / 100:.0f} 兵"
+                f"{better}；這盤共有 {len(log)} 步明顯失誤。")
 
     def _chess(self, moves: list[str], engine: bool, skill: int = 0) -> dict:
         result = self.request("VM.Chess", {"moves": moves, "engine": engine, "skill": skill}).wait(120 + VM_BOOT_WAIT)
