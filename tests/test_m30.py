@@ -601,3 +601,12 @@ class VisitorRecallTest(unittest.TestCase):
         tagged = "[Claude, a visitor and not your user, says:] 你今天有解過數論謎題嗎？"
         self.assertEqual(VISITOR_TAG.sub("", tagged), "你今天有解過數論謎題嗎？")
         self.assertEqual(VISITOR_TAG.sub("", "[note] 普通的話"), "[note] 普通的話")
+
+
+class DatedRecallTest(unittest.TestCase):
+    def test_recalled_memories_carry_their_date(self):
+        from aether.components.lm.component import _when
+        import time as _t
+        stamp = _t.mktime((2026, 12, 9, 18, 5, 0, 0, 0, -1))
+        self.assertEqual(_when(stamp), "2026-12-09 18:05")
+        self.assertEqual(_when(None), "?")

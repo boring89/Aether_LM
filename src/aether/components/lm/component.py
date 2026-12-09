@@ -55,6 +55,13 @@ STATUS_CHOICES = ("idle", "thinking", "error")
 # M30: how a visitor's message is marked (see on_data); searches and routing use the words without it
 VISITOR_TAG = re.compile(r"^\[[^\]\n]{1,60}, a visitor and not your user, says:\]\s*")
 
+
+def _when(created) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(created)))
+    except (TypeError, ValueError, OverflowError):
+        return "?"
+
 class AetherLM(AbstractComponent):
     hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     tick_interval = 20.0  # M18: retry what was deferred while the model was offline
@@ -402,6 +409,7 @@ class AetherLM(AbstractComponent):
         if not result.ok or not result.value:
             return ""
 
-        lines = [f"- {hit['text']}" for hit in result.value]
+        lines = [f"- ({_when(hit.get('created'))}) {hit['text']}" if hit.get("created") else f"- {hit['text']}"
+                 for hit in result.value]  # dated: "did you ... today?" needs to know when (12-09)
         return ("Your own long-term memories that may be relevant: what you did, read and were told (written "
                 "in the first person by you; some may be old or unrelated):\n" + "\n".join(lines))
