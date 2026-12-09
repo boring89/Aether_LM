@@ -10,6 +10,8 @@ written to disk is not in them.
 
 from __future__ import annotations
 
+import base64
+import re
 import time
 from collections import deque
 
@@ -19,6 +21,7 @@ from .machine import VirtualMachine, VMError
 
 STATUS = "VM.Current.Status"
 ALERT = "VM.Alert"
+WORKSHOP = "workshop"
 
 
 class VMComponent(AbstractComponent):
@@ -52,6 +55,11 @@ class VMComponent(AbstractComponent):
         dmz.capability("VM.Checkpoint", Schema.struct(task_id=int),
                        "Snapshot the VM as task-<id> before a task acts in it", Risk.LOW)
         dmz.capability("VM.Status", None, "VM state", Risk.LOW)
+        dmz.capability("VM.Run", Schema.struct(
+            name=Schema(str, description="File name in the workshop: letters, digits, - _, ending in .py"),
+            code=Schema(str, description="The Python 3 program (standard library only)")),
+            "Write a Python program into the VM's workshop and run it there: no network, 20 s, 512 MB",
+            Risk.MEDIUM)
 
     def _boot(self) -> None:
         self.vm.start(network=False)  # never a network device after provisioning
@@ -134,6 +142,14 @@ class VMComponent(AbstractComponent):
             self.vm.drop_snapshot(old)
         return Result.completed(source=self.name, message=f"checkpoint {name}", value={"snapshot": name})
 
+    def _run_program(self, name: str, code: str) -> Result:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}\.py", name) or len(code) > 20000:
+            return self.reject("INVALID_PARAMS", "a short .py name and at most 20000 characters")
+        self.vm.call("fs.mkdir", path=WORKSHOP)
+        self.vm.call("fs.write", path=f"{WORKSHOP}/{name}", data=base64.b64encode(code.encode()).decode("ascii"))
+        value = self.vm.call("py.run", path=f"{WORKSHOP}/{name}")
+        return Result.completed(source=self.name, message=f"ran {name}: exit {value.get('code')}", value=value)
+
     def on_request(self, name, params):
         try:
             if name == "VM.Status":
@@ -143,6 +159,8 @@ class VMComponent(AbstractComponent):
             if name == "VM.Snapshot":
                 self.vm.snapshot(params["name"])
                 return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
+            if name == "VM.Run":
+                return self._run_program(params["name"], params["code"])
             if name == "VM.Checkpoint":
                 return self._checkpoint(params["task_id"])
             if name == "VM.Restore":

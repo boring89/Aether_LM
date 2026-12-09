@@ -140,7 +140,7 @@ def run() -> int:
     configure(logging.WARNING)
     habitat = settings.HABITAT and sandbox_available()
     app = Application(autonomy=True, habitat=habitat, network=settings.NETWORK, body=settings.BODY,
-                      selfmod=settings.SELFMOD, rehearse=settings.REHEARSE)
+                      selfmod=settings.SELFMOD, rehearse=settings.REHEARSE, workshop=settings.WORKSHOP)
     daemon = Daemon(app)
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)

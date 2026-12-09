@@ -14,6 +14,7 @@ import os
 import socket
 import subprocess
 import threading
+import time
 
 PORT = 5000
 WORLD = "/srv/world"
@@ -115,6 +116,44 @@ def op_list(path="."):
     return {"entries": sorted(e + ("/" if os.path.isdir(os.path.join(full, e)) else "") for e in os.listdir(full))}
 
 
+PYTHON = "/usr/bin/python3"
+RUN_LIMIT = 20  # seconds (the host waits 30 s for any reply)
+OUTPUT_LIMIT = 8000  # characters of stdout and of stderr
+
+
+def _limits():
+    import resource
+    for limit, value in ((resource.RLIMIT_CPU, RUN_LIMIT), (resource.RLIMIT_AS, 512 << 20),
+                         (resource.RLIMIT_FSIZE, 4 << 20), (resource.RLIMIT_NPROC, 64)):
+        try:
+            resource.setrlimit(limit, (value, value))
+        except (ValueError, OSError):  # not every kernel takes every limit (tests run this on macOS)
+            pass
+
+
+def op_run(path, timeout=RUN_LIMIT):
+    """Run a Python file of the world with python3, in the world, limited; never with the display."""
+    full = world_path(path)
+    if not full.endswith(".py") or not os.path.isfile(full):
+        raise Fault("NOT_FOUND", f"{path} is not a Python file in the world")
+    started = time.monotonic()
+    try:
+        done = subprocess.run([PYTHON, "-I", full], cwd=os.path.dirname(full), capture_output=True,
+                              timeout=min(float(timeout), RUN_LIMIT), preexec_fn=_limits, stdin=subprocess.DEVNULL,
+                              env={"PATH": "/usr/bin:/bin", "HOME": WORLD, "LANG": "C.UTF-8"})
+        code, out, err = done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired as exc:
+        code, out, err = None, exc.stdout or b"", (exc.stderr or b"") + b"\n[stopped: took too long]"
+    return {"code": code, "seconds": round(time.monotonic() - started, 2),
+            "stdout": out.decode(errors="replace")[-OUTPUT_LIMIT:],
+            "stderr": err.decode(errors="replace")[-OUTPUT_LIMIT:]}
+
+
+def op_mkdir(path):
+    os.makedirs(world_path(path), exist_ok=True)
+    return {}
+
+
 OPS = {
     "ping": lambda: {"pid": os.getpid(), "uid": os.getuid()},
     "display.capture": SCREEN.capture,
@@ -128,6 +167,8 @@ OPS = {
     "fs.read": op_read,
     "fs.write": op_write,
     "fs.list": op_list,
+    "fs.mkdir": op_mkdir,
+    "py.run": op_run,
 }
 
 

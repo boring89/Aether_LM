@@ -32,6 +32,8 @@ HABITAT_DISK_MB = int(os.environ.get("AETHER_HABITAT_DISK_MB", "256"))
 # M9: the network gateway is off unless asked for; domains are fnmatch patterns, comma-separated.
 # AETHER_BODY=vm: the Operator's world is the virtual machine (python -m aether.vm.provision)
 BODY = os.environ.get("AETHER_BODY", "auto")
+# M29: the daemon keeps the VM (when provisioned) as a workshop where Aether runs its own programs
+WORKSHOP = os.environ.get("AETHER_WORKSHOP", "1").lower() in ("1", "true", "yes")
 NETWORK = os.environ.get("AETHER_NETWORK", "0").lower() in ("1", "true", "yes")
 NET_ALLOW = tuple(d.strip() for d in os.environ.get("AETHER_NET_ALLOW", "*").split(",") if d.strip())
 NET_DENY = tuple(d.strip() for d in os.environ.get("AETHER_NET_DENY", "").split(",") if d.strip())

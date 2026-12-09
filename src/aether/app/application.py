@@ -195,6 +195,7 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Self.Propose")
         # M27: the offline library: read-only, so chat, internal work and the drives may all use it
         .allow("Drives", Operation.EXEC, "Library.*")
+        .allow("Drives", Operation.EXEC, "VM.Run")  # M29: its own programs, in the VM's workshop
         .allow("AetherLM", Operation.EXEC, "Library.*")
         .allow("Cognition", Operation.EXEC, "Library.*")
         .allow("User", Operation.EXEC, "Library.*")
@@ -311,6 +312,7 @@ class Application:
         nodes_k: int = 0,
         drives: bool | None = None,
         library: bool | str | Path | None = None,
+        workshop: bool = False,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -387,7 +389,12 @@ class Application:
             self.vm = VMComponent(VirtualMachine())
             components.append(self.vm)  # registered before the devices that talk to it
             body = VMDriver(self.vm.vm)
-        elif body == "habitat":
+        elif workshop and VirtualMachine().provisioned():
+            # M29: the VM only as a workshop for Aether's own programs (VM.Run), not as a body:
+            # headless, no apps opened, a smaller memory, still no network device
+            self.vm = VMComponent(VirtualMachine(memory_mb=1024), open_apps=())
+            components.append(self.vm)
+        if body == "habitat":
             if self.habitat is None:
                 raise ValueError("body='habitat' needs habitat=True")
             body = HabitatDriver(self.habitat.habitat)
@@ -397,7 +404,7 @@ class Application:
         self.devices = build_devices(body) if body is not None else []
         self.eye: Eye | None = None
         self.body: Body | None = None
-        if self.vm is not None:
+        if self.vm is not None and isinstance(body, VMDriver):
             # a pixel desktop: OCR scenes, and a pointer that crosses 1024 px in a few steps
             driver = body
             self.eye = Eye(DesktopAnalyzer(lambda frame: driver.last if driver.last and driver.last.number >= frame.number
@@ -452,7 +459,7 @@ class Application:
             mind_ref = self.mind
             self.identity = Identity(
                 directory, model_name=lambda: model_name(model),
-                body=body if isinstance(body, str) else ("vm" if self.vm else type(body).__name__ if body else ""),
+                body=body if isinstance(body, str) else ("vm" if isinstance(body, VMDriver) else type(body).__name__ if body else ""),
                 memory_digest=store.digest,
                 feelings=lambda: self.drives.feeling() if self.drives is not None else None,
                 stats=lambda: {"memory": store.stats(),
@@ -540,7 +547,7 @@ class Application:
                 self.operator = Cognition(model, name="Operator", system_prompt=OPERATOR_PROMPT,
                                           max_tool_rounds=operator_rounds, default_deadline=task_timeout)
                 executors["Operator"] = Executor("Operator.RunTask", ("User", "Attention"),
-                                                 prepare="VM.Checkpoint" if self.vm else
+                                                 prepare="VM.Checkpoint" if isinstance(self.driver, VMDriver) else
                                                  "Habitat.Checkpoint" if self.habitat else None)
                 rules = DEFAULT_RULES + WORLD_RULES
             self.tasks = Tasks(TaskStore(tasks_db), max_internal_per_hour=max_internal_per_hour,

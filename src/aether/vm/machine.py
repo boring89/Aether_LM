@@ -10,6 +10,7 @@ Files (under ``data/vm`` by default):
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -88,6 +89,7 @@ class VirtualMachine:
         self._stream = None
         self._lock = threading.Lock()
         self._next_id = 0
+        self._disk_lock: int | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -104,13 +106,17 @@ class VirtualMachine:
             return
         if not self.disk.exists():
             raise VMError("NO_DISK", f"{self.disk} does not exist; run aether.vm.provision first")
+        self._claim_disk()
         binary = build_host()
         command = [str(binary), "--disk", str(self.disk), "--efi", str(self.efi), "--socket", str(self.socket_path),
                    "--cpus", str(self.cpus), "--memory-mb", str(self.memory_mb)]
         if network:
             command.append("--net")
+        # the host inherits the disk lock: it stays held while any VM runs on this disk, even one
+        # whose parent was killed, so a second VM never boots on the same disk
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, bufsize=0)
+                                        stderr=subprocess.PIPE, bufsize=0, pass_fds=(self._disk_lock,))
+        (self.dir / "vm.pid").write_text(str(self.process.pid))
         threading.Thread(target=self._read_console, args=(self.process.stdout,), daemon=True).start()
         threading.Thread(target=self._read_console, args=(self.process.stderr, "[host] "), daemon=True).start()
 
@@ -137,9 +143,40 @@ class VirtualMachine:
                 time.sleep(1.0)
         raise VMError("AGENT_TIMEOUT", f"the guest agent did not answer in {timeout:.0f}s ({last})")
 
+    def _claim_disk(self, wait: float = 40.0) -> None:
+        """Lock the disk for one VM. Two VMs on one disk corrupt its filesystem (found in the long
+        run, 12-09): a VM left running by a killed parent is asked to shut down first."""
+        if self._disk_lock is not None:
+            return
+        fd = os.open(self.dir / "vm.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        deadline = time.monotonic() + wait
+        asked = False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self._disk_lock = fd
+                return
+            except BlockingIOError:
+                if not asked:
+                    asked = True
+                    try:
+                        os.kill(int((self.dir / "vm.pid").read_text()), signal.SIGTERM)  # a clean guest shutdown
+                    except (OSError, ValueError):
+                        pass
+                if time.monotonic() > deadline:
+                    os.close(fd)
+                    raise VMError("DISK_IN_USE", f"another VM is still running on {self.disk}")
+                time.sleep(0.5)
+
+    def _release_disk(self) -> None:
+        if self._disk_lock is not None:
+            os.close(self._disk_lock)
+            self._disk_lock = None
+
     def stop(self, timeout: float = 30.0) -> None:
         self._drop()
         if self.process is None:
+            self._release_disk()
             return
         if self.process.poll() is None:
             self.process.send_signal(signal.SIGTERM)
@@ -152,6 +189,7 @@ class VirtualMachine:
             if pipe:
                 pipe.close()
         self.process = None
+        self._release_disk()
 
     # ------------------------------------------------------------------
     # Serial console (provisioning)

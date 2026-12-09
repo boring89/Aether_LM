@@ -44,6 +44,7 @@ from typing import Callable
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
+from .making import MADE, MakingMixin
 from .reading import READ, ReadingMixin
 from .sleep import DREAM, SLEEP, SleepMixin
 
@@ -107,7 +108,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
           "languages, textbooks, quotations and books) and keep notes. When part of you breaks, you check yourself. You never stop existing between conversations.")
 
 
-class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
+class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -141,6 +142,8 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
                       # M27: reading
                       "readings": [], "read_times": [], "reading_count": 0, "questions": [], "bookmarks": {},
                       "readings_at_goal": 0,
+                      # M29: making
+                      "makes": [], "make_seq": 0,
                       "talk": []}
         self._load()
         self.needs: dict = {}
@@ -158,6 +161,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
         dmz.event(DREAM, Schema.struct(text=str, insight=str), "Aether dreamt")
         dmz.event(GOAL, Schema.struct(id=int, text=str, status=str), "A goal Aether set itself changed state")
         dmz.event(READ, Schema.struct(title=str, note=str), "Aether read something from its library")
+        dmz.event(MADE, Schema.struct(what=str, ok=bool, note=str), "Aether wrote and ran a small program in its VM")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
         dmz.event(MOOD, Schema.struct(label=str, valence=float, arousal=float), "Aether's mood changed")
@@ -330,6 +334,9 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
         elif self.should_set_reading_goal(away):
             if self.set_reading_goal():
                 done.append("goal")
+        elif self.should_make(away):
+            if self.make_something():
+                done.append("making")
         elif self.should_read(away):
             if self.read_something():
                 done.append("reading")

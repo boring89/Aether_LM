@@ -162,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="keep the half-provisioned disk (boot 1 done) and redo boot 2")
     parser.add_argument("--update-agent", action="store_true",
                         help="copy a changed agent.py and units into a provisioned VM (no network)")
+    parser.add_argument("--repair", action="store_true",
+                        help="check and repair the VM's filesystem in one boot (no network, no login)")
     args = parser.parse_args(argv)
 
     directory = vm_dir()
@@ -169,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
     vm = VirtualMachine(directory)
     if args.update_agent:
         return update_agent(vm)
+    if args.repair:
+        return repair(vm)
     (directory / "provisioned").unlink(missing_ok=True)
     if args.resume and vm.disk.exists():
         say("resuming on the existing disk")
@@ -200,6 +204,36 @@ def boot_once(vm: VirtualMachine) -> bool:
         return False
     vm.stop()
     return True
+
+
+def repair(vm: VirtualMachine) -> int:
+    """Maintenance boot: systemd-fsck checks the root filesystem before it is mounted writable,
+    repairs what it finds, and the VM powers off. A VM stopped mid-write (a crash, a kill) can leave
+    ext4 metadata with bad checksums; the kernel then remounts it read-only and programs crash."""
+    if not vm.provisioned():
+        say("the VM is not provisioned")
+        return 1
+    say("repair boot: forced fsck of the root filesystem, then power off")
+    write_grub(vm.disk, 'fsck.mode=force fsck.repair=yes systemd.run="sync" systemd.run_success_action=poweroff')
+    vm.start(network=False)
+    try:
+        vm.process.wait(600)
+    except subprocess.TimeoutExpired:
+        vm.stop()
+        say("the repair boot did not finish")
+        return 1
+    finally:
+        vm.stop()
+        write_grub(vm.disk)
+    text = vm._console_text
+    lines = [l.strip() for l in text.splitlines() if "fsck" in l.lower() or "vda1" in l or "FIXED" in l.upper()]
+    for line in lines[-12:]:
+        say(f"  {line[:160]}")
+    if "EXT4-fs error" in text:
+        say("the kernel still reported filesystem errors")
+        return 2
+    say("filesystem checked; boot entry restored")
+    return 0
 
 
 def update_agent(vm: VirtualMachine) -> int:
