@@ -64,6 +64,7 @@ class AetherLM(AbstractComponent):
         *,
         input_type: str = "User.Input",
         max_tool_rounds: int = 8,
+        context_tokens: int | None = None,
         capability_timeout: float = 30.0,
         retrieve: int = 3,
         retrieve_timeout: float = 2.0,
@@ -78,7 +79,7 @@ class AetherLM(AbstractComponent):
         self.retrieve_timeout = retrieve_timeout
         self.last_actions: list[str] = []
         self.last_route: dict | None = None
-        self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout)
+        self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout, context_tokens=context_tokens)
 
         self.deferred: list[tuple[float, str]] = []  # M18: messages that arrived while the model was offline
         self.max_deferred = 20

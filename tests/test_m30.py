@@ -455,3 +455,57 @@ class DiskStallRetryTest(OnDemandVMTest):
         vm.call = lambda op, **p: (_ for _ in ()).throw(VMError("BAD_REQUEST", "Input/output error"))
         self.assertFalse(component.on_request("VM.Chess", {"moves": []}).ok)
         self.assertEqual(vm.starts, 2)  # one reboot, not a loop
+
+
+class ContextFitTest(unittest.TestCase):
+    """A long conversation is fitted into the model's context instead of failing (12-09)."""
+
+    def test_the_oldest_talk_goes_first_and_the_question_stays(self):
+        from aether.components.lm.toolloop import estimate_tokens, fit
+        messages = [{"role": "system", "content": "You are Aether."}]
+        for i in range(40):
+            messages += [{"role": "user", "content": f"問題 {i} " + "很長的話" * 60},
+                         {"role": "assistant", "content": f"回答 {i} " + "很長的回覆" * 80}]
+        messages.append({"role": "user", "content": "最新的問題"})
+        before = len(messages)
+        dropped = fit(messages, None, 2000, len(messages) - 1)
+        self.assertGreater(dropped, 0)
+        self.assertEqual(len(messages), before - dropped)
+        self.assertLessEqual(sum(estimate_tokens(m) for m in messages), 2000)
+        self.assertEqual(messages[0]["content"], "You are Aether.")
+        self.assertEqual(messages[1]["role"], "user")  # never an answer to nothing
+        self.assertEqual(messages[-1]["content"], "最新的問題")
+
+    def test_a_huge_system_message_is_shortened_from_its_end(self):
+        from aether.components.lm.toolloop import fit
+        messages = [{"role": "system", "content": "You are Aether.\n" + "回憶" * 20000},
+                    {"role": "user", "content": "嗨"}]
+        fit(messages, None, 1000, 1)
+        self.assertTrue(messages[0]["content"].startswith("You are Aether."))
+        self.assertLess(len(messages[0]["content"]), 4000)
+        self.assertEqual(messages[-1]["content"], "嗨")
+
+    def test_the_loop_retries_tighter_when_the_server_says_too_long(self):
+        from aether.components.lm.base import ModelError
+        from aether.components.lm.toolloop import ToolLoop
+
+        class Model:
+            def __init__(self):
+                self.sizes = []
+
+            def chat(self, messages, tools=None):
+                self.sizes.append(len(messages))
+                if len(self.sizes) == 1:
+                    raise ModelError("{'code': 400, 'message': 'request exceeds the available context size'}")
+                return ModelReply("好的")
+
+        component = type("C", (), {"capabilities": lambda self: []})()
+        model = Model()
+        loop = ToolLoop(component, model, context_tokens=4000, reply_tokens=500)
+        messages = [{"role": "system", "content": "s"}]
+        for i in range(30):
+            messages += [{"role": "user", "content": "話" * 300}, {"role": "assistant", "content": "答" * 300}]
+        messages.append({"role": "user", "content": "現在"})
+        self.assertEqual(loop.run(messages).text, "好的")
+        self.assertLess(model.sizes[1], model.sizes[0])
+        self.assertEqual(messages[-1]["content"], "現在")

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from ...core import Capability, Result
-from .base import ModelBackend, ToolCall
+from .base import ModelBackend, ModelError, ToolCall
 
 if TYPE_CHECKING:
     from ...core import AbstractComponent
@@ -35,7 +35,12 @@ INTERNAL = frozenset({"Mind.Route", "Mind.Observe"})  # plumbing, never offered 
 class ToolLoop:
 
     def __init__(self, component: AbstractComponent, model: ModelBackend,
-                 max_rounds: int = 4, capability_timeout: float = 30.0):
+                 max_rounds: int = 4, capability_timeout: float = 30.0, context_tokens: int | None = None,
+                 reply_tokens: int = 1536):
+        """``context_tokens``: the model's context; each prompt is fitted into it, minus ``reply_tokens``
+        (found in the long run, 12-09: a long conversation outgrew 8k and Aether could not answer)."""
+        self.context_tokens = context_tokens
+        self.reply_tokens = reply_tokens
         self.component = component
         self.model = model
         self.max_rounds = max_rounds
@@ -54,6 +59,7 @@ class ToolLoop:
 
         tools, names = self.tool_specs(focus)
         result = LoopResult("")
+        keep_from = max(1, len(messages) - 1)  # the message being answered, and this run's turns, stay
         rounds = self.max_rounds if max_rounds is None else max_rounds
         if focus is not None and tools:
             rounds = max(rounds, 1)  # room to widen, then act
@@ -71,7 +77,7 @@ class ToolLoop:
                     "No more tool calls are possible now. Answer in plain text with what you have "
                     "done and found so far; do not write tool calls.")})
 
-            reply = self.model.chat(messages, offered)
+            reply = self._chat(messages, offered, keep_from)
             result.rounds += 1
             round_index += 1
             if offered:
@@ -118,6 +124,19 @@ class ToolLoop:
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": describe(outcome)})
 
         return result
+
+    def _chat(self, messages: list[dict], offered: list[dict] | None, keep_from: int):
+        if self.context_tokens is None:
+            return self.model.chat(messages, offered)
+        budget = self.context_tokens - self.reply_tokens
+        keep_from -= fit(messages, offered, budget, keep_from)
+        try:
+            return self.model.chat(messages, offered)
+        except ModelError as exc:
+            if "context" not in str(exc):
+                raise
+            fit(messages, offered, int(budget * 0.7), keep_from)  # the estimate was short: once, tighter
+            return self.model.chat(messages, offered)
 
     def tool_specs(self, focus: tuple[str, ...] | None = None) -> tuple[list[dict], dict[str, Capability]]:
         tools, names = [], {}
@@ -179,3 +198,29 @@ def describe(result: Result) -> str:
     if result.value is not None:
         payload["value"] = result.value
     return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+def estimate_tokens(value: Any) -> int:
+    """A cautious token count: UTF-8 bytes / 3 (about right for Chinese, generous for English)."""
+    return len(json.dumps(value, ensure_ascii=False).encode()) // 3 + 1
+
+
+def fit(messages: list[dict], tools: list[dict] | None, budget: int, keep_from: int) -> int:
+    """Drop the oldest conversation (after the system message, before ``keep_from``) until the prompt
+    fits ``budget`` tokens; if that is not enough, shorten the system message from its end (where recalled
+    memories are). Changes ``messages`` in place; returns how many messages were dropped."""
+    used = estimate_tokens(tools or []) + sum(estimate_tokens(m) for m in messages)
+    first = 1 if messages and messages[0].get("role") == "system" else 0
+    dropped = 0
+    while used > budget and first < keep_from - dropped:
+        used -= estimate_tokens(messages.pop(first))
+        dropped += 1
+    while dropped and first < keep_from - dropped and messages[first].get("role") in ("tool", "assistant"):
+        used -= estimate_tokens(messages.pop(first))  # never start the history with an answer to nothing
+        dropped += 1
+    if used > budget and first:
+        system = str(messages[0].get("content") or "")
+        cut = max(200, len(system) - (used - budget) * 3)
+        if cut < len(system):
+            messages[0] = {**messages[0], "content": system[:cut] + "\n…"}
+    return dropped

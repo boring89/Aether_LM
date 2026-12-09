@@ -52,9 +52,9 @@ class Cognition(AbstractComponent):
 
     def __init__(self, model: ModelBackend, *, name: str | None = None, max_tool_rounds: int = 6,
                  capability_timeout: float = 30.0, default_deadline: float = 180.0,
-                 system_prompt: str = TASK_PROMPT):
+                 system_prompt: str = TASK_PROMPT, context_tokens: int | None = None):
         super().__init__(name)
-        self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout)
+        self.loop = ToolLoop(self, model, max_tool_rounds, capability_timeout, context_tokens=context_tokens)
         self.default_deadline = default_deadline
         self.system_prompt = system_prompt
 

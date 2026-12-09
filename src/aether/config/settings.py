@@ -23,6 +23,8 @@ MODEL_FALLBACK_URLS = os.environ.get("AETHER_MODEL_FALLBACK_URLS", "").split()
 # Reasoning ("thinking") mode multiplies reply latency (146 s vs 4 s for a short
 # answer with Qwen3.5-9B on an M2 Pro), so Aether turns it off unless asked.
 MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "true", "yes")
+# the model server's context (llama-server -c); prompts are fitted into it, leaving room for the reply
+MODEL_CONTEXT = int(os.environ.get("AETHER_MODEL_CONTEXT", "8192"))
 
 # Run the workspace inside the sandboxed Habitat (M4). On by default where sandbox-exec exists.
 HABITAT = os.environ.get("AETHER_HABITAT", "1").lower() in ("1", "true", "yes")

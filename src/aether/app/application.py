@@ -291,6 +291,7 @@ class Application:
         workspace: str | Path = settings.WORKSPACE_DIR,
         policy: Policy | None = None,
         *,
+        model_context: int | None = None,
         data_dir: str | Path | None = None,
         autonomy: bool = False,
         reflection_idle: float = 120.0,
@@ -323,7 +324,8 @@ class Application:
         unless nothing is kept.
         """
 
-        model = model if model is not None else default_model()
+        if model is None:  # the real model server: prompts are fitted into its context
+            model, model_context = default_model(), model_context or settings.MODEL_CONTEXT
 
         if data_dir == ":memory:":
             conversation_db = memory_db = tasks_db = ":memory:"
@@ -425,7 +427,7 @@ class Application:
         self.memory = Memory(MemoryStore(memory_db, embedder=Embedder() if vectors else None), episodes=True,
                              summarize=consolidator(model), encode=encoder(model) if vectors else None,
                              salience_model=SalienceModel(mind_path.with_name("salience.json") if mind_path else None))
-        self.lm = AetherLM(model, memory)
+        self.lm = AetherLM(model, memory, context_tokens=model_context)
         components += [*self.devices, self.ui, self.filesystem, self.memory, self.lm]
 
         self.perception: Perception | None = None
@@ -550,14 +552,15 @@ class Application:
             executors, rules = {}, DEFAULT_RULES
             if self.body is not None:  # a world to act in (M8)
                 self.operator = Cognition(model, name="Operator", system_prompt=OPERATOR_PROMPT,
-                                          max_tool_rounds=operator_rounds, default_deadline=task_timeout)
+                                          max_tool_rounds=operator_rounds, default_deadline=task_timeout,
+                                          context_tokens=model_context)
                 executors["Operator"] = Executor("Operator.RunTask", ("User", "Attention"),
                                                  prepare="VM.Checkpoint" if isinstance(self.driver, VMDriver) else
                                                  "Habitat.Checkpoint" if self.habitat else None)
                 rules = DEFAULT_RULES + WORLD_RULES
             self.tasks = Tasks(TaskStore(tasks_db), max_internal_per_hour=max_internal_per_hour,
                                executors=executors, task_timeout=task_timeout)
-            self.cognition = Cognition(model)
+            self.cognition = Cognition(model, context_tokens=model_context)
             components += [
                 self.tasks,
                 self.cognition,
