@@ -109,6 +109,14 @@ class StoreTest(StoreCase):
         self.assertEqual([d["title"] for d in self.library.search("提取資訊")], [])  # the old row left the index
         self.assertEqual(self.library.search("新的記憶條目")[0]["title"], "記憶")
 
+    def test_the_chosen_articles_in_many_languages_count_as_one_source(self):
+        self.library.add_many([(f"{lang}wiki-chosen", lang, f"Life ({lang})", "", "CC BY-SA 4.0", "life " * 500)
+                               for lang in ("en", "fr", "de", "es", "ru", "ar", "vi", "id", "it", "hi")])
+        rng = random.Random(2)
+        picks = [self.library.random(rng=rng)["source"] for _ in range(300)]
+        chosen = sum(p.endswith("wiki-chosen") for p in picks)
+        self.assertLess(chosen, 300 * 0.35)  # 1 of 5 sources, not 10 of 14
+
     def test_wandering_reads_an_index_not_the_whole_library(self):
         plan = self.library.conn.execute("explain query plan select source, lang, min(id), max(id) from docs "
                                          "group by source, lang").fetchall()

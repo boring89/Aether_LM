@@ -166,10 +166,13 @@ class Library:
                 self._ranges = self.conn.execute(
                     "select source, lang, min(id), max(id) from docs group by source, lang").fetchall()
             ranges = [r for r in self._ranges if not lang or r[1] == lang]
+            groups: dict[str, list] = {}  # the chosen articles, in all their languages, count as one source
+            for r in ranges:
+                groups.setdefault("chosen" if r[0].endswith("wiki-chosen") else r[0], []).append(r)
             for _ in range(30):
-                if not ranges:
+                if not groups:
                     return None
-                source, doc_lang, low, high = rng.choice(ranges)
+                source, doc_lang, low, high = rng.choice(groups[rng.choice(sorted(groups))])
                 row = self.conn.execute(
                     "select id, source, lang, title, chars from docs where id>=? and id<=? and source=? and lang=?"
                     " and chars>=? order by id limit 1",
