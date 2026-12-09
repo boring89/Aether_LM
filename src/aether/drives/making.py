@@ -189,6 +189,7 @@ class MakingMixin:
         if to_hant is not None and available():
             note, nxt = to_hant([note, nxt])
         note = note or ("它跑出了結果。" if ok else "它沒能跑起來。")
+        entry["code"] = program[:6000]  # for `aether top` (12-09): the VM forgets it at the next boot
         entry.update(ok=ok, note=note[:300], next=nxt[:200], file=name, lines=program.count("\n") + 1,
                      output=output[-600:])
         self.inner["makes"] = (self.inner.get("makes", []) + [entry])[-20:]
@@ -287,6 +288,7 @@ class MakingMixin:
         tests = f"自己寫的測試通過 {passed}/{total}" if total else "沒有寫成測試"
         shelf = ("，改進了工具箱裡的 " if improving else "，收進工具箱：") + module if kept_it else ""
         note = note or ("它跑出了結果。" if ok else "它沒能通過自己的測試。")
+        entry["code"] = program[:6000]  # for `aether top` (12-09): the VM forgets it at the next boot
         entry.update(ok=ok, note=note[:300], file=f"{module}.py", lines=program.count("\n") + 1, tests=[passed, total],
                      kept=bool(kept_it), improved=improving and bool(kept_it), output=output[-600:])
         self.inner["makes"] = (self.inner.get("makes", []) + [entry])[-20:]

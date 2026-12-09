@@ -261,6 +261,7 @@ class PlayMixin:
                 break
         story["last"] = screen[-1500:]
         story["sessions"] += 1
+        story["transcript"] = [entry[:600] for entry in log][-14:]  # for `aether top` (12-09)
         story["seen"] = list(seen)[-400:]
         progressed = new_places >= 3 or (story["score"] or 0) > (score_before or 0)
         story["stale"] = 0 if progressed else story.get("stale", 0) + 1
@@ -331,11 +332,16 @@ class PlayMixin:
                     game["blunders"] += 1  # it named no legal move twice: one is chosen for it
                     mine = self.rng.choice(state["legal"])
                     judged = self._judge_move(game, mine)
+            thought = re.search(r"THINK\s*[:：]\s*(.+)", again if why else said)
+            game["thoughts"] = (game.get("thoughts") or []) + [{  # for `aether top` (12-09)
+                "ply": len(game["moves"]) + 1, "move": mine, "think": (thought.group(1).strip() if thought else "")[:200],
+                "warned": bool(why), "drop": judged["drop"] if judged else None}]
             if judged:
                 game["log"] = (game.get("log") or []) + [{"ply": len(game["moves"]) + 1, "move": mine,
                                                          "drop": judged["drop"], "better": judged["better"]}]
             game["moves"].append(mine)
             state = self._chess(game["moves"], engine=True, skill=game["skill"])
+            game["board"] = state.get("board", game.get("board"))
             if state.get("reply"):
                 game["moves"].append(state["reply"])
         if not state["over"]:
@@ -356,6 +362,8 @@ class PlayMixin:
             if record["losses_in_row"] >= 2:
                 record["skill"], record["losses_in_row"] = max(0, record["skill"] - 1), 0
         play["chess"] = None
+        play["chess_last"] = {**{k: game.get(k) for k in ("moves", "color", "skill", "thoughts", "board")},
+                              "result": outcome, "ended": self.clock()}
         words = {"won": "我贏了", "lost": "我輸了", "drawn": "和棋"}[outcome]
         lesson = self._chess_lesson(game)
         if lesson:

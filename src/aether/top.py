@@ -1,5 +1,8 @@
 """``scripts/aether top``: a live view of Aether in the terminal, like htop. Read-only; ``q`` quits.
 
+Views (number keys, or Tab): 1 overview, 2 chess (the board, its thought for each move), 3 programs (the
+code it wrote and what it printed), 4 story (the last session of a text adventure). Arrow keys or j/k scroll.
+
 What it shows, refreshed every two seconds:
 - the header: up time, awake or asleep, mood, letters waiting, whether it stepped aside for the GPU;
 - the machine: the daemon's memory, the model server (loaded or unloaded, its memory), GPU, swap, the VM;
@@ -150,8 +153,13 @@ LIFE = {"read": lambda d: f"read «{d.get('title', '')}» part {d.get('part', ''
         "mood": lambda d: f"mood: {d.get('label', '')}"}
 
 
-def lines(d: dict, cols: int) -> list[tuple[str, int]]:
+VIEWS = ("overview", "chess", "programs", "story")
+
+
+def lines(d: dict, cols: int, view: str = "overview") -> list[tuple[str, int]]:
     """The screen as (text, style) rows; style 0 plain, 1 title, 2 good, 3 warn, 4 dim."""
+    if view != "overview":
+        return {"chess": chess_lines, "programs": program_lines, "story": story_lines}[view](d, cols)
     now, s, inner = d["time"], d.get("status") or {}, d.get("inner") or {}
     rows: list[tuple[str, int]] = []
     add = lambda text, style=0: rows.append((clip(text, cols - 1), style))  # noqa: E731
@@ -239,10 +247,124 @@ def lines(d: dict, cols: int) -> list[tuple[str, int]]:
     return rows
 
 
-def draw(screen, d: dict) -> None:
+def _adder(rows: list, cols: int):
+    return lambda text="", style=0: rows.append((clip(text, cols - 1), style))
+
+
+def chess_lines(d: dict, cols: int) -> list[tuple[str, int]]:
+    rows: list[tuple[str, int]] = []
+    add = _adder(rows, cols)
+    play = (d.get("inner") or {}).get("play") or {}
+    record = play.get("chess_record") or {}
+    game, live = play.get("chess"), True
+    if not game:
+        game, live = play.get("chess_last"), False
+    add(f"CHESS  record {record.get('won', 0)}-{record.get('lost', 0)}-{record.get('drawn', 0)}  "
+        f"(won-lost-drawn), engine level {record.get('skill', 0)}", 1)
+    if not game:
+        add("  no game yet")
+        return rows
+    moves = game.get("moves") or []
+    add(f"  {'a game in progress' if live else 'the last game: ' + str(game.get('result'))}, Aether plays "
+        f"{game.get('color')}, {len(moves)} plies (move {len(moves) // 2 + 1})"
+        + (f", second thoughts {game['second_thoughts']}" if game.get("second_thoughts") else ""))
+    add("")
+    for line in (game.get("board") or "(the board is drawn from the next move on)").splitlines():
+        add("  " + line, 0)
+    add("")
+    pairs = [f"{i // 2 + 1}.{' '.join(moves[i:i + 2])}" for i in range(0, len(moves), 2)]
+    line = "  moves:"
+    for pair in pairs:  # wrapped, not cut
+        if width(line) + len(pair) + 1 > cols - 2:
+            add(line, 4)
+            line = "        "
+        line += " " + pair
+    add(line, 4)
+    add("")
+    add("ITS THOUGHTS", 1)
+    for t in (game.get("thoughts") or [])[-10:][::-1]:
+        flag = f"  ⚠ warned, kept {t['move']}" if t.get("warned") else ""
+        drop = f"  (gave away {t['drop'] / 100:.1f} pawns)" if t.get("drop") and t["drop"] >= 100 else ""
+        add(f"  ply {t['ply']:>3}  {t['move']:<6} {t.get('think') or ''}{flag}{drop}",
+            3 if drop else 0)
+    if not game.get("thoughts"):
+        add("  (recorded from the next move on)", 4)
+    lessons = play.get("chess_lessons") or []
+    if lessons:
+        add("")
+        add("LESSONS", 1)
+        for lesson in lessons[-3:]:
+            add("  " + lesson)
+    return rows
+
+
+def program_lines(d: dict, cols: int) -> list[tuple[str, int]]:
+    rows: list[tuple[str, int]] = []
+    add = _adder(rows, cols)
+    makes = (d.get("inner") or {}).get("makes") or []
+    add(f"PROGRAMS  {sum(1 for m in makes if m.get('ok'))}/{len(makes)} ran", 1)
+    if not makes:
+        add("  none yet")
+        return rows
+    for m in makes[-4:-1][::-1]:
+        add(f"  earlier: {m.get('file', '-')}  {m.get('what', '')}  ({'ran' if m.get('ok') else 'failed'})", 4)
+    m = makes[-1]
+    add("")
+    tests = m.get("tests")
+    add(f"{m.get('file', '-')}: {m.get('what', '')}  —  from «{m.get('reading', '')}», "
+        f"{'ran' if m.get('ok') else 'failed'}" + (f", its own tests {tests[0]}/{tests[1]}" if tests else "")
+        + (", kept in its toolbox" if m.get("kept") else ""), 2 if m.get("ok") else 3)
+    if m.get("note"):
+        add(f"  it says: {m['note']}")
+    add("")
+    add("CODE", 1)
+    code = m.get("code")
+    if code:
+        for number, line in enumerate(code.splitlines(), 1):
+            add(f"  {number:>3}  {line}", 0)
+    else:
+        add("  (the code is kept from the next program on)", 4)
+    add("")
+    add("OUTPUT", 1)
+    for line in (m.get("output") or "").splitlines()[-20:]:
+        add("  " + line, 4)
+    return rows
+
+
+def story_lines(d: dict, cols: int) -> list[tuple[str, int]]:
+    rows: list[tuple[str, int]] = []
+    add = _adder(rows, cols)
+    play = (d.get("inner") or {}).get("play") or {}
+    story = play.get("story") or {}
+    done = play.get("stories") or []
+    add(f"STORY  {story.get('game', '-')}, session {story.get('sessions', 0)}, score {story.get('score')}"
+        + ("  (set aside)" if story.get("set_aside") else "  (ended)" if story.get("ended") else ""), 1)
+    if done:
+        add("  played before: " + ", ".join(f"{s['game']} ×{s.get('sessions', 0)}"
+                                            + (" (set aside)" if s.get("set_aside") else "") for s in done[-6:]), 4)
+    add("")
+    add("ITS NOTES", 1)
+    for line in (story.get("notes") or "").splitlines():
+        add("  " + line)
+    add("")
+    add("LAST SESSION", 1)
+    transcript = story.get("transcript")
+    if transcript:
+        for entry in transcript:
+            first, *rest = entry.splitlines() or [""]
+            add("  " + first, 2)
+            for line in rest[:6]:
+                add("    " + line, 0)
+    else:
+        add("  commands: " + ", ".join((story.get("commands") or [])[-14:]), 0)
+        add("  (the full session is kept from the next one on)", 4)
+    return rows
+
+
+def draw(screen, d: dict, view: str = "overview", offset: int = 0) -> None:
     screen.erase()
     rows, cols = screen.getmaxyx()
-    for y, (text, style) in enumerate(lines(d, cols)[:rows - 1]):
+    for y, (text, style) in enumerate(lines(d, cols, view)[offset:offset + rows - 1]):
         attr = {1: curses.A_BOLD | curses.color_pair(1), 2: curses.color_pair(2), 3: curses.color_pair(3),
                 4: curses.A_DIM}.get(style, 0)
         try:
@@ -250,7 +372,9 @@ def draw(screen, d: dict) -> None:
         except curses.error:
             pass
     try:
-        screen.addstr(rows - 1, 0, clip("q quit · r refresh · read-only", cols - 1), curses.A_DIM)
+        tabs = "  ".join(f"[{i}] {v}" if v != view else f"<{i} {v}>" for i, v in enumerate(VIEWS, 1))
+        screen.addstr(rows - 1, 0, clip(f"{tabs}   ↑↓ scroll · r refresh · q quit · read-only", cols - 1),
+                      curses.A_DIM)
     except curses.error:
         pass
     screen.refresh()
@@ -263,11 +387,24 @@ def _loop(screen, every: float) -> None:
         curses.init_pair(pair, colour, -1)
     screen.timeout(200)
     data, last = collect(), time.monotonic()
+    view, offset = "overview", 0
     while True:
-        draw(screen, data)
+        draw(screen, data, view, offset)
         key = screen.getch()
         if key in (ord("q"), ord("Q"), 27):
             return
+        if ord("1") <= key <= ord(str(len(VIEWS))):
+            view, offset = VIEWS[key - ord("1")], 0
+        elif key == 9:  # Tab
+            view, offset = VIEWS[(VIEWS.index(view) + 1) % len(VIEWS)], 0
+        elif key in (curses.KEY_DOWN, ord("j")):
+            offset += 1
+        elif key in (curses.KEY_UP, ord("k")):
+            offset = max(0, offset - 1)
+        elif key == curses.KEY_NPAGE:
+            offset += 20
+        elif key == curses.KEY_PPAGE:
+            offset = max(0, offset - 20)
         if key in (ord("r"), ord("R")) or time.monotonic() - last >= every:
             data, last = collect(), time.monotonic()
 
@@ -275,8 +412,8 @@ def _loop(screen, every: float) -> None:
 def main(argv: list[str] | None = None) -> int:
     import locale
     locale.setlocale(locale.LC_ALL, "")
-    if argv and argv[0] == "--once":  # print one screen, for logs and tests
-        for text, _ in lines(collect(), 120):
+    if argv and argv[0] == "--once":  # print one screen, for logs and tests: --once [view]
+        for text, _ in lines(collect(), 120, argv[1] if len(argv) > 1 and argv[1] in VIEWS else "overview"):
             print(text)
         return 0
     curses.wrapper(_loop, 2.0)

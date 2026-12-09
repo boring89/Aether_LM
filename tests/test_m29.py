@@ -104,6 +104,7 @@ class MakingTest(unittest.TestCase):
         made = self.drives.inner["makes"][-1]
         self.assertTrue(made["ok"])
         self.assertEqual(made["tries"], 2)
+        self.assertEqual(made["code"].strip(), GOOD.strip())  # the fixed code is kept for `aether top`
         notes = [r.text for r in self.app.memory.store.recent(10) if r.text.startswith("我寫了")]
         self.assertEqual(len(notes), 1)
         self.assertIn("〈squares of the whales〉（因為讀了《Square number》），它跑起來了", notes[0])

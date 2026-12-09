@@ -203,6 +203,8 @@ class PlayTest(Base):
         self.assertEqual(story["score"], 60)
         self.assertEqual(story["notes"], "I walked north three times.")
         self.assertIn("我玩了文字冒險《Advent》第 1 回，走了 12 步，分數 60。有點好玩。", self.memories("我玩了"))
+        self.assertEqual(len(story["transcript"]), 12)
+        self.assertTrue(story["transcript"][0].startswith("> "))
         self.assertIn("play", self.away(121))
         self.assertEqual(play["chess_record"]["lost"], 1)  # mated by the engine
         self.assertIsNone(play["chess"])
@@ -750,6 +752,10 @@ class ChessLookTest(Base):
         first = self.vm.chess_calls[1][0]
         self.assertEqual(first, ["e2e4"])  # the move played is the second thought
         self.assertTrue(result["over"])
+        last = drives.inner["play"]["chess_last"]  # kept for `aether top`
+        self.assertEqual(last["thoughts"][0]["ply"], 1)
+        self.assertTrue(last["thoughts"][0]["warned"])
+        self.assertEqual(last["result"], "lost")
         lessons = drives.inner["play"]["chess_lessons"]
         self.assertEqual(len(lessons), 1)
         self.assertIn("第 2 手 g2g4 是我最差的一步，約損失 9 兵，當時引擎會走 e2e4", lessons[0])

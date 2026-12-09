@@ -47,6 +47,25 @@ class TopTest(unittest.TestCase):
         self.assertIn("Drives: play (chess) failed", screen)
         self.assertIn("model busy 10% of 2.0h, 3 calls (Drives 3)", screen)
 
+    def test_the_other_views(self):
+        d = collect(self.data, status=self.status)
+        d["inner"]["play"]["chess"].update(board=" +---+\n | r |", thoughts=[
+            {"ply": 5, "move": "f3g5", "think": "attack f7", "warned": True, "drop": 436}])
+        d["inner"]["makes"][-1].update(file="m2.py", what="tides", code="print(1)\nprint(2)", output="1\n2",
+                                       tests=[2, 2], kept=True)
+        d["inner"]["play"]["story"] = {"game": "Advent.z5", "sessions": 2, "score": 36, "notes": "a well house",
+                                       "transcript": ["> north\nYou are in a forest."]}
+        chess = "\n".join(t for t, _ in lines(d, 120, "chess"))
+        self.assertIn(" | r |", chess)
+        self.assertIn("1.e2e4 e2e4 2.e2e4", chess)
+        self.assertIn("f3g5   attack f7  ⚠ warned, kept f3g5  (gave away 4.4 pawns)", chess)
+        programs = "\n".join(t for t, _ in lines(d, 120, "programs"))
+        self.assertIn("its own tests 2/2, kept in its toolbox", programs)
+        self.assertIn("    2  print(2)", programs)
+        story = "\n".join(t for t, _ in lines(d, 120, "story"))
+        self.assertIn("> north", story)
+        self.assertIn("You are in a forest.", story)
+
     def test_not_running(self):
         def down():
             raise ConnectionRefusedError("no socket")
