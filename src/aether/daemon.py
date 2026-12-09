@@ -45,12 +45,25 @@ class Daemon:
         self.app = app
         self.path = Path(path)
         self.inbox: deque = deque(maxlen=200)
+        self.inbox_path = self.path.with_name("inbox.json")  # kept across restarts: letters wait for the user
+        try:
+            self.inbox.extend(json.loads(self.inbox_path.read_text()))
+        except (OSError, ValueError):
+            pass
         self._notes_seen = 0.0
         self._visit_reply: list = []  # M30: a visitor's reply goes back to the visitor, not to the user's inbox
         self._visiting = threading.Event()
         self._visit_done = threading.Event()
         self.started = time.time()
         self._stop = threading.Event()
+
+    def _save_inbox(self) -> None:
+        try:
+            tmp = self.inbox_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(list(self.inbox), ensure_ascii=False))
+            tmp.replace(self.inbox_path)
+        except OSError:
+            pass
 
     def _collect(self) -> None:
         while not self._stop.is_set():
@@ -61,10 +74,12 @@ class Daemon:
                 self._visit_done.set()
             elif reply is not None:
                 self.inbox.append({"time": time.time(), "text": reply})
+                self._save_inbox()
             drives = self.app.drives
             if drives is not None:  # M22: notes Aether left for when the user is back
                 for note in [n for n in drives.notes if n["time"] > self._notes_seen]:
                     self.inbox.append({"time": note["time"], "text": note["text"], "from": "Drives"})
+                    self._save_inbox()
                     self._notes_seen = note["time"]
 
     def handle(self, request: dict) -> dict:
@@ -86,6 +101,7 @@ class Daemon:
             items = list(self.inbox)
             if not request.get("peek"):  # peek: read without taking (a visitor must not take the user's letters)
                 self.inbox.clear()
+                self._save_inbox()
             return {"messages": items}
         if op == "visit":  # M30: someone other than the user talks with Aether and waits for the answer
             who = str(request.get("visitor") or "visitor")[:40]

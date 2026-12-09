@@ -320,3 +320,20 @@ class DaemonVisitTest(unittest.TestCase):
             self.assertEqual(len(daemon.handle({"op": "inbox", "peek": True})["messages"]), 1)
         finally:
             daemon._stop.set()
+
+
+class InboxKeptTest(unittest.TestCase):
+    def test_letters_wait_for_the_user_across_a_restart(self):
+        from aether.daemon import Daemon
+        app = type("App", (), {"ui": None, "drives": None})()
+        folder = Path(tempfile.mkdtemp())
+        try:
+            first = Daemon(app, path=folder / "s.sock")
+            first.inbox.append({"time": 1, "text": "給你的信", "from": "Drives"})
+            first._save_inbox()
+            second = Daemon(app, path=folder / "s.sock")  # the daemon restarted
+            self.assertEqual([m["text"] for m in second.handle({"op": "inbox"})["messages"]], ["給你的信"])
+            third = Daemon(app, path=folder / "s.sock")
+            self.assertEqual(third.handle({"op": "inbox"})["messages"], [])  # taken means taken
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
