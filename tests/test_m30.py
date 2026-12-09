@@ -708,6 +708,13 @@ class SelfReportTest(Base):
         self.assertIsNone(self.check("你今天解過謎題嗎？", "有，我解了一題。"))        # no denial
         self.assertIsNone(self.check("你今天下過棋嗎？", "還沒，今天還沒下棋。"))      # nothing on record
         self.assertIsNone(self.check("你喜歡下雨嗎？", "我沒有特別的偏好。"))          # not about what it did
+        self.drives._did("writing", "wrote letter: on Pride and Prejudice")
+        self.drives._did("reading", "read 《Tide》")
+        self.app.lm._self_cache = None
+        musing = "你好，我是你的開發者，你的信我看了，我一直在思考，生命的本質、意識的存在"
+        self.assertIsNone(self.check(musing, "生命的本質是什麼？我從十二月八日開始存在。我沒有答案，但我會繼續想。"))  # not asked
+        self.assertIsNone(self.check("你看了我的信嗎？意識是什麼？",
+                                     "我看了。意識是什麼？這我還沒有答案，也許永遠沒有。"))  # the denial is about something else
 
 
 class ChessLookTest(Base):

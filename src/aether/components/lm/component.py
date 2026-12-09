@@ -68,6 +68,9 @@ TOPICS = ((re.compile(r"謎|puzzle", re.I), ("played: puzzle",)),
           (re.compile(r"睡|夢|sleep|slept|dream", re.I), ("slept", "dreamt")))
 
 # M30: how a visitor's message is marked (see on_data); searches and routing use the words without it
+# A question about what Aether did, not a remark that happens to name a letter or reading (12-09: "你的信我看了，
+# 我一直在思考生命的本質…" had a thoughtful answer replaced by a list of its doings)
+ASKS = re.compile(r"[?？]|嗎|有沒有|是否|\b(did|have|were) you\b", re.I)
 VISITOR_TAG = re.compile(r"^\[[^\]\n]{1,60}, a visitor and not your user, says:\]\s*")
 
 
@@ -350,11 +353,16 @@ class AetherLM(AbstractComponent):
         """A second answer when the first denies doing something that Aether's own record says it did; the
         new reply, or None to keep the first. The first is not shown again: shown it, the model apologised
         for an answer the person had never seen (12-09)."""
-        if not reply or not DENIES.search(reply):
+        if not reply or not DENIES.search(reply) or not ASKS.search(VISITOR_TAG.sub("", text)):
             return None
         found = self._record_about(text)
         if not found:
             return None
+        topics = [topic for topic, _ in TOPICS if topic.search(VISITOR_TAG.sub("", text))]
+        sentences = re.split(r"(?<=[。！？!?\n])", reply)
+        if not any(DENIES.search(part) and any(t.search(part) for t in topics) for part in sentences) \
+                and not DENIES.search(reply[:6]):  # or it opens with "還沒" / "No,"
+            return None  # the denial is about something else
         again = [dict(m) for m in messages]
         note = ("Before you answer: your own record shows that you did this: " + "; ".join(found)
                 + ". Your answer must agree with it; do not say you have not done it.")
