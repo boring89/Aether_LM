@@ -70,6 +70,12 @@ def main() -> int:
                 lines.append(f"  - {who}: {row['calls']} calls, {row['seconds']:.0f} s (longest {row['longest_s']:.0f} s), "
                              f"read {row['prompt_tokens']} tokens ({row['cached_tokens']} from cache), "
                              f"wrote {row['written_tokens']}" + (f", {row['failed']} failed" if row["failed"] else ""))
+        sub = status.get("subconscious") or {}
+        if sub:  # M30: the tiny network underneath
+            lines.append(f"- subconscious: {sub['incubating']} pairs incubating after {sub['scans']} scans; "
+                         f"learned from {sub['learned_from']} musings; links found: best picks "
+                         f"{sub['best']['fruitful']}/{sub['best']['mused']}, random picks "
+                         f"{sub['random']['fruitful']}/{sub['random']['mused']}")
         waiting = ask({"op": "approvals"})
         lines.append(f"- waiting for approval: {waiting.get('approvals') or waiting or 'none'}")
     except Exception as exc:  # noqa: BLE001 - the daemon not answering is itself the finding

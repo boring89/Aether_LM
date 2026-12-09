@@ -189,6 +189,7 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Memory.Consolidate")
         .allow("Drives", Operation.EXEC, "Memory.Timeline")
         .allow("Drives", Operation.EXEC, "Memory.Search")
+        .allow("Drives", Operation.EXEC, "Memory.Associate")  # M30: the subconscious
         .allow("Drives", Operation.READ, "Tasks.Completed")
         .allow("Drives", Operation.READ, "Tasks.Failed")
         .allow("Drives", Operation.EXEC, "Tasks.Propose")

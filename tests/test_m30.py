@@ -114,6 +114,9 @@ class Player:
             return ModelReply("ANSWER: France")
         if system.startswith(JUDGE_PROMPT.split("{")[0]):
             return ModelReply(self.judge.pop(0) if self.judge else "WRONG")
+        if system.startswith("You are Aether. Two of your own memories came to mind together"):
+            self.musings = getattr(self, "musings", []) + [system]
+            return ModelReply(getattr(self, "muse_reply", "INSIGHT: 月亮牽動潮汐，和蘋果落地是同一種力。"))
         if system == ESSAY_PROMPT:
             self.essay_input = user
             return ModelReply("這一週\n" + "我讀了科馬爾，也玩了一個文字冒險，還寫了程式。" * 6)
@@ -963,3 +966,120 @@ class ModelMeterTest(unittest.TestCase):
         from aether.app.application import default_model
         from aether.components.lm.meter import Metered
         self.assertIsInstance(default_model(), Metered)
+
+
+class FakeEmbedder:
+    """Sentence vectors by concept: sentences about the same thing point the same way."""
+    CONCEPTS = {"gravity": ("moon", "tide", "tides", "apple", "falls", "pull", "pulls", "ground"),
+                "tea": ("tea", "cup", "kettle"), "chess": ("knight", "bishop", "pawn")}
+    spaces = {"en": True}
+
+    def embed(self, text):
+        words = text.lower().replace(".", " ").split()
+        return {"en": [float(sum(w in group for w in words)) + 0.01 for group in self.CONCEPTS.values()]}
+
+    def neighbors(self, words, k=6):
+        return {}
+
+    def close(self):
+        pass
+
+
+class AssociationsTest(unittest.TestCase):
+    """Memory finds pairs alike in meaning but not in words, without a language model."""
+
+    def test_alike_in_meaning_unlike_in_words(self):
+        from aether.components.memory.longterm import MemoryStore
+        now = [1000.0 * 86400]
+        store = MemoryStore(":memory:", embedder=FakeEmbedder(), clock=lambda: now[0])
+        old = store.store("An apple falls to the ground.", kind="note")
+        store.store("I made a cup of tea with the kettle.", kind="note")
+        now[0] += 3 * 86400
+        new = store.store("The moon pulls the ocean tides.", kind="note")
+        store.store("The moon pulls the ocean tides every night.", kind="note")  # the same thing again
+        pairs = store.associations(recent_hours=48)
+        self.assertEqual(pairs[0]["a"]["id"], old.id)
+        self.assertIn("moon", pairs[0]["b"]["text"])
+        self.assertGreaterEqual(pairs[0]["b"]["id"], new.id)
+        self.assertEqual(pairs[0]["days_apart"], 3.0)
+        self.assertGreater(pairs[0]["meaning"], 0.9)
+        self.assertFalse(any(p["shared"] > 0.5 for p in pairs))
+        self.assertFalse(any("tea" in p["a"]["text"] + p["b"]["text"] for p in pairs))
+        self.assertNotIn(pairs[0]["key"], [p["key"] for p in store.associations(exclude={pairs[0]["key"]})])
+        self.assertEqual(MemoryStore(":memory:").associations(), [])  # no vectors, no associations
+
+
+class SubconsciousTest(Base):
+    """Underneath, pairs are found and judged without the model; awake, the model thinks one over and
+    its answer teaches the tiny network."""
+
+    def setUp(self):
+        super().setUp()
+        store = self.app.memory.store
+        store.embedder = FakeEmbedder()
+        store.clock = lambda: self.clock.t
+        store.store("An apple falls to the ground.", kind="note")
+        self.clock.t += 86400
+        store.store("From my reading of «Tides»: the moon pulls the ocean tides.", kind="note")
+        store.store("我解了一題數論謎題（難度 1），用推理，答對了。 knight bishop", kind="note")
+        drives = self.drives
+        drives.reading_every = drives.play_cooldown = drives.making_cooldown = 10 ** 9
+        drives.letter_every = drives.essay_every = drives.first_essay_after = 10 ** 9
+
+    def test_it_incubates_without_the_model_and_muses_with_it(self):
+        drives = self.drives
+        model_calls = []
+        chat = self.model.chat
+        self.model.chat = lambda messages, tools=None: model_calls.append(1) or chat(messages, tools)
+        drives.tick()  # the first look underneath
+        state = drives.inner["subconscious"]
+        self.assertEqual(model_calls, [])
+        self.assertEqual(len(state["incubating"]), 1)
+        self.assertIn("moon", state["incubating"][0]["b"]["text"])
+        self.assertAlmostEqual(state["incubating"][0]["promise"], 1 - state["incubating"][0]["shared"], places=2)
+        self.assertEqual(drives.subconscious_report()["scans"], 1)
+        self.assertFalse(drives.incubate_due())  # not again within ten minutes
+        self.assertIn("muse", self.away(15))  # alone: it thinks the pair over
+        self.assertEqual(len(self.model.musings), 1)
+        self.assertIn("apple falls", self.model.musings[0])
+        self.assertIn("我把兩件事連在一起想：月亮牽動潮汐，和蘋果落地是同一種力。", self.memories("我把兩件事"))
+        self.assertEqual(drives.intuition.updates, 1)
+        self.assertTrue((self.tmp / "data" / "mind" / "intuition.json").exists())
+        self.assertEqual(state["results"][-1]["fruitful"], True)
+        self.assertEqual(self.app.identity.log.last("mused")["data"]["fruitful"], True)
+        self.assertIn("thought over two memories together", drives.recently())
+        self.assertEqual(state["incubating"], [])
+        self.assertIn(state["results"][-1]["key"], state["mused"])
+        self.assertNotIn("muse", self.away(60))  # every three hours at most
+        drives.incubate()
+        mused = state["results"][-1]["key"]
+        self.assertNotIn(mused, [p["key"] for p in state["incubating"]])  # a pair is thought over once
+
+    def test_no_link_is_learned_too(self):
+        drives = self.drives
+        self.model.muse_reply = "NONE"
+        drives.incubate()
+        promise = drives.inner["subconscious"]["incubating"][0]["promise"]
+        before = drives.intuition.predict(__import__("aether.drives.subconscious", fromlist=["x"]).pair_features(
+            drives.inner["subconscious"]["incubating"][0]))[0]
+        entry = drives.muse()
+        self.assertFalse(entry["fruitful"])
+        self.assertEqual(self.memories("我把兩件事"), [])
+        self.assertIn("found no real link", drives.recently())
+        from aether.drives.subconscious import pair_features
+        pair = {"meaning": 0.95, "shared": 0.0, "days_apart": 1.0, "a": {"kind": "note", "text": "An apple"},
+                "b": {"kind": "note", "text": "From my reading of x"}}
+        self.assertLess(drives.intuition.predict(pair_features(pair))[0], 0.06)  # it learned: no link
+        self.assertGreater(promise, 0.5)
+
+    def test_the_network_takes_over_as_it_learns(self):
+        from aether.drives.subconscious import pair_features, prior
+        drives = self.drives
+        pair = {"meaning": 0.9, "shared": 0.0, "days_apart": 1.0, "a": {"kind": "note", "text": "我解了一題"},
+                "b": {"kind": "note", "text": "From my reading of y"}}
+        self.assertEqual(drives.judge(pair), round(prior(pair), 4))  # untrained: the plain rule
+        for _ in range(drives.trust_after):
+            drives.intuition.update(pair_features(pair), [0.0])  # such pairs never led anywhere
+        self.assertLess(drives.judge(pair), 0.2)
+        outlook = {e["what"]: e for e in drives.outlook()}
+        self.assertEqual(outlook["muse"]["why"], "nothing incubating yet")

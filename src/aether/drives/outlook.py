@@ -68,6 +68,9 @@ class OutlookMixin:
                             min(r.get("time", now) for r in left) + self.quiz_after))
         else:
             row("quiz", None, "every reading has been quizzed")
+        # musing over what the subconscious found
+        waiting = (self.inner.get("subconscious") or {}).get("incubating") or []
+        row("muse", last.get("muse", 0.0) + self.muse_every, "" if waiting else "nothing incubating yet")
         # writing
         since_letter = max(last.get("letter", 0.0), self.inner["last_user"])
         row("letter", last.get("letter", 0.0) + self.letter_every,

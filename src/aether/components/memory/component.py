@@ -26,6 +26,7 @@ TIMELINE = "Memory.Timeline"
 STATS = "Memory.Stats"
 CONSOLIDATE = "Memory.Consolidate"
 FORGET = "Memory.Forget"
+ASSOCIATE = "Memory.Associate"
 EPISODE_SOURCES = ("User.Input", "AetherLM.Response", "Tasks.Completed", "Tasks.Failed")
 _EMPHASIS = ("remember", "important", "never", "always", "記住", "重要", "一定", "千萬", "永遠", "不要忘")
 
@@ -110,6 +111,12 @@ class Memory(AbstractComponent):
         dmz.capability(CONSOLIDATE, None, "Archive faded episodes and summarise old days now", Risk.MEDIUM)
         dmz.capability(FORGET, Schema.struct(id=int), "Archive one memory (kept on disk, hidden from search)",
                        Risk.MEDIUM)
+        dmz.capability(ASSOCIATE, Schema.struct(
+            hours=Schema(float, minimum=1, maximum=24 * 31, optional=True,
+                         description="How recent one memory of each pair must be, default 48"),
+            limit=Schema(int, minimum=1, maximum=50, optional=True),
+            exclude=Schema(list, optional=True, description="Pair keys already thought over")),
+            "Pairs of memories alike in meaning but not in words (no language model)", Risk.LOW)
         if self.episodes:
             dmz.subscribe(*EPISODE_SOURCES)
         dmz.event(STORED, Schema.struct(id=int, kind=str, source=str), "A memory was stored")
@@ -142,6 +149,11 @@ class Memory(AbstractComponent):
                 for hit, weight in zip(hits, (1.0, 0.5)):  # it mattered: it was needed again
                     self.salience_model.learn(hit.text, 1.0, weight)
             return Result.completed(source=self.name, value=[h.as_dict() for h in hits])
+
+        if name == ASSOCIATE:
+            return Result.completed(source=self.name, value=self.store.associations(
+                recent_hours=float(params.get("hours", 48.0)), limit=int(params.get("limit", 12)),
+                exclude=frozenset(str(k) for k in params.get("exclude") or ())))
 
         if name == TIMELINE:
             end = self.store.clock() - params["hours_ago"] * 3600 + params.get("hours", 24) * 3600

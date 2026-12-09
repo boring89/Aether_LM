@@ -48,6 +48,7 @@ from .making import MADE, MakingMixin
 from .outlook import OutlookMixin
 from .play import PLAYED, PlayMixin
 from .quiz import QUIZZED, QuizMixin
+from .subconscious import MUSED, SubconsciousMixin
 from .reading import READ, ReadingMixin
 from .sleep import DREAM, SLEEP, SleepMixin
 from .writing import WROTE, WritingMixin
@@ -113,7 +114,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 
 class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
-             OutlookMixin,
+             SubconsciousMixin, OutlookMixin,
              AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
@@ -153,7 +154,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
                       "makes": [], "make_seq": 0,
                       # M30: play, quizzes, writing
                       "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
-                      "talk": []}
+                      "talk": [], "subconscious": None}
         self._load()
         self.needs: dict = {}
         self.mood: dict = {}
@@ -173,6 +174,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         dmz.event(MADE, Schema.struct(what=str, ok=bool, note=str), "Aether wrote and ran a small program in its VM")
         dmz.event(PLAYED, Schema.struct(kind=str, summary=str), "Aether played: a puzzle, a text adventure, chess")
         dmz.event(QUIZZED, Schema.struct(title=str, right=bool), "Aether tested its memory of something it read")
+        dmz.event(MUSED, Schema.struct(fruitful=bool, insight=str), "Aether thought two memories over together")
         dmz.event(WROTE, Schema.struct(kind=str, title=str), "Aether wrote its weekly essay or a letter")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
@@ -192,6 +194,11 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         self.update()
         if not self.held:
             self.regulate()
+            if self.incubate_due():  # M30: underneath, without the language model
+                try:
+                    self.incubate()
+                except Exception:  # noqa: BLE001 - the subconscious must not stop the drives
+                    self.log.warning("incubation failed", exc_info=True)
         self._save()
 
     # ------------------------------------------------------------------
@@ -378,6 +385,9 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         elif self.should_quiz(away):
             if self.quiz_myself():
                 done.append("quiz")
+        elif self.should_muse(away):
+            if self.muse():
+                done.append("muse")
         elif self.should_read(away):
             if self.read_something():
                 done.append("reading")

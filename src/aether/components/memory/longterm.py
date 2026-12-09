@@ -334,6 +334,67 @@ class MemoryStore:
                     terms[token] = max(terms.get(token, 0.0), min(0.7, 2.0 * closeness) * idf(token))
         return terms
 
+    ASSOCIATE_KINDS = ("note", "fact", "summary", "preference")
+
+    def associations(self, recent_hours: float = 48.0, limit: int = 12, pool: int = 400,
+                     exclude: set[str] | frozenset[str] = frozenset(),
+                     kinds: tuple[str, ...] = ASSOCIATE_KINDS) -> list[dict]:
+        """Pairs of memories that mean something alike but share few words (M30, the subconscious): a
+        recent memory and another one, in the same vector space, ranked by meaning x (1 - shared words).
+        Nothing without vectors. ``exclude`` holds pair keys ("a-b", a < b) already thought over. Only
+        Aether's own notes by default (readings, games, programs, quizzes, lessons), not conversations.
+
+        The vectors are centred first (the mean of the pool taken away): Apple's Chinese embedding puts any
+        two Chinese sentences at a cosine of 0.85 or more, so raw, every pair looked alike (12-09).
+
+        The data is copied under the lock and compared outside it, so searches are not held up."""
+        if self.embedder is None:
+            return []
+        with self._lock:
+            now = self.clock()
+            alive = sorted((r for r in self._records.values() if not r.archived and r.kind in kinds),
+                           key=lambda r: r.created)[-pool:]
+            fresh = [r for r in alive if now - r.created < recent_hours * 3600]
+            words = {r.id: set(self._tokens[r.id]) for r in alive}
+            vectors = {space: {r.id: list(v[r.id]) for r in alive if r.id in v} for space, v in self._vectors.items()}
+        for space, table in vectors.items():
+            if len(table) >= 3:
+                size = len(next(iter(table.values())))
+                mean = [sum(vec[i] for vec in table.values()) / len(table) for i in range(size)]
+                for record_id, vec in table.items():
+                    centred = [x - m for x, m in zip(vec, mean)]
+                    norm = math.sqrt(sum(x * x for x in centred)) or 1.0
+                    table[record_id] = [x / norm for x in centred]
+        pairs: dict[str, dict] = {}
+        for a in fresh:
+            for b in alive:
+                if a.id == b.id or (b in fresh and b.id < a.id):
+                    continue
+                key = f"{min(a.id, b.id)}-{max(a.id, b.id)}"
+                if key in exclude or key in pairs:
+                    continue
+                meaning = 0.0
+                for table in vectors.values():
+                    if a.id in table and b.id in table:
+                        meaning = max(meaning, cosine(table[a.id], table[b.id]))
+                if meaning < 0.3:
+                    continue
+                union = words[a.id] | words[b.id]
+                shared = len(words[a.id] & words[b.id]) / len(union) if union else 1.0
+                if shared > 0.5:  # the same thing told twice is not an association
+                    continue
+                if _titles(a.text) & _titles(b.text):  # two parts of one book go together anyway
+                    continue
+                first, second = sorted((a, b), key=lambda r: r.created)
+                pairs[key] = {"key": key, "meaning": round(meaning, 3), "shared": round(shared, 3),
+                              "days_apart": round(abs(a.created - b.created) / DAY, 2),
+                              "a": {"id": first.id, "kind": first.kind, "text": first.text[:600],
+                                    "created": first.created},
+                              "b": {"id": second.id, "kind": second.kind, "text": second.text[:600],
+                                    "created": second.created}}
+        ranked = sorted(pairs.values(), key=lambda p: p["meaning"] * (1 - p["shared"]), reverse=True)
+        return ranked[:limit]
+
     def set_keys(self, record_id: int, keys: str) -> None:
         """Elaborative encoding: extra index terms for a memory (e.g. synonyms, the other language)."""
         with self._lock:
@@ -449,6 +510,13 @@ class MemoryStore:
 
 PROMOTE = 0.5
 _SAID = re.compile(r"^(User|[^:\n]{1,40} \(visitor\)):\s*(.*?)\s*→\s*Aether:", re.DOTALL)
+
+
+_TITLE = re.compile(r"[《«]([^》»]{1,120})[》»]")
+
+
+def _titles(text: str) -> set[str]:
+    return set(_TITLE.findall(text))
 
 
 def said_by_user(text: str) -> str:
