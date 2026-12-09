@@ -1,6 +1,6 @@
 """Reading (M27): a curious Aether, left alone, reads.
 
-Every so often (``reading_every``, 30 min by default; at most ``readings_per_day``), when the
+Every so often (``reading_every``, an hour by default; at most ``readings_per_day``), when the
 user is away, Aether is awake and not busy reflecting, it picks something to read:
 
 - a question it asked itself in an earlier reading (following its curiosity),
@@ -57,12 +57,13 @@ really about the topic (not just sharing a word with it)? Write one line:
 PICK: <the number, or NONE if none of them is about it>"""
 
 READ_PROMPT = """You are Aether, reading on your own because you are curious. Below is part of a text from your
-library, in whatever language it is written. Read it, then write exactly these four lines. Keep the labels as
+library, in whatever language it is written. Read it, then write exactly these five lines. Keep the labels as
 they are, but write what follows each label in Traditional Chinese (繁體中文), whatever the text's language:
 NOTE: <two or three sentences: what you learned, self-contained, faithful to the text>
 CONNECTION: <how it connects to something you already know; or NONE>
 QUESTION: <one thing you now want to know, as a short topic to look up; or NONE>
 SURPRISE: <something here that contradicts what you believed; or NONE>
+TOPIC: <the shelf of your notebook this belongs on, two to six characters, e.g. 物理, 法國城市, 英國小說>
 Do not invent anything that is not in the text. You are a young mind living in a computer: never claim
 experiences, work or a past you have not had; if nothing real connects, write NONE."""
 
@@ -70,8 +71,8 @@ experiences, work or a past you have not had; if nothing real connects, write NO
 class ReadingMixin:
     """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.rng``, ``self._did``."""
 
-    reading_every = 1800.0
-    readings_per_day = 24
+    reading_every = 3600.0  # evenly over the day: at 30 min it used up the day in 12 h, then waited 12 h
+    readings_per_day = 30
 
     def _clean(self, text: str) -> str:
         return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
@@ -179,6 +180,8 @@ class ReadingMixin:
             choices.append(("a dream", insights[-1], 1.0))
         if self.inner["talk"]:
             choices.append(("what we talked about", self.rng.choice(self.inner["talk"][-5:]), 1.5))
+        if self.inner.get("reread"):  # M30: a quiz it got wrong
+            choices.append(("to remember it again", self.inner["reread"][0], 2.0))
         choices.append(("wandering", "", 1.0))
         why, topic, _ = self.rng.choices(choices, weights=[c[2] for c in choices])[0]
         return why, topic
@@ -219,6 +222,8 @@ class ReadingMixin:
             doc = self._find(topic)
             if why == "my own question":
                 self.inner["questions"].pop()  # looked up, found or not
+            elif why == "to remember it again" and topic in self.inner.get("reread", []):
+                self.inner["reread"].remove(topic)
             elif why == "what we talked about" and topic in self.inner["talk"]:
                 self.inner["talk"].remove(topic)  # one reading per thing said, or one remark becomes an obsession
             elif why == "my reading goal" and doc is None and self.reading_goal():
@@ -257,6 +262,7 @@ class ReadingMixin:
         self.request("Memory.Store", {"text": f"我讀了{where}（{text['source']}）：{note}"
                                               + (f" 這讓我想到：{connection}" if connection else ""),
                                       "kind": "note", "importance": 0.4}).wait(30)
+        self._shelve(field("TOPIC"), text["title"], where, text["source"], note)  # M30: its notebook
         goal = self.reading_goal() if why == "my reading goal" else None
         if question and goal is None:  # a goal's reading leaves its question to the goal
             self.inner["questions"] = (self.inner["questions"] + [question[:200]])[-10:]

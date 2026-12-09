@@ -196,6 +196,8 @@ def default_policy() -> Policy:
         # M27: the offline library: read-only, so chat, internal work and the drives may all use it
         .allow("Drives", Operation.EXEC, "Library.*")
         .allow("Drives", Operation.EXEC, "VM.Run")  # M29: its own programs, in the VM's workshop
+        .allow("Drives", Operation.EXEC, "VM.Story")  # M30: text adventures
+        .allow("Drives", Operation.EXEC, "VM.Chess")  # M30: chess against Stockfish
         .allow("AetherLM", Operation.EXEC, "Library.*")
         .allow("Cognition", Operation.EXEC, "Library.*")
         .allow("User", Operation.EXEC, "Library.*")
@@ -391,8 +393,11 @@ class Application:
             body = VMDriver(self.vm.vm)
         elif workshop and VirtualMachine().provisioned():
             # M29: the VM only as a workshop for Aether's own programs (VM.Run), not as a body:
-            # headless, no apps opened, a smaller memory, still no network device
-            self.vm = VMComponent(VirtualMachine(memory_mb=1024), open_apps=())
+            # headless, no apps opened, a smaller memory, still no network device; every boot from a fresh
+            # clone of the provisioned disk, so nothing that happens at run time can damage it (M30)
+            golden = VirtualMachine()
+            self.vm = VMComponent(VirtualMachine(golden.dir.parent / "vm-work", memory_mb=768), open_apps=(),
+                                  fresh_from=golden)
             components.append(self.vm)
         if body == "habitat":
             if self.habitat is None:

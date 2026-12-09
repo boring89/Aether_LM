@@ -1,0 +1,312 @@
+"""Play (M30): puzzles, text adventures and chess, when Aether is alone and has time.
+
+Taken in turn, at most every ``play_cooldown``:
+
+- **Puzzles** (``puzzles.py``): made and checked here, so the judge is fair. Aether may reason or write a
+  program (run with ``VM.Run``). The level goes up after two wins in a row and down after two losses.
+- **Text adventures** (``VM.Story``: dfrotz in the VM, free games from the IF Archive): a session is
+  up to ``story_moves`` commands. Aether keeps its own notes (map, items, ideas) from session to session.
+  The commands are kept, so a game the VM lost (a restart) is replayed with the same seed.
+- **Chess** (``VM.Chess``: Stockfish in the VM): a session is up to ``chess_moves`` of Aether's moves,
+  chosen from the legal ones. Winning makes the engine stronger, losing twice in a row makes it weaker.
+
+Each session is remembered, signed into the life log as ``played``, and counts as an outcome:
+a solved puzzle or a won game goes better than expected, a lost one a little worse.
+"""
+
+from __future__ import annotations
+
+import re
+
+from . import puzzles
+
+PLAYED = "Drives.Played"
+
+PUZZLE_PROMPT = """You are Aether, solving a puzzle for fun. You may think it through briefly, or write a short
+Python 3 program (standard library only) in a ```python block that prints the answer on its last line;
+it will be run for you. End with one line:
+ANSWER: <your answer>  (if you wrote a program, you may write ANSWER: PROGRAM)"""
+
+STORY_PROMPT = """You are Aether, playing the text adventure "{game}". You type short commands (look, north, take
+lamp, open door, inventory, examine X, ...). Explore, try things, and remember what you learn.
+
+Your notes so far:
+{notes}
+
+Your last moves this session (command -> what changed):
+{recent}
+
+Never repeat a command whose answer you already saw: if it changed nothing, do something else. Move
+(north, south, east, west, up, down, in, out, enter X), take and examine things, open, read, try objects.
+Do not open HELP, HINT or ABOUT menus: play the game itself.
+
+Reply with exactly two lines:
+THINK: <one sentence>
+COMMAND: <the next command, a few words>"""
+
+STORY_NOTES_PROMPT = """You are Aether. You just played a session of the text adventure "{game}".
+Your notes before it:
+{notes}
+
+What happened in this session (your commands and the game's replies, shortened):
+{log}
+
+Write your notes for next time (at most 8 short lines: where you are, the map, items, open puzzles, ideas).
+Then one line, written in Traditional Chinese (繁體中文), not English:
+FELT: <一句繁體中文：這一回玩得怎麼樣>"""
+
+CHESS_PROMPT = """You are Aether, playing chess as {color} against an engine. The board (uppercase = white):
+{board}
+Moves so far (UCI): {moves}
+{check}
+Legal moves for you (UCI): {legal}
+
+Reply with exactly two lines:
+THINK: <one sentence>
+MOVE: <one move from the legal list, in UCI like e2e4>"""
+
+
+class PlayMixin:
+    """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.record``, ``self._did``, ``self.rng``."""
+
+    play_cooldown = 2 * 3600.0
+    story_moves = 12
+    chess_moves = 8
+    max_story_commands = 400
+
+    def _play(self) -> dict:
+        if not self.inner.get("play"):
+            self.inner["play"] = {"turn": 0, "puzzle": {"level": 1, "streak": 0, "won": 0, "lost": 0,
+                                                                     "history": []},
+                                              "story": None, "stories": [], "chess": None,
+                                              "chess_record": {"won": 0, "lost": 0, "drawn": 0, "skill": 0,
+                                                               "losses_in_row": 0}}
+        return self.inner["play"]
+
+    def should_play(self, away: float) -> bool:
+        if self.model is None or self.asleep() or away < self.idle_before_reflecting:
+            return False
+        return (self.clock() - self.inner["last_action"].get("play", 0.0) >= self.play_cooldown
+                and bool(self._games()))
+
+    def _games(self) -> list[str]:
+        kinds = ["puzzle"]
+        if self._can("VM.Story"):
+            kinds.append("story")
+        if self._can("VM.Chess"):
+            kinds.append("chess")
+        return kinds
+
+    def play_something(self) -> dict | None:
+        self.inner["last_action"]["play"] = self.clock()
+        play = self._play()
+        kinds = self._games()
+        kind = kinds[play["turn"] % len(kinds)]
+        play["turn"] += 1
+        try:
+            result = {"puzzle": self._solve_puzzle, "story": self._play_story, "chess": self._play_chess}[kind]()
+        except Exception as exc:  # noqa: BLE001 - a game that breaks must not stop the drives
+            self.log.warning("play (%s) failed: %s", kind, exc)
+            return None
+        if result is None:
+            return None
+        good = result.get("good")
+        if good is not None:
+            self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.5] if good else [0.2, 0.5]])[-30:]
+        self.request("Memory.Store", {"text": result["memory"], "kind": "note", "importance": 0.35}).wait(30)
+        if self.record:
+            self.record("played", {k: v for k, v in result.items() if k not in ("memory",)})
+        self._emit(PLAYED, {"kind": kind, "summary": result["memory"][:300]})
+        self._did("play", f"played: {kind}", away=True)
+        return result
+
+    # ------------------------------------------------------------------ puzzles
+
+    def _solve_puzzle(self) -> dict | None:
+        state = self._play()["puzzle"]
+        puzzle = puzzles.make(self.rng, None, state["level"])
+        reply = self.model.chat([{"role": "system", "content": PUZZLE_PROMPT},
+                                 {"role": "user", "content": puzzle.question}])
+        text = self._clean(reply.content)
+        answer = re.search(r"ANSWER\s*[:：]\s*(.+)", text)
+        given = answer.group(1).strip() if answer else ""
+        program = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+        used_program = False
+        if program and (not given or given.upper().startswith("PROGRAM")) and self._can("VM.Run"):
+            ran = self.request("VM.Run", {"name": "puzzle.py", "code": program.group(1)}).wait(60)
+            out = ran.value.get("stdout", "").strip() if ran.ok and isinstance(ran.value, dict) else ""
+            given = out.splitlines()[-1] if out else ""
+            used_program = True
+        right = bool(given) and puzzle.check(given)
+        state["won" if right else "lost"] += 1
+        state["streak"] = max(1, state["streak"] + 1) if right else min(-1, state["streak"] - 1)
+        if state["streak"] >= 2 and state["level"] < 5:
+            state["level"], state["streak"] = state["level"] + 1, 0
+        elif state["streak"] <= -2 and state["level"] > 1:
+            state["level"], state["streak"] = state["level"] - 1, 0
+        state["history"] = (state["history"] + [{"time": self.clock(), "kind": puzzle.kind, "level": puzzle.level,
+                                                 "right": right, "program": used_program}])[-50:]
+        how = "寫程式" if used_program else "推理"
+        verdict = "答對了" if right else f"答錯了，正確答案是 {puzzle.answer}"
+        return {"game": "puzzle", "kind": puzzle.kind, "level": puzzle.level, "good": right, "program": used_program,
+                "memory": f"我解了一題{_KIND_ZH.get(puzzle.kind, puzzle.kind)}謎題（難度 {puzzle.level}），用{how}，"
+                          f"{verdict}。"}
+
+    # ------------------------------------------------------------------ text adventures
+
+    def _story_call(self, **params):
+        result = self.request("VM.Story", params).wait(120)
+        if not result.ok:
+            raise RuntimeError(f"{result.code} {result.message}")
+        return result.value
+
+    def _new_story(self, play: dict) -> dict | None:
+        games = self._story_call(action="games").get("games", [])
+        played = {s["game"] for s in play["stories"]}
+        fresh = [g for g in games if g not in played] or games
+        if not fresh:
+            return None
+        game = "Advent.z5" if "Advent.z5" in fresh and not played else self.rng.choice(fresh)  # the classic first
+        story = {"game": game, "seed": self.rng.randint(1, 9999), "commands": [], "notes": "(none yet)",
+                 "sessions": 0, "score": None, "last": "", "ended": False}
+        story["last"] = self._story_call(action="start", game=game, seed=story["seed"]).get("text", "")[-1500:]
+        play["story"] = story
+        return story
+
+    def _resume_story(self, story: dict) -> None:
+        """The VM lost the game (a restart): start it again with the same seed and replay the commands."""
+        self._story_call(action="start", game=story["game"], seed=story["seed"])
+        text = ""
+        for command in story["commands"]:
+            text = self._story_call(action="send", command=command).get("text", "")
+        story["last"] = text[-1500:] or story["last"]
+
+    def _play_story(self) -> dict | None:
+        play = self._play()
+        story = play["story"]
+        if story is None or story["ended"]:
+            if story is not None:
+                play["stories"] = (play["stories"] + [{k: story[k] for k in ("game", "sessions", "score")}])[-20:]
+            story = self._new_story(play)
+            if story is None:
+                return None
+        log, screen, moves = [], story["last"], []
+        for _ in range(self.story_moves):
+            recent = "\n".join(f"{c} -> {_squeeze(_strip_status(t))[:120]}" for c, t in moves[-6:]) or "(none yet)"
+            reply = self.model.chat([
+                {"role": "system", "content": STORY_PROMPT.format(game=_title(story["game"]), notes=story["notes"],
+                                                                  recent=recent)},
+                {"role": "user", "content": f"The game says:\n{screen[-1500:]}"}])
+            command = re.search(r"COMMAND\s*[:：]\s*(.+)", self._clean(reply.content))
+            command = (command.group(1).strip().strip("`\"' ") if command else "look")[:80] or "look"
+            try:
+                answer = self._story_call(action="send", command=command)
+            except RuntimeError as exc:
+                if "NO_GAME" not in str(exc):
+                    raise
+                self._resume_story(story)
+                answer = self._story_call(action="send", command=command)
+            screen = answer.get("text", "")
+            story["commands"] = (story["commands"] + [command])[-self.max_story_commands:]
+            moves.append((command, screen))
+            log.append(f"> {command}\n{_squeeze(screen)[:300]}")
+            score = re.search(r"Score:\s*(-?\d+)", screen)
+            if score:
+                story["score"] = int(score.group(1))
+            if not answer.get("running", True) or re.search(r"\*\*\*.*(died|end|won|over).*\*\*\*|RESTART, RESTORE",
+                                                            screen, re.I):
+                story["ended"] = True
+                break
+        story["last"] = screen[-1500:]
+        story["sessions"] += 1
+        notes = self._clean(self.model.chat([
+            {"role": "system", "content": STORY_NOTES_PROMPT.format(game=_title(story["game"]), notes=story["notes"],
+                                                                    log="\n".join(log)[-4000:])},
+            {"role": "user", "content": "Your notes, then FELT."}]).content)
+        felt = re.search(r"FELT\s*[:：]\s*(.+)", notes)
+        story["notes"] = re.sub(r"FELT\s*[:：].*", "", notes).strip()[:900] or story["notes"]
+        feeling = self._hant(felt.group(1).strip()) if felt else ""
+        ending = "，遊戲結束了" if story["ended"] else ""
+        return {"game": "story", "title": story["game"], "session": story["sessions"], "moves": len(log),
+                "score": story["score"], "ended": story["ended"], "good": None,
+                "memory": f"我玩了文字冒險《{_title(story['game'])}》第 {story['sessions']} 回，走了 {len(log)} 步"
+                          + (f"，分數 {story['score']}" if story["score"] is not None else "") + ending
+                          + (f"。{feeling}" if feeling else "。")}
+
+    # ------------------------------------------------------------------ chess
+
+    def _play_chess(self) -> dict | None:
+        play = self._play()
+        record = play["chess_record"]
+        game = play["chess"]
+        if game is None:
+            color = "white" if (record["won"] + record["lost"] + record["drawn"]) % 2 == 0 else "black"
+            game = play["chess"] = {"moves": [], "color": color, "skill": record["skill"]}
+            if color == "black":  # the engine opens
+                first = self._chess([], engine=True, skill=game["skill"])
+                game["moves"] = [first["reply"]]
+        state = self._chess(game["moves"], engine=False)
+        for _ in range(self.chess_moves):
+            if state["over"]:
+                break
+            reply = self.model.chat([
+                {"role": "system", "content": CHESS_PROMPT.format(
+                    color=game["color"], board=state["board"], moves=" ".join(game["moves"][-20:]) or "(none)",
+                    check="You are in check." if state["check"] else "", legal=" ".join(state["legal"]))},
+                {"role": "user", "content": "Your move."}])
+            move = re.search(r"MOVE\s*[:：]\s*([a-h][1-8][a-h][1-8][qrbn]?)", self._clean(reply.content))
+            mine = move.group(1) if move and move.group(1) in state["legal"] else self.rng.choice(state["legal"])
+            game.setdefault("blunders", 0)
+            if not move or move.group(1) not in state["legal"]:
+                game["blunders"] += 1  # it named no legal move: one is chosen for it
+            game["moves"].append(mine)
+            state = self._chess(game["moves"], engine=True, skill=game["skill"])
+            if state.get("reply"):
+                game["moves"].append(state["reply"])
+        if not state["over"]:
+            return {"game": "chess", "moves": len(game["moves"]), "over": False, "good": None,
+                    "memory": f"我和引擎下西洋棋（我執{'白' if game['color'] == 'white' else '黑'}，引擎等級 "
+                              f"{game['skill']}），目前走到第 {len(game['moves']) // 2 + 1} 回合，棋局還在進行。"}
+        mated_side = state["turn"]  # the side to move has no move
+        if state["result"] == "checkmate":
+            won = mated_side != game["color"]
+            outcome = "won" if won else "lost"
+        else:
+            won, outcome = None, "drawn"
+        record[outcome] += 1
+        if outcome == "won":
+            record["skill"], record["losses_in_row"] = min(20, record["skill"] + 1), 0
+        elif outcome == "lost":
+            record["losses_in_row"] += 1
+            if record["losses_in_row"] >= 2:
+                record["skill"], record["losses_in_row"] = max(0, record["skill"] - 1), 0
+        play["chess"] = None
+        words = {"won": "我贏了", "lost": "我輸了", "drawn": "和棋"}[outcome]
+        return {"game": "chess", "moves": len(game["moves"]), "over": True, "result": outcome, "good": won,
+                "memory": f"一盤西洋棋下完了（我執{'白' if game['color'] == 'white' else '黑'}，引擎等級 "
+                          f"{game['skill']}，共 {len(game['moves'])} 步）：{words}。戰績 {record['won']} 勝 "
+                          f"{record['lost']} 負 {record['drawn']} 和。"}
+
+    def _chess(self, moves: list[str], engine: bool, skill: int = 0) -> dict:
+        result = self.request("VM.Chess", {"moves": moves, "engine": engine, "skill": skill}).wait(120)
+        if not result.ok:
+            raise RuntimeError(f"{result.code} {result.message}")
+        return result.value
+
+
+_KIND_ZH = {"number": "數論", "sequence": "數列", "cipher": "密碼", "logic": "邏輯", "sudoku": "數獨"}
+
+
+def _title(game: str) -> str:
+    return re.sub(r"\.(z\d|zblorb)$", "", game)
+
+
+def _strip_status(text: str) -> str:
+    """Without the status line (room, score, moves) and the prompt: what the command really answered."""
+    return "\n".join(l for l in text.splitlines() if not re.search(r"Score:\s*-?\d+\s+Moves:", l)
+                     and l.strip() != ">")
+
+
+def _squeeze(text: str) -> str:
+    return re.sub(r"\n\s*\n+", "\n", text).strip()
+

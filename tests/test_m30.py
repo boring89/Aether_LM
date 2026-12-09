@@ -1,0 +1,267 @@
+"""M30: play (puzzles, text adventures, chess), the self-quiz, and writing (notebook, essay, letters)."""
+
+from __future__ import annotations
+
+import random
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from aether.app.application import Application
+from aether.components.lm.base import ModelReply
+from aether.core import AbstractComponent, Result, Schema
+from aether.drives import play as play_module
+from aether.drives import puzzles
+from aether.drives.play import CHESS_PROMPT, PUZZLE_PROMPT, STORY_NOTES_PROMPT, STORY_PROMPT
+from aether.drives.quiz import ANSWER_PROMPT, ASK_PROMPT, JUDGE_PROMPT
+from aether.drives.writing import ESSAY_PROMPT, LETTER_PROMPT
+from aether.security import Budgets, Risk
+from test_m22 import Clock
+
+
+class FakeVM(AbstractComponent):
+    """Answers like the guest agent: programs, a little story, and a chess game that ends in a mate."""
+    name = "VM"
+
+    def __init__(self):
+        super().__init__()
+        self.runs, self.sent, self.starts, self.chess_calls = [], [], [], []
+        self.lose_game_once = False
+
+    def define(self, dmz):
+        dmz.capability("VM.Run", Schema.struct(name=str, code=str), "run", Risk.MEDIUM)
+        dmz.capability("VM.Story", Schema.struct(action=str, game=Schema(str, optional=True),
+                                                 command=Schema(str, optional=True),
+                                                 seed=Schema(int, optional=True)), "story", Risk.LOW)
+        dmz.capability("VM.Chess", Schema.struct(moves=Schema(list), skill=Schema(int, optional=True),
+                                                 engine=Schema(bool, optional=True)), "chess", Risk.LOW)
+
+    def on_request(self, name, params):
+        if name == "VM.Run":
+            self.runs.append(params["code"])
+            out = "5\n" if "print(2 + 3)" in params["code"] else ""
+            return Result.completed(source=self.name, value={"code": 0, "stdout": out, "stderr": ""})
+        if name == "VM.Story":
+            action = params["action"]
+            if action == "games":
+                return Result.completed(source=self.name, value={"games": ["Advent.z5", "shade.z5"]})
+            if action == "start":
+                self.starts.append((params["game"], params.get("seed")))
+                return Result.completed(source=self.name, value={"text": "At End Of Road   Score: 0\nA road.\n>"})
+            if action == "send":
+                if self.lose_game_once:
+                    self.lose_game_once = False
+                    return self.reject("NO_GAME", "no game is running")
+                self.sent.append(params["command"])
+                return Result.completed(source=self.name, value={
+                    "text": f"Score: {len(self.sent) * 5}\nYou {params['command']}.\n>", "running": True})
+        if name == "VM.Chess":
+            moves = list(params["moves"])
+            self.chess_calls.append((moves, params.get("engine"), params.get("skill")))
+            reply = None
+            if params.get("engine"):
+                reply = "e7e5" if len(moves) == 1 else "d8h4"
+            over = len(moves) >= 3  # white's second move, then the engine's mate
+            return Result.completed(source=self.name, value={
+                "reply": reply, "board": " | . |", "fen": "x", "turn": "white",
+                "legal": [] if over else ["e2e4", "f2f3", "g2g4"], "check": over, "over": over,
+                "result": "checkmate" if over else None})
+        return super().on_request(name, params)
+
+
+class Player:
+    def __init__(self):
+        self.puzzle_reply = "```python\nprint(2 + 3)\n```\nANSWER: PROGRAM"
+        self.judge = ["RIGHT", "WRONG"]
+        self.seen = {}
+
+    def chat(self, messages, tools=None):
+        system, user = messages[0]["content"], messages[-1]["content"]
+        self.seen.setdefault(system[:40], []).append(user)
+        if system == PUZZLE_PROMPT:
+            return ModelReply(self.puzzle_reply)
+        if system.startswith(STORY_PROMPT.split("{")[0]):
+            return ModelReply("THINK: go on\nCOMMAND: north")
+        if system.startswith(STORY_NOTES_PROMPT.split("{")[0]):
+            return ModelReply("I walked north three times.\nFELT: 有点好玩。")
+        if system.startswith(CHESS_PROMPT.split("{")[0]):
+            return ModelReply("THINK: open\nMOVE: f2f3" if "f2f3" not in system.split("Moves so far")[1].split("\n")[0]
+                              else "THINK: and\nMOVE: g2g4")
+        if system == ASK_PROMPT:
+            return ModelReply("Q: Where is Colmar?\nA: France")
+        if system == ANSWER_PROMPT:
+            return ModelReply("ANSWER: France")
+        if system.startswith(JUDGE_PROMPT.split("{")[0]):
+            return ModelReply(self.judge.pop(0) if self.judge else "WRONG")
+        if system == ESSAY_PROMPT:
+            self.essay_input = user
+            return ModelReply("這一週\n" + "我讀了科馬爾，也玩了一個文字冒險，還寫了程式。" * 6)
+        if system == LETTER_PROMPT:
+            self.letter_input = user
+            return ModelReply("你好，今天我讀到科馬爾在法国东部，觉得很有意思。")
+        return ModelReply("ok")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "ws").mkdir()
+        self.model = Player()
+        self.app = Application(self.model, workspace=self.tmp / "ws", data_dir=self.tmp / "data", body=None,
+                               vectors=False, budgets=Budgets(()), perception=False, library=False)
+        self.vm = FakeVM()
+        self.app.core.register(self.vm)
+        self.clock = Clock()
+        drives = self.drives = self.app.drives
+        drives.tick_interval = 3600
+        drives.clock = self.clock
+        drives.rng = random.Random(5)
+        drives.inner.update(last_user=self.clock.t, curiosity_at=self.clock.t, integrity_at=self.clock.t,
+                            awake_since=self.clock.t)
+        drives.should_sleep = lambda away: False  # these tests span a day: stay awake for them
+        self.app.start()
+
+    def tearDown(self):
+        self.app.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def away(self, minutes):
+        self.clock.t += minutes * 60
+        self.drives.update()
+        return self.drives.regulate()
+
+    def memories(self, prefix):
+        return [r.text for r in self.app.memory.store.recent(50) if r.text.startswith(prefix)]
+
+
+class PuzzleTest(unittest.TestCase):
+    def test_every_kind_accepts_its_answer_and_rejects_another(self):
+        rng = random.Random(9)
+        for kind in sorted(puzzles.MAKERS):
+            for level in range(1, 6):
+                p = puzzles.make(rng, kind, level)
+                self.assertTrue(p.check(p.answer), (kind, level))
+                self.assertFalse(p.check("I do not know"), (kind, level))
+
+    def test_logic_has_one_answer_in_any_wording(self):
+        p = puzzles.knights(random.Random(2), 1)
+        wording = ", ".join(f"{part.split('=')[0]} is a {part.split('=')[1]}" for part in p.answer.split())
+        self.assertTrue(p.check(wording))
+
+
+class PlayTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.real_make = puzzles.make
+        play_module.puzzles.make = lambda rng, kind, level: puzzles.Puzzle(
+            "number", level, "What is 2 + 3?", "5", puzzles._number_check(5))
+
+    def tearDown(self):
+        play_module.puzzles.make = self.real_make
+        super().tearDown()
+
+    def test_it_plays_in_turn_puzzle_story_chess_when_alone(self):
+        self.drives.reading_every = 10 ** 9  # nothing else to do
+        self.assertNotIn("play", self.drives.regulate())  # the user is here
+        self.assertIn("play", self.away(15))
+        play = self.drives.inner["play"]
+        self.assertEqual((play["puzzle"]["won"], play["puzzle"]["history"][-1]["program"]), (1, True))
+        self.assertIn("print(2 + 3)", self.vm.runs[-1])
+        self.assertIn("我解了一題數論謎題（難度 1），用寫程式，答對了。", self.memories("我解了"))
+        self.assertNotIn("play", self.away(60))  # not again within two hours
+        self.assertIn("play", self.away(61))
+        story = play["story"]
+        self.assertEqual(self.vm.starts, [("Advent.z5", story["seed"])])  # Colossal Cave first
+        self.assertEqual(len(story["commands"]), 12)
+        self.assertEqual(story["score"], 60)
+        self.assertEqual(story["notes"], "I walked north three times.")
+        self.assertIn("我玩了文字冒險《Advent》第 1 回，走了 12 步，分數 60。有點好玩。", self.memories("我玩了"))
+        self.assertIn("play", self.away(121))
+        self.assertEqual(play["chess_record"]["lost"], 1)  # mated by the engine
+        self.assertIsNone(play["chess"])
+        self.assertTrue(any("一盤西洋棋下完了（我執白，引擎等級 0，共 4 步）：我輸了" in m for m in self.memories("一盤")))
+        logged = self.app.identity.log.last("played")["data"]
+        self.assertEqual((logged["game"], logged["result"]), ("chess", "lost"))
+
+    def test_a_story_the_vm_lost_is_replayed_with_its_seed(self):
+        drives = self.drives
+        drives._play()["turn"] = 1  # the story's turn
+        drives.play_something()
+        story = drives.inner["play"]["story"]
+        self.vm.lose_game_once = True  # the VM restarted between sessions
+        self.vm.sent.clear()
+        drives.inner["last_action"]["play"] = 0
+        drives._play()["turn"] = 1
+        drives._play_story()
+        self.assertEqual(self.vm.starts[-1], ("Advent.z5", story["seed"]))  # same seed
+        self.assertEqual(self.vm.sent[:12], ["north"] * 12)  # the 12 old commands replayed first
+        self.assertEqual(len(self.vm.sent), 24)
+        self.assertEqual(story["sessions"], 2)
+
+    def test_puzzle_levels_follow_wins_and_losses(self):
+        drives = self.drives
+        for _ in range(2):
+            drives._solve_puzzle()
+        self.assertEqual(drives._play()["puzzle"]["level"], 2)
+        self.model.puzzle_reply = "ANSWER: 7"
+        results = [drives._solve_puzzle() for _ in range(2)]
+        self.assertEqual(drives._play()["puzzle"]["level"], 1)
+        self.assertIn("用推理，答錯了，正確答案是 5", results[-1]["memory"])
+
+
+class QuizTest(Base):
+    def test_it_remembers_or_goes_back_to_read_again(self):
+        drives = self.drives
+        drives.reading_every = drives.play_cooldown = drives.making_cooldown = 10 ** 9
+        drives.letter_every = drives.essay_every = drives.first_essay_after = 10 ** 9
+        drives.inner["readings"] = [
+            {"time": self.clock.t, "id": 1, "part": 1, "title": "Colmar", "note": "科馬爾位於法國東部。"},
+            {"time": self.clock.t, "id": 2, "part": 1, "title": "Tide", "note": "潮汐來自月球的引力。"}]
+        self.assertNotIn("quiz", self.away(15))  # too fresh to test
+        self.clock.t += 20 * 3600
+        self.assertIn("quiz", self.away(15))
+        self.assertEqual(drives.inner["quiz"]["right"], 1)
+        self.assertIn("「Where is Colmar?」我記得，答對了。", self.memories("我考自己")[0])
+        self.assertNotIn("quiz", self.away(60))  # every three hours
+        self.assertIn("quiz", self.away(3 * 60))
+        quiz = drives.inner["quiz"]
+        self.assertEqual((quiz["asked"], quiz["right"]), (2, 1))
+        self.assertEqual(drives.inner["reread"], ["Tide"])
+        self.assertIn(("to remember it again", "Tide"), [drives._topic() for _ in range(60)])
+        self.assertEqual(self.app.identity.log.last("quizzed")["data"]["score"], "1/2")
+        self.assertFalse(drives.should_quiz(3600 * 24))  # both done
+
+
+class WritingTest(Base):
+    def test_readings_fill_shelves_and_a_letter_and_an_essay_follow(self):
+        drives = self.drives
+        drives.reading_every = drives.play_cooldown = drives.quiz_every = drives.making_cooldown = 10 ** 9
+        drives.inner["writing_since"] = self.clock.t
+        drives._shelve("法國城市", "Colmar", "《Colmar》", "simplewiki", "科馬爾位於法國東部。")
+        drives._shelve("NONE", "Tide", "《Tide》", "simplewiki", "潮汐。")
+        shelf = (drives.notebook / "書架" / "法國城市.md").read_text()
+        self.assertIn("# 法國城市", shelf)
+        self.assertIn("《Colmar》（simplewiki）：科馬爾位於法國東部。", shelf)
+        self.assertTrue((drives.notebook / "書架" / "未分類.md").exists())
+        now = self.clock.t
+        drives.inner["readings"] = [{"time": now + 60, "id": 1, "title": "Colmar", "note": "科馬爾位於法國東部。"},
+                                    {"time": now + 120, "id": 2, "title": "Tide", "note": "潮汐。"}]
+        drives.inner["makes"] = [{"time": now + 180, "what": "tides", "reading": "Tide", "ok": True, "note": "ran"}]
+        self.assertNotIn("writing", self.away(4 * 60))  # not away long enough for a letter
+        self.assertIn("writing", self.away(5 * 60))
+        self.assertIn("Colmar", self.model.letter_input)
+        self.assertEqual(drives.notes[-1]["text"], "你好，今天我讀到科馬爾在法國東部，覺得很有意思。")
+        self.assertTrue(list(drives.notebook.glob("信-*.md")))
+        self.assertNotIn("writing", self.away(60))  # one letter a day
+        self.clock.t += 14 * 3600  # a day of life: the first essay
+        self.assertIn("writing", self.away(1))
+        essay = next(drives.notebook.glob("週記-*.md")).read_text()
+        self.assertTrue(essay.startswith("# 這一週"))
+        self.assertIn("wrote a program «tides»", self.model.essay_input)
+        self.assertEqual(self.app.identity.log.last("wrote")["data"]["kind"], "essay")
+        self.assertEqual(len(self.memories("我寫了週記")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -45,8 +45,11 @@ from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .making import MADE, MakingMixin
+from .play import PLAYED, PlayMixin
+from .quiz import QUIZZED, QuizMixin
 from .reading import READ, ReadingMixin
 from .sleep import DREAM, SLEEP, SleepMixin
+from .writing import WROTE, WritingMixin
 
 INPUT = "User.Input"
 SURPRISE = "Mind.Surprise"
@@ -108,7 +111,8 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
           "languages, textbooks, quotations and books) and keep notes. When part of you breaks, you check yourself. You never stop existing between conversations.")
 
 
-class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, AbstractComponent):
+class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
+             AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -125,6 +129,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, AbstractComponen
         self.energy_source = energy
         self.record = record
         self.path = path
+        self.notebook = None if path is None else Path(path).parent.parent / "notebook"  # M30
         self.clock = clock
         self.social_rate = math.log(2) / (social_halflife_h * 3600)
         self.curiosity_halflife = curiosity_halflife_h * 3600
@@ -144,6 +149,8 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, AbstractComponen
                       "readings_at_goal": 0,
                       # M29: making
                       "makes": [], "make_seq": 0,
+                      # M30: play, quizzes, writing
+                      "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
                       "talk": []}
         self._load()
         self.needs: dict = {}
@@ -162,6 +169,9 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, AbstractComponen
         dmz.event(GOAL, Schema.struct(id=int, text=str, status=str), "A goal Aether set itself changed state")
         dmz.event(READ, Schema.struct(title=str, note=str), "Aether read something from its library")
         dmz.event(MADE, Schema.struct(what=str, ok=bool, note=str), "Aether wrote and ran a small program in its VM")
+        dmz.event(PLAYED, Schema.struct(kind=str, summary=str), "Aether played: a puzzle, a text adventure, chess")
+        dmz.event(QUIZZED, Schema.struct(title=str, right=bool), "Aether tested its memory of something it read")
+        dmz.event(WROTE, Schema.struct(kind=str, title=str), "Aether wrote its weekly essay or a letter")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
         dmz.event(MOOD, Schema.struct(label=str, valence=float, arousal=float), "Aether's mood changed")
@@ -334,12 +344,24 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, AbstractComponen
         elif self.should_set_reading_goal(away):
             if self.set_reading_goal():
                 done.append("goal")
+        elif self.should_write_letter(away):
+            if self.write_letter():
+                done.append("writing")
+        elif self.should_write_essay(away):
+            if self.write_essay():
+                done.append("writing")
         elif self.should_make(away):
             if self.make_something():
                 done.append("making")
+        elif self.should_quiz(away):
+            if self.quiz_myself():
+                done.append("quiz")
         elif self.should_read(away):
             if self.read_something():
                 done.append("reading")
+        elif self.should_play(away):
+            if self.play_something():
+                done.append("play")
         if self.pursue() and "goal" not in done:
             done.append("goal")
         return done

@@ -74,6 +74,21 @@ def main() -> int:
                      + (f"; last: {errors[-1][:160]}" if errors else ""))
     model = run("curl", "-s", "-m", "5", "http://localhost:8080/health")
     lines.append(f"- model server: {model or 'not reachable'}")
+    try:  # M29/M30: what it makes, plays, remembers and writes
+        inner = json.loads((DATA_DIR / "mind" / "drives.json").read_text())
+        play = inner.get("play") or {}
+        puzzle, chess, story = play.get("puzzle") or {}, play.get("chess_record") or {}, play.get("story") or {}
+        quiz = inner.get("quiz") or {}
+        makes = inner.get("makes") or []
+        lines.append(
+            f"- activity: programs {sum(1 for m in makes if m.get('ok'))}/{len(makes)} ran; "
+            f"puzzles {puzzle.get('won', 0)} right {puzzle.get('lost', 0)} wrong (level {puzzle.get('level', 1)}); "
+            f"chess {chess.get('won', 0)}-{chess.get('lost', 0)}-{chess.get('drawn', 0)} (engine {chess.get('skill', 0)}); "
+            f"story {story.get('game', '-')} x{story.get('sessions', 0)}; "
+            f"quiz {quiz.get('right', 0)}/{quiz.get('asked', 0)} remembered; "
+            f"writings {len(inner.get('writings') or [])}; shelves {len(inner.get('shelves') or {})}")
+    except (OSError, ValueError) as exc:
+        lines.append(f"- activity: unknown ({exc})")
     report = "\n".join(lines)
     print(report)
     if "--save" in sys.argv:

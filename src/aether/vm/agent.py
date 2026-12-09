@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import resource  # imported here, not in a forked child: an import there can fail in a threaded agent
 import socket
 import subprocess
 import threading
@@ -121,9 +122,8 @@ RUN_LIMIT = 20  # seconds (the host waits 30 s for any reply)
 OUTPUT_LIMIT = 8000  # characters of stdout and of stderr
 
 
-def _limits():
-    import resource
-    for limit, value in ((resource.RLIMIT_CPU, RUN_LIMIT), (resource.RLIMIT_AS, 512 << 20),
+def _limits(cpu=True):
+    for limit, value in (((resource.RLIMIT_CPU, RUN_LIMIT),) if cpu else ()) + ((resource.RLIMIT_AS, 384 << 20),
                          (resource.RLIMIT_FSIZE, 4 << 20), (resource.RLIMIT_NPROC, 64)):
         try:
             resource.setrlimit(limit, (value, value))
@@ -154,6 +154,150 @@ def op_mkdir(path):
     return {}
 
 
+# ---------------------------------------------------------------------------
+# Games (M30): a text adventure through dfrotz, chess against Stockfish
+# ---------------------------------------------------------------------------
+
+GAMES = os.path.join(WORLD, "games")
+DFROTZ = "/usr/games/dfrotz"
+STOCKFISH = "/usr/games/stockfish"
+
+
+class Story:
+    """One text adventure at a time, kept running between calls."""
+
+    def __init__(self):
+        self.process = None
+        self.lock = threading.Lock()
+
+    def _read(self, quiet=0.6, limit=8.0):
+        import select
+        out, start, last = b"", time.monotonic(), None
+        fd = self.process.stdout.fileno()
+        while time.monotonic() - start < limit:
+            ready, _, _ = select.select([fd], [], [], 0.1)
+            if ready:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                out += chunk
+                last = time.monotonic()
+            elif last is not None and time.monotonic() - last > quiet and out.rstrip().endswith(b">"):
+                break
+            elif last is not None and time.monotonic() - last > 2.5:
+                break
+        return out.decode(errors="replace")[-6000:]
+
+    def start(self, game, seed=1):
+        path = world_path(os.path.join("games", game))
+        if not os.path.isfile(path):
+            raise Fault("NOT_FOUND", f"no game {game}")
+        with self.lock:
+            self.stop_locked()
+            self.process = subprocess.Popen([DFROTZ, "-m", "-p", "-q", "-s", str(int(seed)), "-w", "90", path],
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, cwd=GAMES,
+                                            preexec_fn=lambda: _limits(cpu=False))  # a story waits for hours
+            return {"text": self._read()}
+
+    def send(self, command):
+        with self.lock:
+            if self.process is None or self.process.poll() is not None:
+                raise Fault("NO_GAME", "no game is running")
+            self.process.stdin.write(command.replace("\n", " ")[:200].encode() + b"\n")
+            self.process.stdin.flush()
+            return {"text": self._read(), "running": self.process.poll() is None}
+
+    def stop_locked(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(5)
+        self.process = None
+
+    def stop(self):
+        with self.lock:
+            self.stop_locked()
+        return {}
+
+
+STORY = Story()
+
+
+def op_games():
+    return {"games": sorted(e for e in os.listdir(GAMES) if not e.startswith("."))} if os.path.isdir(GAMES) \
+        else {"games": []}
+
+
+class Stockfish:
+    """Stockfish over UCI: the board, the legal moves and one reply; no chess library needed."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+
+    def _ask(self, sf, line, until, limit=10.0):
+        sf.stdin.write((line + "\n").encode())
+        sf.stdin.flush()
+        lines, start = [], time.monotonic()
+        while time.monotonic() - start < limit:
+            text = sf.stdout.readline().decode(errors="replace").rstrip("\n")
+            if text == "" and sf.poll() is not None:
+                break
+            lines.append(text)
+            if until(text):
+                break
+        return lines
+
+    def play(self, moves=(), skill=1, think_ms=100, engine=True):
+        with self.lock:
+            sf = subprocess.Popen([STOCKFISH], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, preexec_fn=lambda: _limits(cpu=False))
+            try:
+                self._ask(sf, "uci", lambda l: l == "uciok")
+                for option in (f"setoption name Skill Level value {max(0, min(20, int(skill)))}",
+                               "setoption name Threads value 1", "setoption name Hash value 16"):
+                    sf.stdin.write((option + "\n").encode())
+                self._ask(sf, "isready", lambda l: l == "readyok")
+                position = "position startpos" + (" moves " + " ".join(moves) if moves else "")
+                legal = self._legal(sf, position)
+                if moves:  # the last move must have been legal from the position before it
+                    before = self._legal(sf, "position startpos" + (" moves " + " ".join(moves[:-1])
+                                                                    if len(moves) > 1 else ""))
+                    if moves[-1] not in before:
+                        raise Fault("ILLEGAL", f"{moves[-1]} is not a legal move here")
+                reply = None
+                if engine and legal:
+                    sf.stdin.write((position + "\n").encode())
+                    out = self._ask(sf, f"go movetime {max(10, min(2000, int(think_ms)))}",
+                                    lambda l: l.startswith("bestmove"))
+                    best = out[-1].split()[1] if out and out[-1].startswith("bestmove") else "(none)"
+                    if best != "(none)":
+                        reply = best
+                        moves = list(moves) + [best]
+                        position = "position startpos moves " + " ".join(moves)
+                        legal = self._legal(sf, position)
+                sf.stdin.write((position + "\n").encode())
+                board = self._ask(sf, "d", lambda l: l.startswith("Checkers"))
+                fen = next((l[5:] for l in board if l.startswith("Fen: ")), "")
+                checkers = next((l[10:].strip() for l in board if l.startswith("Checkers:")), "")
+                picture = "\n".join(l for l in board if l.startswith((" +", " |")) or l.strip().startswith("a   b"))
+                over = not legal
+                return {"reply": reply, "board": picture, "fen": fen, "legal": legal,
+                        "turn": "white" if " w " in fen else "black", "check": bool(checkers), "over": over,
+                        "result": ("checkmate" if checkers else "stalemate") if over else None}
+            finally:
+                sf.kill()
+                sf.wait(5)
+
+    def _legal(self, sf, position):
+        sf.stdin.write((position + "\n").encode())
+        out = self._ask(sf, "go perft 1", lambda l: l.startswith("Nodes searched"))
+        import re
+        return sorted(l.split(":")[0] for l in out if re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?: \d+", l.strip()))
+
+
+CHESS = Stockfish()
+
+
 OPS = {
     "ping": lambda: {"pid": os.getpid(), "uid": os.getuid()},
     "display.capture": SCREEN.capture,
@@ -169,6 +313,11 @@ OPS = {
     "fs.list": op_list,
     "fs.mkdir": op_mkdir,
     "py.run": op_run,
+    "if.games": op_games,
+    "if.start": STORY.start,
+    "if.send": STORY.send,
+    "if.stop": STORY.stop,
+    "chess.play": CHESS.play,
 }
 
 

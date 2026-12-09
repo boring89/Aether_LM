@@ -156,6 +156,24 @@ term.setEventHandler {
 term.resume()
 signal(SIGPIPE, SIG_IGN)
 
+// A parent that dies (killed, crashed) leaves this VM orphaned on its disk; a second VM on the same disk
+// corrupts its filesystem. So when the parent is gone, shut the guest down as for SIGTERM.
+let parent = getppid()
+var orphaned = false
+let watchParent = DispatchSource.makeTimerSource(queue: .main)
+watchParent.schedule(deadline: .now() + 2, repeating: 2)
+watchParent.setEventHandler {
+    if !orphaned && getppid() != parent {
+        orphaned = true
+        note("parent \(parent) is gone; stopping the guest")
+        if vm.canRequestStop { try? vm.requestStop() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+            vm.stop { _ in exit(0) }
+        }
+    }
+}
+watchParent.resume()
+
 let listener = listenUnix(socketPath)
 vm.start { result in
     switch result {

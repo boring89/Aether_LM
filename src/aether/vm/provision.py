@@ -162,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="keep the half-provisioned disk (boot 1 done) and redo boot 2")
     parser.add_argument("--update-agent", action="store_true",
                         help="copy a changed agent.py and units into a provisioned VM (no network)")
+    parser.add_argument("--install", nargs="+", metavar="PACKAGE",
+                        help="install Debian packages in one networked boot (stops over --max-mb), then update the agent")
     parser.add_argument("--repair", action="store_true",
                         help="check and repair the VM's filesystem in one boot (no network, no login)")
     args = parser.parse_args(argv)
@@ -173,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         return update_agent(vm)
     if args.repair:
         return repair(vm)
+    if args.install:
+        return install(vm, args.install, args.max_mb)
     (directory / "provisioned").unlink(missing_ok=True)
     if args.resume and vm.disk.exists():
         say("resuming on the existing disk")
@@ -204,6 +208,58 @@ def boot_once(vm: VirtualMachine) -> bool:
         return False
     vm.stop()
     return True
+
+
+def install(vm: VirtualMachine, packages: list[str], max_mb: float) -> int:
+    """Maintenance boot with a NAT network: install packages the user agreed to (checking the download
+    size first), copy the current agent, lock root again. The network exists only during this boot."""
+    if not vm.provisioned():
+        say("the VM is not provisioned")
+        return 1
+    if not all(re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", p) for p in packages):
+        say("invalid package name")
+        return 1
+    if not boot_once(vm):
+        return 1
+    write_grub(vm.disk)
+    vm.start(network=True)
+    try:
+        firstboot_and_login(vm)
+        check(vm, "apt-get update -qq", 600)
+        plan = check(vm, f"apt-get install --no-install-recommends --assume-no {' '.join(packages)} 2>&1 || true")
+        need = re.search(r"Need to get ([\d.,]+) ([kMG]?B)", plan)
+        size_mb = 0.0
+        if need:
+            value = float(need.group(1).replace(",", ""))
+            unit = need.group(2)
+            size_mb = value / 1024 if unit == "kB" else value * 1024 if unit == "GB" else value / 2**20 if unit == "B" \
+                else value
+        say(f"packages to download: {size_mb:.1f} MB (limit {max_mb:.0f} MB)")
+        if size_mb > max_mb:
+            say("over the agreed limit: stopping without installing")
+            check(vm, "passwd -l root >/dev/null")
+            return 2
+        check(vm, f"apt-get install -y -qq --no-install-recommends {' '.join(packages)} >/tmp/apt.log 2>&1 "
+                  "|| (tail -20 /tmp/apt.log; false)", 1800)
+        check(vm, "apt-get clean")
+        put_file(vm, "/opt/aether/agent.py", AGENT.read_text())
+        check(vm, "mkdir -p /srv/world/games && chown aether:aether /srv/world/games")
+        check(vm, "systemctl restart aether-agent && sleep 2 && systemctl is-active aether-agent")
+        check(vm, "passwd -l root >/dev/null")
+        say("installed; agent updated; root locked again; powering off")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except VMError as exc:
+        say(f"failed: {exc}")
+        try:  # never leave root without a password
+            check(vm, "passwd -l root >/dev/null", 60)
+            say("root locked again")
+        except VMError:
+            say("could not lock root: run --install again or --update-agent")
+        return 1
+    finally:
+        vm.stop()
+    return 0
 
 
 def repair(vm: VirtualMachine) -> int:

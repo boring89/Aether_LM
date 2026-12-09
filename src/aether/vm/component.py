@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import base64
 import re
+import shutil
 import time
 from collections import deque
 
 from ..core import AbstractComponent, ComponentError, Result, Schema
 from ..security import Risk
-from .machine import VirtualMachine, VMError
+from .machine import VirtualMachine, VMError, clone
 
 STATUS = "VM.Current.Status"
 ALERT = "VM.Alert"
@@ -30,9 +31,15 @@ class VMComponent(AbstractComponent):
     tick_interval = 2.0
 
     def __init__(self, vm: VirtualMachine, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
-                 boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),)):
-        """``open_apps``: (app, world file) pairs opened after each boot, so the world has something to work in."""
+                 boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),),
+                 fresh_from: VirtualMachine | None = None):
+        """``open_apps``: (app, world file) pairs opened after each boot, so the world has something to work in.
+
+        ``fresh_from``: boot every time from a new APFS clone of that VM's disk (M30). The workshop needs
+        nothing to persist, and the long run showed a guest disk can be damaged when the host runs out of
+        memory; with a fresh clone, damage lives only until the next boot and the original is never written."""
         super().__init__()
+        self.fresh_from = fresh_from
         self.open_apps = open_apps
         self.vm = vm
         self.keep_checkpoints = keep_checkpoints
@@ -58,16 +65,34 @@ class VMComponent(AbstractComponent):
         dmz.capability("VM.Run", Schema.struct(
             name=Schema(str, description="File name in the workshop: letters, digits, - _, ending in .py"),
             code=Schema(str, description="The Python 3 program (standard library only)")),
-            "Write a Python program into the VM's workshop and run it there: no network, 20 s, 512 MB",
+            "Write a Python program into the VM's workshop and run it there: no network, 20 s, 384 MB",
             Risk.MEDIUM)
+        dmz.capability("VM.Story", Schema.struct(
+            action=Schema(str, description="games, start, send or stop"),
+            game=Schema(str, optional=True), command=Schema(str, optional=True),
+            seed=Schema(int, optional=True)),
+            "Play a text adventure in the VM (dfrotz): list the games, start one, send a command", Risk.LOW)
+        dmz.capability("VM.Chess", Schema.struct(
+            moves=Schema(list, description="The game so far, in UCI (e2e4 ...)"),
+            skill=Schema(int, minimum=0, maximum=20, optional=True),
+            engine=Schema(bool, optional=True)),
+            "Chess against Stockfish in the VM: the board, the legal moves, and the engine's reply", Risk.LOW)
 
     def _boot(self) -> None:
+        if self.fresh_from is not None:
+            self.vm.stop()
+            self.vm.dir.mkdir(parents=True, exist_ok=True)
+            clone(self.fresh_from.disk, self.vm.disk)
+            shutil.copy(self.fresh_from.efi, self.vm.efi)
+            (self.vm.dir / "provisioned").write_text(f"a fresh clone of {self.fresh_from.disk}\n")
         self.vm.start(network=False)  # never a network device after provisioning
         self.vm.wait_agent(self.boot_timeout)
         self.booted_at = time.time()
         self._open_apps()
 
     def _open_apps(self) -> None:
+        if not self.open_apps:
+            return
         present = set(e for e in self.vm.call("fs.list")["entries"])
         for app, file in self.open_apps:
             if file and file not in present:
@@ -75,7 +100,7 @@ class VMComponent(AbstractComponent):
             self.vm.call("app.launch", app=app, **({"file": file} if file else {}))
 
     def on_initialize(self):
-        if not self.vm.provisioned():
+        if not (self.fresh_from or self.vm).provisioned():
             raise VMError("NOT_PROVISIONED", "run `python -m aether.vm.provision` first")
         self._boot()
         self._publish()
@@ -161,6 +186,23 @@ class VMComponent(AbstractComponent):
                 return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
             if name == "VM.Run":
                 return self._run_program(params["name"], params["code"])
+            if name == "VM.Story":
+                action = params["action"]
+                if action == "games":
+                    value = self.vm.call("if.games")
+                elif action == "start":
+                    value = self.vm.call("if.start", game=params["game"], seed=params.get("seed", 1))
+                elif action == "send":
+                    value = self.vm.call("if.send", command=params["command"])
+                elif action == "stop":
+                    value = self.vm.call("if.stop")
+                else:
+                    return self.reject("INVALID_PARAMS", f"unknown action {action!r}")
+                return Result.completed(source=self.name, value=value)
+            if name == "VM.Chess":
+                value = self.vm.call("chess.play", moves=[str(m) for m in params["moves"]],
+                                     skill=params.get("skill", 0), engine=params.get("engine", True))
+                return Result.completed(source=self.name, value=value)
             if name == "VM.Checkpoint":
                 return self._checkpoint(params["task_id"])
             if name == "VM.Restore":
@@ -175,5 +217,7 @@ class VMComponent(AbstractComponent):
                 self._given_up = False
                 return Result.completed(source=self.name, message=f"restored snapshot {params['name']}")
         except VMError as exc:
+            if "Input/output error" in str(exc) or "Read-only file system" in str(exc):
+                self._recover(f"the guest's disk failed: {exc}")  # a fresh boot (from a fresh clone, if so made)
             return self.reject(ComponentError.NOT_FOUND if exc.code == "NOT_FOUND" else exc.code, str(exc))
         return super().on_request(name, params)

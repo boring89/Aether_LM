@@ -170,6 +170,41 @@ class GuestRunTest(unittest.TestCase):
             self.agent.op_run("notes.txt")
 
 
+class FreshCloneTest(unittest.TestCase):
+    """The workshop boots from a new clone each time and reboots when the guest's disk fails."""
+
+    def test_each_boot_starts_from_the_provisioned_disk(self):
+        from aether.vm import VirtualMachine
+        from aether.vm.component import VMComponent
+        from aether.vm.machine import VMError
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            golden = VirtualMachine(tmp / "vm")
+            golden.dir.mkdir()
+            golden.disk.write_bytes(b"clean disk")
+            golden.efi.write_bytes(b"efi")
+            (golden.dir / "provisioned").write_text("yes")
+            work = VirtualMachine(tmp / "vm-work")
+            boots = []
+
+            def start(network=False):
+                boots.append(work.disk.read_bytes())
+                work.disk.write_bytes(b"damaged at run time")  # what a bad night does to it
+            work.start, work.stop, work.wait_agent = start, lambda *a, **k: None, lambda *a, **k: None
+            work.call = lambda op, **p: (_ for _ in ()).throw(VMError("BAD_REQUEST", "OSError: [Errno 5] "
+                                                                     "Input/output error: '/usr/games/stockfish'"))
+            component = VMComponent(work, open_apps=(), fresh_from=golden)
+            component.push = lambda *a, **k: None  # no core here
+            component._boot()
+            result = component.on_request("VM.Chess", {"moves": []})
+            self.assertFalse(result.ok)
+            self.assertEqual(boots, [b"clean disk", b"clean disk"])  # rebooted, again from the clean disk
+            self.assertEqual(golden.disk.read_bytes(), b"clean disk")
+            self.assertEqual(component.restarts, 1)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class DiskLockTest(unittest.TestCase):
     def test_a_second_vm_waits_for_the_first_to_shut_down(self):
         import fcntl
