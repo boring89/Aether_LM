@@ -194,6 +194,8 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Garden.*")
         .allow("User", Operation.EXEC, "Sight.*")
         .allow("User", Operation.EXEC, "Garden.*")
+        .allow("Drives", Operation.EXEC, "Toolbox.*")  # its own modules (AETHER_CRAFT=1)
+        .allow("User", Operation.EXEC, "Toolbox.List")
         .allow("Drives", Operation.READ, "Tasks.Completed")
         .allow("Drives", Operation.READ, "Tasks.Failed")
         .allow("Drives", Operation.EXEC, "Tasks.Propose")
@@ -323,6 +325,7 @@ class Application:
         library: bool | str | Path | None = None,
         workshop: bool = False,
         sight: bool | None = None,
+        craft: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -472,6 +475,15 @@ class Application:
             self.sight = SightComponent(images, base / "drawings")
             self.garden = GardenComponent(base / "mind" / "garden.json")
             components += [self.sight, self.garden]
+
+        self.toolbox = None
+        if craft is None:  # 12-09: off unless AETHER_CRAFT=1
+            craft = settings.CRAFT and data_dir != ":memory:"
+        if craft:
+            from aether.vm.toolbox import ToolboxComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            self.toolbox = ToolboxComponent(base / "toolbox")
+            components.append(self.toolbox)
 
         self.drives: Drives | None = None  # set below; the self-model asks it lazily
         self.identity: Identity | None = None

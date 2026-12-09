@@ -74,7 +74,9 @@ class VMComponent(AbstractComponent):
         dmz.capability("VM.Status", None, "VM state", Risk.LOW)
         dmz.capability("VM.Run", Schema.struct(
             name=Schema(str, description="File name in the workshop: letters, digits, - _, ending in .py"),
-            code=Schema(str, description="The Python 3 program (standard library only)")),
+            code=Schema(str, description="The Python 3 program (standard library only)"),
+            files=Schema(dict, optional=True, description="Other .py files to put beside it first (its own "
+                                                           "modules, to import), name -> source")),
             "Write a Python program into the VM's workshop and run it there: no network, 20 s, 384 MB",
             Risk.MEDIUM)
         dmz.capability("VM.Story", Schema.struct(
@@ -226,10 +228,18 @@ class VMComponent(AbstractComponent):
             self.vm.drop_snapshot(old)
         return Result.completed(source=self.name, message=f"checkpoint {name}", value={"snapshot": name})
 
-    def _run_program(self, name: str, code: str) -> Result:
+    def _run_program(self, name: str, code: str, files: dict | None = None) -> Result:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}\.py", name) or len(code) > 20000:
             return self.reject("INVALID_PARAMS", "a short .py name and at most 20000 characters")
+        files = files or {}
+        if len(files) > 80 or sum(len(str(v)) for v in files.values()) > 600_000 or not all(
+                re.fullmatch(r"[a-z][a-z0-9_]{0,40}\.py", str(k)) for k in files):
+            return self.reject("INVALID_PARAMS", "at most 80 files like word_count.py, 600 kB in all")
         self.vm.call("fs.mkdir", path=WORKSHOP)
+        for other, source in files.items():  # its own modules (the toolbox): the VM forgets them at every boot
+            if other != name:
+                self.vm.call("fs.write", path=f"{WORKSHOP}/{other}",
+                             data=base64.b64encode(str(source).encode()).decode("ascii"))
         self.vm.call("fs.write", path=f"{WORKSHOP}/{name}", data=base64.b64encode(code.encode()).decode("ascii"))
         value = self.vm.call("py.run", path=f"{WORKSHOP}/{name}")
         return Result.completed(source=self.name, message=f"ran {name}: exit {value.get('code')}", value=value)
@@ -267,7 +277,7 @@ class VMComponent(AbstractComponent):
             self.vm.snapshot(params["name"])
             return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
         if name == "VM.Run":
-            return self._run_program(params["name"], params["code"])
+            return self._run_program(params["name"], params["code"], params.get("files") or {})
         if name == "VM.Story":
             action = params["action"]
             if action == "games":

@@ -58,6 +58,9 @@ VISION_BIN = Path(os.environ.get("AETHER_VISION_BIN", DATA_DIR / "bin" / "aether
 # M28: pictures, drawing and the garden. Built, but off until the user turns it on (AETHER_SIGHT=1).
 SIGHT = os.environ.get("AETHER_SIGHT", "0").lower() in ("1", "true", "yes")
 IMAGES_DIR = Path(os.environ.get("AETHER_IMAGES_DIR", DATA_DIR / "images"))
+# 12-09: a toolbox of Aether's own modules, kept across the workshop's fresh boots, each with its own tests.
+# Built, off until the user's agreed date (AETHER_CRAFT=1).
+CRAFT = os.environ.get("AETHER_CRAFT", "0").lower() in ("1", "true", "yes")
 
 # Self-modification (M16): Aether may propose changes to its own code (applying one always asks the user).
 SELFMOD = os.environ.get("AETHER_SELFMOD", "1").lower() in ("1", "true", "yes") and (PROJECT_ROOT / ".git").exists()
