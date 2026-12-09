@@ -146,7 +146,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
                       "goals": [], "goal_seq": 0, "lessons_at_goal": 0, "recent_lessons": [],
                       # M27: reading
                       "readings": [], "read_times": [], "reading_count": 0, "questions": [], "bookmarks": {},
-                      "readings_at_goal": 0,
+                      "readings_at_goal": 0, "last_visit": None,
                       # M29: making
                       "makes": [], "make_seq": 0,
                       # M30: play, quizzes, writing
@@ -196,7 +196,17 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
     def on_data(self, handle: DataHandle):
         value = handle.value if isinstance(handle.value, Mapping) else {}  # events arrive read-only
         now = self.clock()
-        if handle.name == INPUT:
+        if handle.name == INPUT and value.get("visitor"):  # M30: company, but the user is still away
+            if self.asleep():
+                self.wake(interrupted=True)
+            self.inner["activity"] += 1
+            self.inner["last_visit"] = now
+            said = str(value.get("text", "")).strip()
+            if len(said) >= 8:
+                self.inner["talk"] = (self.inner["talk"] + [said[:200]])[-10:]
+            if self.record:
+                self.record("visited", {"by": str(value["visitor"])[:40]})
+        elif handle.name == INPUT:
             if self.asleep():
                 self.wake(interrupted=True)
             self.inner["activity"] += 1
@@ -258,7 +268,8 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         mean_reward = sum(r for r, _ in outcomes) / len(outcomes) if outcomes else 0.3
         competence = clamp(0.5 * disappointment + 0.5 * (0.3 - mean_reward))
         self.needs = {
-            "social": round(1 - math.exp(-self.social_rate * away), 3),
+            "social": round(1 - math.exp(-self.social_rate * (now - max(self.inner["last_user"],
+                                                                         self.inner.get("last_visit") or 0.0))), 3),
             "curiosity": round(clamp(self.inner["curiosity"]), 3),
             "integrity": round(clamp(integrity), 3),
             "energy": round(clamp(energy), 3),

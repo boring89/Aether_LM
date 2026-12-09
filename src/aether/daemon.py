@@ -8,6 +8,8 @@ controlled through a UNIX socket that only this user can open
     python -m aether.daemon status
     python -m aether.daemon say "what is on my todo list?"
     python -m aether.daemon inbox            # replies and notices since last asked
+    python -m aether.daemon peek             # the same, without taking them
+    python -m aether.daemon visit WHO TEXT   # someone else talks with Aether; prints its answer
     python -m aether.daemon approvals        # HIGH-risk requests waiting for you
     python -m aether.daemon approve 3 yes
     python -m aether.daemon stop
@@ -44,13 +46,20 @@ class Daemon:
         self.path = Path(path)
         self.inbox: deque = deque(maxlen=200)
         self._notes_seen = 0.0
+        self._visit_reply: list = []  # M30: a visitor's reply goes back to the visitor, not to the user's inbox
+        self._visiting = threading.Event()
+        self._visit_done = threading.Event()
         self.started = time.time()
         self._stop = threading.Event()
 
     def _collect(self) -> None:
         while not self._stop.is_set():
             reply = self.app.ui.wait_reply(0.5)
-            if reply is not None:
+            if reply is not None and self._visiting.is_set():
+                self._visit_reply.append(reply)
+                self._visiting.clear()
+                self._visit_done.set()
+            elif reply is not None:
                 self.inbox.append({"time": time.time(), "text": reply})
             drives = self.app.drives
             if drives is not None:  # M22: notes Aether left for when the user is back
@@ -75,8 +84,21 @@ class Daemon:
             return {"accepted": result.ok, "note": "the reply will be in the inbox"}
         if op == "inbox":
             items = list(self.inbox)
-            self.inbox.clear()
+            if not request.get("peek"):  # peek: read without taking (a visitor must not take the user's letters)
+                self.inbox.clear()
             return {"messages": items}
+        if op == "visit":  # M30: someone other than the user talks with Aether and waits for the answer
+            who = str(request.get("visitor") or "visitor")[:40]
+            self._visit_reply.clear()
+            self._visit_done.clear()
+            self._visiting.set()
+            result = self.app.ui.say(str(request.get("text", "")), visitor=who)
+            if not result.ok:
+                self._visiting.clear()
+                return {"accepted": False}
+            answered = self._visit_done.wait(float(request.get("timeout", 300)))
+            self._visiting.clear()
+            return {"accepted": True, "reply": self._visit_reply[0] if answered and self._visit_reply else None}
         if op == "approvals":
             pending = []
             while (item := self.app.ui.next_approval()) is not None:
@@ -201,6 +223,10 @@ def main(argv: list[str]) -> int:
     ops = {"status": {}, "inbox": {}, "approvals": {}, "stop": {}}
     if argv[0] == "say" and len(argv) > 1:
         request = {"op": "say", "text": " ".join(argv[1:])}
+    elif argv[0] == "visit" and len(argv) > 2:  # visit <who> <text>
+        request = {"op": "visit", "visitor": argv[1], "text": " ".join(argv[2:])}
+    elif argv[0] == "peek":
+        request = {"op": "inbox", "peek": True}
     elif argv[0] == "approve" and len(argv) > 2:
         request = {"op": "approve", "id": argv[1], "allow": argv[2].lower() in ("yes", "y", "allow", "1")}
     elif argv[0] in ops:

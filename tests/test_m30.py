@@ -265,3 +265,58 @@ class WritingTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VisitTest(Base):
+    def test_a_visitor_is_company_but_the_user_is_still_away(self):
+        drives = self.drives
+        self.clock.t += 10 * 3600
+        before = drives.update()["social"]
+        self.app.ui.say("你好，我是 Claude，來看看你今天讀了什麼。", visitor="Claude")
+        for _ in range(50):
+            if drives.inner.get("last_visit"):
+                break
+            import time
+            time.sleep(0.05)
+        self.assertEqual(drives.inner["last_visit"], self.clock.t)
+        after = drives.update()["social"]
+        self.assertGreater(before, 0.4)
+        self.assertLess(after, 0.01)  # company
+        self.assertEqual(self.clock.t - drives.inner["last_user"], 10 * 3600)  # but the user is still away
+        self.assertIn("你好，我是 Claude，來看看你今天讀了什麼。", drives.inner["talk"])
+        self.assertEqual(self.app.identity.log.last("visited")["data"]["by"], "Claude")
+
+
+class DaemonVisitTest(unittest.TestCase):
+    def test_a_visit_gets_its_own_answer_and_leaves_the_users_letters(self):
+        import threading
+        from aether.daemon import Daemon
+
+        class UI:
+            def __init__(self):
+                self.replies, self.said = [], []
+
+            def say(self, text, visitor=None):
+                self.said.append((text, visitor))
+                self.replies.append(f"reply to {text}")
+                return type("R", (), {"ok": True})()
+
+            def wait_reply(self, timeout):
+                import time
+                time.sleep(0.01)
+                return self.replies.pop(0) if self.replies else None
+
+        app = type("App", (), {"ui": UI(), "drives": None})()
+        daemon = Daemon(app, path=Path(tempfile.mkdtemp()) / "s.sock")
+        daemon.inbox.append({"time": 0, "text": "a letter", "from": "Drives"})
+        collector = threading.Thread(target=daemon._collect, daemon=True)
+        collector.start()
+        try:
+            answer = daemon.handle({"op": "visit", "visitor": "Claude", "text": "hi", "timeout": 5})
+            self.assertEqual(answer["reply"], "reply to hi")
+            self.assertEqual(app.ui.said, [("hi", "Claude")])
+            self.assertEqual([m["text"] for m in daemon.handle({"op": "inbox", "peek": True})["messages"]],
+                             ["a letter"])  # untouched, and still there after peeking
+            self.assertEqual(len(daemon.handle({"op": "inbox", "peek": True})["messages"]), 1)
+        finally:
+            daemon._stop.set()

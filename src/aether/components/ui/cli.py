@@ -28,11 +28,12 @@ class UserInterface(AbstractComponent):
         self.last_actions: list[str] = []
 
     def define(self, dmz):
-        dmz.event(INPUT, Schema.struct(text=str), "Text typed by the user")
+        dmz.event(INPUT, Schema.struct(text=str, visitor=Schema(str, optional=True)),
+                  "Text typed by the user (or, with visitor, by someone else who talks with Aether)")
         dmz.subscribe(self.response_type, APPROVAL_REQUESTED)
 
-    def say(self, text: str) -> Result:
-        return self.push(INPUT, {"text": text})
+    def say(self, text: str, visitor: str | None = None) -> Result:
+        return self.push(INPUT, {"text": text, **({"visitor": visitor} if visitor else {})})
 
     def on_data(self, handle: DataHandle):
         if handle.name == self.response_type:
