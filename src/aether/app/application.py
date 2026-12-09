@@ -397,7 +397,7 @@ class Application:
             # clone of the provisioned disk, so nothing that happens at run time can damage it (M30)
             golden = VirtualMachine()
             self.vm = VMComponent(VirtualMachine(golden.dir.parent / "vm-work", memory_mb=768), open_apps=(),
-                                  fresh_from=golden)
+                                  fresh_from=golden, on_demand=True, boot_timeout=480.0)
             components.append(self.vm)
         if body == "habitat":
             if self.habitat is None:

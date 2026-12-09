@@ -352,3 +352,79 @@ class ReadingPaceTest(unittest.TestCase):
         reader.asleep, reader.idle_before_reflecting = (lambda: False), 0
         reader._can = lambda name: True
         self.assertTrue(reader.should_read(3600))  # 29 readings at its own pace: still within its day
+
+
+class OnDemandVMTest(unittest.TestCase):
+    """The workshop VM boots for a request and rests when nobody has needed it for a while."""
+
+    def make(self):
+        from aether.vm.component import VMComponent
+        from aether.vm.machine import VMError
+
+        class VM:
+            def __init__(self):
+                self.running, self.starts, self.fail = False, 0, False
+                self.cpus, self.memory_mb = 2, 768
+
+            def provisioned(self):
+                return True
+
+            def alive(self):
+                return self.running
+
+            def start(self, network=False):
+                self.starts += 1
+                self.running = True
+
+            def wait_agent(self, timeout):
+                if self.fail:
+                    raise VMError("AGENT_TIMEOUT", "the guest agent did not answer")
+
+            def stop(self):
+                self.running = False
+
+            def call(self, op, **params):
+                return {"code": 0, "out": "ok"}
+
+            def snapshots(self):
+                return []
+
+        vm = VM()
+        component = VMComponent(vm, open_apps=(), on_demand=True, idle_stop_after=600)
+        component.push = lambda *a, **k: None
+        return vm, component
+
+    def test_it_boots_for_a_request_and_rests_when_idle(self):
+        vm, component = self.make()
+        component.on_initialize()
+        self.assertFalse(vm.running)  # nothing asked for it yet
+        self.assertEqual(component.status()["state"], "resting")
+        component.tick()
+        self.assertEqual(vm.starts, 0)  # resting is not a fault
+        self.assertTrue(component.on_request("VM.Run", {"name": "a.py", "code": "print(1)"}).ok)
+        self.assertTrue(vm.running)
+        self.assertTrue(component.on_request("VM.Chess", {"moves": []}).ok)
+        self.assertEqual(vm.starts, 1)  # already up
+        component.tick()
+        self.assertTrue(vm.running)
+        component._last_used -= 601
+        component.tick()
+        self.assertFalse(vm.running)
+        self.assertEqual(component.status()["state"], "resting")
+        self.assertTrue(component.on_request("VM.Story", {"action": "games"}).ok)
+        self.assertEqual(vm.starts, 2)
+
+    def test_failed_boots_rest_for_an_hour_then_try_again(self):
+        vm, component = self.make()
+        component.on_initialize()
+        vm.fail = True
+        for _ in range(3):
+            self.assertFalse(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
+            self.assertFalse(vm.running)  # a half-booted VM is not left behind
+        self.assertEqual(vm.starts, 3)
+        self.assertFalse(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
+        self.assertEqual(vm.starts, 3)  # given up for now
+        component._restarts = type(component._restarts)(t - 3601 for t in component._restarts)
+        vm.fail = False
+        self.assertTrue(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
+        self.assertEqual(vm.starts, 4)

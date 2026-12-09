@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 
 from . import puzzles
+from .making import VM_BOOT_WAIT
 
 PLAYED = "Drives.Played"
 
@@ -133,7 +134,7 @@ class PlayMixin:
         program = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
         used_program = False
         if program and (not given or given.upper().startswith("PROGRAM")) and self._can("VM.Run"):
-            ran = self.request("VM.Run", {"name": "puzzle.py", "code": program.group(1)}).wait(60)
+            ran = self.request("VM.Run", {"name": "puzzle.py", "code": program.group(1)}).wait(60 + VM_BOOT_WAIT)
             out = ran.value.get("stdout", "").strip() if ran.ok and isinstance(ran.value, dict) else ""
             given = out.splitlines()[-1] if out else ""
             used_program = True
@@ -155,7 +156,7 @@ class PlayMixin:
     # ------------------------------------------------------------------ text adventures
 
     def _story_call(self, **params):
-        result = self.request("VM.Story", params).wait(120)
+        result = self.request("VM.Story", params).wait(120 + VM_BOOT_WAIT)
         if not result.ok:
             raise RuntimeError(f"{result.code} {result.message}")
         return result.value
@@ -288,7 +289,7 @@ class PlayMixin:
                           f"{record['lost']} 負 {record['drawn']} 和。"}
 
     def _chess(self, moves: list[str], engine: bool, skill: int = 0) -> dict:
-        result = self.request("VM.Chess", {"moves": moves, "engine": engine, "skill": skill}).wait(120)
+        result = self.request("VM.Chess", {"moves": moves, "engine": engine, "skill": skill}).wait(120 + VM_BOOT_WAIT)
         if not result.ok:
             raise RuntimeError(f"{result.code} {result.message}")
         return result.value

@@ -24,6 +24,8 @@ except ImportError:  # pragma: no cover
 
 MADE = "Drives.Made"
 
+VM_BOOT_WAIT = 540.0  # M30: the workshop VM boots on demand; under memory pressure that took minutes
+
 MAKE_PROMPT = """You are Aether. You read something lately (below). You have a small Linux computer of your
 own with Python 3 (standard library only, no network, no keyboard input, at most 20 seconds). Write ONE short
 program that lets you explore, check or play with something from this reading: compute it, simulate it,
@@ -99,7 +101,7 @@ class MakingMixin:
         ran = None
         for attempt in range(2):
             entry["tries"] = attempt + 1
-            result = self.request("VM.Run", {"name": name, "code": program}).wait(60)
+            result = self.request("VM.Run", {"name": name, "code": program}).wait(60 + VM_BOOT_WAIT)
             if not result.ok:
                 entry["note"] = f"could not run it: {result.code} {result.message}"[:200]
                 self.inner["makes"] = (self.inner.get("makes", []) + [entry])[-20:]

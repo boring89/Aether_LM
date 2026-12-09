@@ -32,12 +32,17 @@ class VMComponent(AbstractComponent):
 
     def __init__(self, vm: VirtualMachine, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
                  boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),),
-                 fresh_from: VirtualMachine | None = None):
+                 fresh_from: VirtualMachine | None = None, on_demand: bool = False,
+                 idle_stop_after: float = 600.0):
         """``open_apps``: (app, world file) pairs opened after each boot, so the world has something to work in.
 
         ``fresh_from``: boot every time from a new APFS clone of that VM's disk (M30). The workshop needs
         nothing to persist, and the long run showed a guest disk can be damaged when the host runs out of
-        memory; with a fresh clone, damage lives only until the next boot and the original is never written."""
+        memory; with a fresh clone, damage lives only until the next boot and the original is never written.
+
+        ``on_demand``: boot only when a request needs the VM, and shut it down after ``idle_stop_after``
+        seconds without one (M30). The workshop is used a few minutes every few hours, and the long run
+        showed that a VM idling all day takes memory the model needs, so that both slow down."""
         super().__init__()
         self.fresh_from = fresh_from
         self.open_apps = open_apps
@@ -50,6 +55,11 @@ class VMComponent(AbstractComponent):
         self._restoring = False
         self.restarts = 0
         self.booted_at: float | None = None
+        self.on_demand = on_demand
+        self.idle_stop_after = idle_stop_after
+        self._up = False  # the VM is meant to be running (else, on demand, it is resting)
+        self._last_used = time.monotonic()
+        self.boots = 0
 
     def define(self, dmz):
         dmz.current(STATUS, Schema(dict), "State, uptime and snapshots of the virtual machine")
@@ -86,8 +96,10 @@ class VMComponent(AbstractComponent):
             shutil.copy(self.fresh_from.efi, self.vm.efi)
             (self.vm.dir / "provisioned").write_text(f"a fresh clone of {self.fresh_from.disk}\n")
         self.vm.start(network=False)  # never a network device after provisioning
+        self._up = True
         self.vm.wait_agent(self.boot_timeout)
         self.booted_at = time.time()
+        self.boots += 1
         self._open_apps()
 
     def _open_apps(self) -> None:
@@ -102,14 +114,56 @@ class VMComponent(AbstractComponent):
     def on_initialize(self):
         if not (self.fresh_from or self.vm).provisioned():
             raise VMError("NOT_PROVISIONED", "run `python -m aether.vm.provision` first")
-        self._boot()
+        if not self.on_demand:
+            self._boot()
         self._publish()
+
+    def _ensure_up(self) -> None:
+        """On demand: boot for a request. A failed boot counts against the restart budget, which also
+        comes back after an hour, so one bad hour does not end the workshop for good."""
+        self._last_used = time.monotonic()
+        if not self.on_demand or self.vm.alive():
+            return
+        now = time.monotonic()
+        while self._restarts and now - self._restarts[0] > 3600:
+            self._restarts.popleft()
+        if self._given_up and len(self._restarts) < self.max_restarts_per_hour:
+            self._given_up = False
+        if self._given_up:
+            raise VMError("STOPPED", "the VM kept failing to boot; resting for a while")
+        try:
+            self._boot()
+        except VMError:
+            self._up = False
+            self.vm.stop()
+            self._restarts.append(now)
+            if len(self._restarts) >= self.max_restarts_per_hour:
+                self._given_up = True
+            raise
+        finally:
+            self._last_used = time.monotonic()  # the boot itself is not idleness
+            self._publish()
+
+    def _rest(self) -> None:
+        self.vm.stop()
+        self._up = False
+        self.log.info("VM idle for %.0fs: shut down until it is needed", self.idle_stop_after)
 
     def on_stop(self):
         self.vm.stop()
 
     def tick(self):
+        if self.on_demand and self._given_up:
+            self._publish()  # it may boot again on the next request, once the hour has passed
+            return
         if self._given_up or self._restoring:
+            return
+        if self.on_demand and not self._up:
+            self._publish()
+            return
+        if self.on_demand and time.monotonic() - self._last_used > self.idle_stop_after:
+            self._rest()
+            self._publish()
             return
         fault = None
         if not self.vm.alive():
@@ -146,12 +200,14 @@ class VMComponent(AbstractComponent):
     def status(self) -> dict:
         alive = self.vm.alive()
         return {
-            "state": "running" if alive else ("stopped" if self._given_up else "down"),
+            "state": "running" if alive else ("stopped" if self._given_up else
+                                               "resting" if self.on_demand and not self._up else "down"),
             "uptime_s": round(time.time() - self.booted_at) if alive and self.booted_at else 0,
             "cpus": self.vm.cpus,
             "memory_mb": self.vm.memory_mb,
             "network": False,
             "restarts": self.restarts,
+            "boots": self.boots,
             "snapshots": len(self.vm.snapshots()),
         }
 
@@ -179,6 +235,8 @@ class VMComponent(AbstractComponent):
         try:
             if name == "VM.Status":
                 return Result.completed(source=self.name, value=self.status())
+            if name in ("VM.Run", "VM.Story", "VM.Chess", "VM.Snapshot", "VM.Checkpoint"):
+                self._ensure_up()
             if name == "VM.Snapshots":
                 return Result.completed(source=self.name, value=self.vm.snapshots())
             if name == "VM.Snapshot":
@@ -218,6 +276,7 @@ class VMComponent(AbstractComponent):
                 return Result.completed(source=self.name, message=f"restored snapshot {params['name']}")
         except VMError as exc:
             if "Input/output error" in str(exc) or "Read-only file system" in str(exc):
-                self._recover(f"the guest's disk failed: {exc}")  # a fresh boot (from a fresh clone, if so made)
+                self._recover(f"the guest's disk failed: {exc}")
+            self._last_used = time.monotonic()  # a fresh boot (from a fresh clone, if so made)
             return self.reject(ComponentError.NOT_FOUND if exc.code == "NOT_FOUND" else exc.code, str(exc))
         return super().on_request(name, params)
