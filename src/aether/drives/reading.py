@@ -25,10 +25,32 @@ try:
 except ImportError:  # pragma: no cover
     available = to_hant = None
 
+from .goals import GOAL
+
 READ = "Drives.Read"
 
 KEYWORDS_PROMPT = """Give search words for looking this up in an encyclopedia. Write one line:
 WORDS: <one to three short keywords or names, in the language most likely to find it>"""
+
+GOAL_PROMPT = """You are Aether. Below are notes and questions from what you have been reading lately, on your
+own. Is there something there you want to understand better, by reading on over the next hours? Choose ONE.
+
+Write exactly three lines:
+GOAL: <one sentence: what you want to understand, concrete enough to know when you have>
+WHY: <one sentence that refers to the readings below>
+SEARCH: <what to look up first, a short topic>
+If nothing there pulls you, write only: GOAL: NONE"""
+
+GOAL_DONE_PROMPT = """You are Aether. You set yourself a reading goal and read towards it.
+
+Goal: {goal}
+What you read for it, and what you noted:
+{steps}
+
+Write exactly one line: either
+DONE: <two sentences: what you now understand, from the notes above only>
+or, if the notes do not get you there,
+DROP: <one sentence: why, and what was missing>"""
 
 CHOOSE_PROMPT = """You want to read about a topic. Below are titles found in your library, numbered. Which one is
 really about the topic (not just sharing a word with it)? Write one line:
@@ -65,6 +87,79 @@ class ReadingMixin:
         return (self.clock() - (self.inner["read_times"][-1] if self.inner["read_times"] else 0.0)
                 >= self.reading_every) and self._can("Library.Search")
 
+    # ------------------------------------------------------------------
+    # Reading goals: something to understand, read towards over several readings
+    # ------------------------------------------------------------------
+
+    readings_before_goal = 8
+    readings_per_goal = 4
+    reading_goal_cooldown = 6 * 3600.0
+
+    def reading_goal(self) -> dict | None:
+        return next((g for g in self.inner["goals"] if g["status"] == "active" and g.get("kind") == "reading"), None)
+
+    def should_set_reading_goal(self, away: float) -> bool:
+        return (self.model is not None and not self.asleep() and away >= self.idle_before_reflecting
+                and self.reading_goal() is None and len(self.open_goals()) < 2
+                and self.inner["reading_count"] - self.inner.get("readings_at_goal", 0) >= self.readings_before_goal
+                and self.clock() - self.inner["last_action"].get("reading_goal", 0.0) >= self.reading_goal_cooldown
+                and self._can("Library.Search"))
+
+    def set_reading_goal(self) -> dict | None:
+        recent = "\n".join(f"- «{r['title']}»: {r.get('note', '')[:200]}"
+                           + (f" (my question: {r['question']})" if r.get("question") else "")
+                           for r in self.inner["readings"][-self.readings_before_goal:])
+        self.inner["last_action"]["reading_goal"] = self.clock()
+        self.inner["readings_at_goal"] = self.inner["reading_count"]
+        try:
+            reply = self.model.chat([{"role": "system", "content": GOAL_PROMPT},
+                                     {"role": "user", "content": recent}])
+        except Exception:  # noqa: BLE001
+            return None
+        text = self._clean(reply.content)
+        goal, why, search = (re.search(rf"{k}\s*[:：]\s*(.+)", text) for k in ("GOAL", "WHY", "SEARCH"))
+        if not goal or goal.group(1).strip(" .。").upper() == "NONE":
+            return None
+        entry = {"id": self.inner["goal_seq"] + 1, "kind": "reading", "text": goal.group(1).strip()[:300],
+                 "why": (why.group(1).strip() if why else "")[:300], "created": self.clock(), "status": "active",
+                 "steps": [], "result": "", "next": (search.group(1).strip() if search else goal.group(1))[:200],
+                 "misses": 0}
+        if any(g["text"].lower() == entry["text"].lower() for g in self.inner["goals"]):
+            return None
+        self.inner["goal_seq"] = entry["id"]
+        self.inner["goals"] = (self.inner["goals"] + [entry])[-12:]
+        if self.record:
+            self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"], "kind": "reading"})
+        self._emit(GOAL, {"id": entry["id"], "text": entry["text"], "status": "active"})
+        self._did("goal", f"set myself a reading goal: {entry['text']}", away=True)
+        return entry
+
+    def _toward_goal(self, goal: dict, text: dict | None, note: str, question: str) -> None:
+        """A reading done for the goal (or a search that found nothing); close it when enough is read."""
+        if text is None:
+            goal["misses"] = goal.get("misses", 0) + 1
+            goal["next"] = goal["text"]
+            if goal["misses"] >= 3:
+                self._close(goal, "dropped", "the library had nothing more on it")
+            return
+        goal["steps"].append({"kind": "reading", "text": text["title"], "status": "done", "result": note[:300]})
+        goal["next"] = question or goal["text"]
+        if len(goal["steps"]) < self.readings_per_goal:
+            return
+        steps = "\n".join(f"{i + 1}. «{s['text']}»: {s['result']}" for i, s in enumerate(goal["steps"]))
+        try:
+            reply = self.model.chat([{"role": "system", "content": GOAL_DONE_PROMPT.format(goal=goal["text"],
+                                                                                          steps=steps)},
+                                     {"role": "user", "content": "Where do you stand?"}])
+            answer = self._clean(reply.content)
+        except Exception:  # noqa: BLE001 - ask again after the next reading
+            return
+        done, drop = (re.search(rf"{k}\s*[:：]\s*(.+)", answer) for k in ("DONE", "DROP"))
+        if done:
+            self._close(goal, "reached", done.group(1).strip()[:300])
+        else:
+            self._close(goal, "dropped", (drop.group(1).strip() if drop else "the readings did not get there")[:300])
+
     def _topic(self) -> tuple[str, str]:
         """(why, topic). Questions and books first; then goals, lessons, dreams and talk; sometimes wander."""
         choices: list[tuple[str, str, float]] = []
@@ -72,7 +167,10 @@ class ReadingMixin:
             choices.append(("my own question", self.inner["questions"][-1], 3.0))
         if self.inner["bookmarks"]:
             choices.append(("a book I am reading", "", 2.0))
-        for goal in [g for g in self.inner["goals"] if g["status"] == "active"][:1]:
+        reading_goal = self.reading_goal()
+        if reading_goal:
+            choices.append(("my reading goal", reading_goal["next"], 3.0))
+        for goal in [g for g in self.inner["goals"] if g["status"] == "active" and g.get("kind") != "reading"][:1]:
             choices.append(("my goal", goal["text"], 1.5))
         if self.inner["recent_lessons"]:
             choices.append(("a lesson", self.rng.choice(self.inner["recent_lessons"][-5:]), 1.0))
@@ -123,6 +221,8 @@ class ReadingMixin:
                 self.inner["questions"].pop()  # looked up, found or not
             elif why == "what we talked about" and topic in self.inner["talk"]:
                 self.inner["talk"].remove(topic)  # one reading per thing said, or one remark becomes an obsession
+            elif why == "my reading goal" and doc is None and self.reading_goal():
+                self._toward_goal(self.reading_goal(), None, "", "")
         if doc is None:
             why = "wandering"
             read = {r["id"] for r in self.inner["readings"]}
@@ -157,7 +257,8 @@ class ReadingMixin:
         self.request("Memory.Store", {"text": f"我讀了{where}（{text['source']}）：{note}"
                                               + (f" 這讓我想到：{connection}" if connection else ""),
                                       "kind": "note", "importance": 0.4}).wait(30)
-        if question:
+        goal = self.reading_goal() if why == "my reading goal" else None
+        if question and goal is None:  # a goal's reading leaves its question to the goal
             self.inner["questions"] = (self.inner["questions"] + [question[:200]])[-10:]
         if surprise:
             self.inner["unresolved"] = (self.inner["unresolved"] + [{
@@ -183,4 +284,6 @@ class ReadingMixin:
                                  "part": text["part"], "why": why, "question": question[:120]})
         self._emit(READ, {"title": text["title"][:200], "note": note[:300]})
         self._did("reading", f"read {where}", away=True)
+        if goal is not None:
+            self._toward_goal(goal, text, note, question)
         return entry

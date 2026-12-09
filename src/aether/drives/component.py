@@ -140,6 +140,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
                       "goals": [], "goal_seq": 0, "lessons_at_goal": 0, "recent_lessons": [],
                       # M27: reading
                       "readings": [], "read_times": [], "reading_count": 0, "questions": [], "bookmarks": {},
+                      "readings_at_goal": 0,
                       "talk": []}
         self._load()
         self.needs: dict = {}
@@ -325,6 +326,9 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, AbstractComponent):
             done.append("rest")
         elif self.should_set_goal(away):
             if self.set_goal():
+                done.append("goal")
+        elif self.should_set_reading_goal(away):
+            if self.set_reading_goal():
                 done.append("goal")
         elif self.should_read(away):
             if self.read_something():

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from aether.app.application import Application
 from aether.components.lm.base import ModelReply
-from aether.drives.reading import CHOOSE_PROMPT, KEYWORDS_PROMPT, READ_PROMPT
+from aether.drives.reading import CHOOSE_PROMPT, GOAL_DONE_PROMPT, GOAL_PROMPT, KEYWORDS_PROMPT, READ_PROMPT
 from aether.library import Library, clean, parts
 from aether.library import build
 from aether.security import Budgets
@@ -151,11 +151,19 @@ class Reader:
     def __init__(self, surprise="NONE", question="How do whales sleep?"):
         self.surprise, self.question, self.seen, self.choices = surprise, question, [], []
         self.pick = None
+        self.goal_reply = ("GOAL: Understand how whales sleep without drowning\nWHY: My reading of Moby Dick left "
+                           "me wondering\nSEARCH: whale sleep")
 
     def chat(self, messages, tools=None):
         system = messages[0]["content"]
         if system == KEYWORDS_PROMPT:
             return ModelReply("WORDS: whale")
+        if system == GOAL_PROMPT:
+            self.goal_seen = messages[1]["content"]
+            return ModelReply(self.goal_reply)
+        if system.startswith(GOAL_DONE_PROMPT.split("{")[0]):
+            self.done_seen = system
+            return ModelReply("DONE: Whales and memory both turn out to be about holding on over long spans.")
         if system == CHOOSE_PROMPT:
             self.choices.append(messages[1]["content"])
             lines = [l for l in messages[1]["content"].splitlines() if l[:1].isdigit()]
@@ -232,6 +240,42 @@ class ReadingTest(StoreCase):
             if len(self.drives.inner["readings"]) > count:
                 break
         self.assertEqual(self.drives.inner["readings"][-1]["why"], "wandering")
+
+    def test_readings_grow_into_a_goal_that_is_read_towards_and_closed(self):
+        drives, library = self.drives, self.app.library.library
+        drives.inner["readings"] = [{"time": 0, "id": 0, "title": "Moby Dick", "part": 1, "note": "A whale.",
+                                     "question": "How do whales sleep?"}]
+        drives.inner["reading_count"] = 8
+        self.away(15)
+        goal = drives.reading_goal()
+        self.assertEqual(goal["text"], "Understand how whales sleep without drowning")
+        self.assertIn("How do whales sleep?", self.model.goal_seen)
+        self.assertEqual(self.app.identity.log.last("goal_set")["data"]["kind"], "reading")
+        self.assertIn(("my reading goal", "whale sleep"), [(w, t) for w, t in [drives._topic() for _ in range(40)]])
+        docs = [library.search(q)[0] for q in ("whale", "homeostasis", "提取資訊", "睡眠")]
+        found = iter(docs)
+        drives._find = lambda topic: next(found)
+        drives._topic = lambda: ("my reading goal", drives.reading_goal()["next"] if drives.reading_goal() else "")
+        for _ in range(30):
+            self.away(31)
+            if drives.reading_goal() is None:
+                break
+        closed = [g for g in drives.inner["goals"] if g["id"] == goal["id"]][0]
+        self.assertEqual(closed["status"], "reached")
+        self.assertEqual(len(closed["steps"]), 4)
+        self.assertIn("«記憶»", self.model.done_seen)
+        self.assertEqual(drives.inner["questions"], [])  # the goal's readings fed the goal, not the question list
+        stored = [r.text for r in self.app.memory.store.recent(20) if r.text.startswith("I set myself a goal and reached")]
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(self.app.identity.log.last("goal_reached")["data"]["steps"], 4)
+
+    def test_no_goal_when_nothing_pulls(self):
+        self.model.goal_reply = "GOAL: NONE"
+        self.drives.inner["readings"] = [{"time": 0, "id": 0, "title": "Colmar", "part": 1, "note": "A town."}]
+        self.drives.inner["reading_count"] = 8
+        self.away(15)
+        self.assertIsNone(self.drives.reading_goal())
+        self.assertEqual(self.drives.inner["readings_at_goal"], 8)  # asked; not again until eight more
 
     def test_one_remark_leads_to_one_reading(self):
         self.drives.inner["talk"] = ["tell me about whales"]
