@@ -269,17 +269,18 @@ def model_name(model: ModelBackend) -> str:
                 return Path(name).name.removesuffix(".gguf")
         except Exception:
             pass
-    return type(model).__name__
+    return type(getattr(model, "backend", model)).__name__  # the backend under the meter
 
 
 def default_model() -> ModelBackend:
     def backend(url):
         return LlamaCppModel(url, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING})
+    from aether.components.lm.meter import Metered  # M30: every call is counted, by who made it
     if not settings.MODEL_FALLBACK_URLS:
-        return backend(settings.MODEL_URL)
+        return Metered(backend(settings.MODEL_URL))
     from aether.components.lm import FallbackModel  # M20: no single model is required
     urls = [settings.MODEL_URL, *settings.MODEL_FALLBACK_URLS]
-    return FallbackModel([backend(u) for u in urls], names=urls)
+    return Metered(FallbackModel([backend(u) for u in urls], names=urls))
 
 
 class Application:

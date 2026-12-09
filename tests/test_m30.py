@@ -898,3 +898,46 @@ class YielderTest(unittest.TestCase):
             self.assertEqual(self.run_samples(yielder, [(5, 0)] * 10)[-1], "resumed")
         finally:
             shutil.rmtree(tmp.parent, ignore_errors=True)
+
+
+class ModelMeterTest(unittest.TestCase):
+    """Every model call is counted under the component that made it."""
+
+    def test_calls_are_counted_by_caller(self):
+        import threading
+        from aether.components.lm.meter import Metered, ModelMeter
+        from aether.components.lm.base import ModelError
+        now = [0.0]
+        meter = ModelMeter(clock=lambda: now[0])
+
+        class Backend:
+            url = "http://x"
+            def chat(self, messages, tools=None):
+                if messages[0]["content"] == "fail":
+                    raise ModelError("offline")
+                return ModelReply("ok", stats={"usage": {"prompt_tokens": 900, "completion_tokens": 40},
+                                               "timings": {"cache_n": 600, "prompt_n": 300, "predicted_n": 40}})
+
+        model = Metered(Backend(), meter)
+        self.assertEqual(model.url, "http://x")  # the rest is the backend's own
+
+        def work():
+            model.chat([{"role": "user", "content": "hi"}])
+            model.chat([{"role": "user", "content": "hi"}])
+            with self.assertRaises(ModelError):
+                model.chat([{"role": "user", "content": "fail"}])
+        thread = threading.Thread(target=work, name="aether-Drives")
+        thread.start()
+        thread.join()
+        now[0] = 3600.0
+        report = meter.report()
+        drives = report["by"]["Drives"]
+        self.assertEqual((report["calls"], drives["calls"], drives["failed"]), (3, 3, 1))
+        self.assertEqual((drives["prompt_tokens"], drives["cached_tokens"], drives["written_tokens"]), (1800, 1200, 80))
+        self.assertEqual(report["hours"], 1.0)
+        self.assertLess(report["busy_share"], 0.01)
+
+    def test_the_default_model_is_metered(self):
+        from aether.app.application import default_model
+        from aether.components.lm.meter import Metered
+        self.assertIsInstance(default_model(), Metered)

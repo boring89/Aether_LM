@@ -112,7 +112,7 @@ class Daemon:
                     "mood": dict(self.app.drives.mood) if self.app.drives is not None else None,
                     "asleep": self.app.drives.asleep() if self.app.drives is not None else None,
                     "goals": [g["text"] for g in self.app.drives.open_goals()] if self.app.drives is not None else [],
-                    "outlook": self._outlook(),
+                    "outlook": self._outlook(), "model_use": _model_use(),
                     "yield": self.yielder.status() if self.yielder is not None else None}
         if op == "wake":  # come back now from stepping aside; the model server takes a minute or two
             if self.yielder is None or not self.yielder.yielding:
@@ -218,6 +218,11 @@ def run() -> int:
         app.stop()
         PIDFILE.unlink(missing_ok=True)
     return 0
+
+
+def _model_use() -> dict:
+    from aether.components.lm.meter import METER
+    return METER.report()
 
 
 def _yielder(app):

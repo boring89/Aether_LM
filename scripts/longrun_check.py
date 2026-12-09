@@ -61,6 +61,14 @@ def main() -> int:
             when = time.strftime("%m-%d %H:%M", time.localtime(entry["at"])) if entry.get("at") else "-"
             lines.append(f"  - next {entry['what']}: {'now' if entry.get('due') else when}"
                          + (f" (waiting: {entry['why']})" if entry.get("why") else ""))
+        use = status.get("model_use") or {}
+        if use.get("calls"):  # M30: where the model's time goes
+            lines.append(f"- model use: {use['calls']} calls, busy {100 * use['busy_share']:.1f}% of "
+                         f"{use['hours']} h")
+            for who, row in list(use["by"].items())[:5]:
+                lines.append(f"  - {who}: {row['calls']} calls, {row['seconds']:.0f} s (longest {row['longest_s']:.0f} s), "
+                             f"read {row['prompt_tokens']} tokens ({row['cached_tokens']} from cache), "
+                             f"wrote {row['written_tokens']}" + (f", {row['failed']} failed" if row["failed"] else ""))
         waiting = ask({"op": "approvals"})
         lines.append(f"- waiting for approval: {waiting.get('approvals') or waiting or 'none'}")
     except Exception as exc:  # noqa: BLE001 - the daemon not answering is itself the finding
@@ -89,7 +97,11 @@ def main() -> int:
         lines.append(f"- daemon.log: {len(errors)} error lines in the last {len(tail)}"
                      + (f"; last: {errors[-1][:160]}" if errors else ""))
     model = run("curl", "-s", "-m", "5", "http://localhost:8080/health")
-    lines.append(f"- model server: {model or 'not reachable'}")
+    # its memory, to see growth: the server keeps earlier prompts in RAM (--cache-ram, 8 GB unless set)
+    server = [line.split(None, 1)[0] for line in run("ps", "-axo", "rss=,comm=").splitlines()
+              if line.strip().endswith("llama-server")]
+    lines.append(f"- model server: {model or 'not reachable'}"
+                 + (f"; {sum(int(kb) for kb in server) / 1e6:.2f} GB resident" if server else ""))
     try:  # M29/M30: what it makes, plays, remembers and writes
         inner = json.loads((DATA_DIR / "mind" / "drives.json").read_text())
         play = inner.get("play") or {}
