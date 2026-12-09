@@ -593,3 +593,11 @@ class RecentlyTest(Base):
         self.assertEqual(line.count("read 《Transformer》"), 1)
         prompt = self.app.identity.prompt()
         self.assertIn("played: puzzle", prompt)
+
+
+class VisitorRecallTest(unittest.TestCase):
+    def test_memories_are_searched_by_the_words_not_the_visitor_tag(self):
+        from aether.components.lm.component import VISITOR_TAG
+        tagged = "[Claude, a visitor and not your user, says:] 你今天有解過數論謎題嗎？"
+        self.assertEqual(VISITOR_TAG.sub("", tagged), "你今天有解過數論謎題嗎？")
+        self.assertEqual(VISITOR_TAG.sub("", "[note] 普通的話"), "[note] 普通的話")

@@ -52,6 +52,9 @@ SOUNDS_OFF = re.compile(r"\b(unsettled|uneasy|not right|wrong|off|broken|trouble
 STATUS_CHOICES = ("idle", "thinking", "error")
 
 
+# M30: how a visitor's message is marked (see on_data); searches and routing use the words without it
+VISITOR_TAG = re.compile(r"^\[[^\]\n]{1,60}, a visitor and not your user, says:\]\s*")
+
 class AetherLM(AbstractComponent):
     hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     tick_interval = 20.0  # M18: retry what was deferred while the model was offline
@@ -118,7 +121,7 @@ class AetherLM(AbstractComponent):
             return
         visitor = value.get("visitor") if hasattr(value, "get") else None
         if visitor:  # M30: someone else talking with Aether; it should know who, in its talk and its memory
-            text = f"[{str(visitor)[:40]}, a visitor and not your user, says:] {text}"
+            text = f"[{str(visitor)[:40]}, a visitor and not your user, says:] {text}"  # see VISITOR_TAG
 
         self.push(self.status_type, "thinking")
         try:
@@ -252,7 +255,7 @@ class AetherLM(AbstractComponent):
             return reply
 
         self.memory.add_user(text)
-        route = self.route(text)
+        route = self.route(VISITOR_TAG.sub("", text))
         self.last_route = route
         if route and route.get("expert"):
             reply = self._run_expert(text, route)
@@ -388,6 +391,7 @@ class AetherLM(AbstractComponent):
 
     def recall(self, text: str, limit: int | None = None) -> str:
         """Long-term memories relevant to ``text``, as a prompt section ("" if none or not allowed)."""
+        text = VISITOR_TAG.sub("", text)  # search by what was said, not by who said it (12-09)
 
         limit = self.retrieve if limit is None else min(limit, max(self.retrieve, limit))
         if self.retrieve <= 0 or limit <= 0 or not self._allowed(MEMORY_SEARCH):
