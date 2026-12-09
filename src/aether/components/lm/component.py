@@ -116,6 +116,9 @@ class AetherLM(AbstractComponent):
         text = value.get("text") if hasattr(value, "get") else value
         if not isinstance(text, str) or not text.strip():
             return
+        visitor = value.get("visitor") if hasattr(value, "get") else None
+        if visitor:  # M30: someone else talking with Aether; it should know who, in its talk and its memory
+            text = f"[{str(visitor)[:40]}, a visitor and not your user, says:] {text}"
 
         self.push(self.status_type, "thinking")
         try:
@@ -139,9 +142,8 @@ class AetherLM(AbstractComponent):
     # ------------------------------------------------------------------
 
     def _defer(self, text: str, exc: Exception) -> None:
-        if self.memory is not None and self.memory.messages and self.memory.messages[-1] == {"role": "user",
-                                                                                            "content": text}:
-            self.memory.messages.pop()  # answered later, as one exchange
+        if self.memory is not None:
+            self.memory.unsay(text)  # answered later, as one exchange
         if len(self.deferred) < self.max_deferred:
             self.deferred.append((time.time(), text))
         zh = bool(re.search(r"[㐀-鿿]", text))
@@ -157,8 +159,8 @@ class AetherLM(AbstractComponent):
         try:
             reply = self.respond(text)
         except ModelError:
-            if self.memory is not None and self.memory.messages and self.memory.messages[-1].get("content") == text:
-                self.memory.messages.pop()
+            if self.memory is not None:
+                self.memory.unsay(text)
             return  # still offline: try again next tick
         self.deferred.pop(0)
         waited = int(time.time() - when)

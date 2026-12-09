@@ -57,6 +57,14 @@ class ConversationMemory:
             system = [m for m in self.messages[:1] if m["role"] == "system"]
             self.messages = system + self.messages[len(self.messages) - self.keep:]
 
+    def unsay(self, content):
+        """Take back the last user message, in RAM and on disk: the question waits to be answered later
+        (M18). Retried every tick while the model was offline, it was otherwise stored again each time."""
+        if self.messages and self.messages[-1] == {"role": "user", "content": content}:
+            self.messages.pop()
+            if hasattr(self.storage, "delete_last"):
+                self.storage.delete_last("user", content)
+
     def get_messages(self):
         """System prompt plus the most recent ``max_messages`` messages."""
 

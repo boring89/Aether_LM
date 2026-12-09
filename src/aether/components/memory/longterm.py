@@ -448,12 +448,17 @@ class MemoryStore:
 
 
 PROMOTE = 0.5
-_SAID = re.compile(r"^User:\s*(.*?)\s*→\s*Aether:", re.DOTALL)
+_SAID = re.compile(r"^(User|[^:\n]{1,40} \(visitor\)):\s*(.*?)\s*→\s*Aether:", re.DOTALL)
 
 
 def said_by_user(text: str) -> str:
+    """What was said, as a memory of its own. A visitor's words keep the visitor's name (M30): they are not
+    something the user said about themselves."""
     match = _SAID.match(text)
-    return match.group(1).strip() if match else text
+    if not match:
+        return text
+    said = match.group(2).strip()
+    return said if match.group(1) == "User" else f"{match.group(1).removesuffix(' (visitor)')} (a visitor) said: {said}"
 
 
 def extractive_summary(group: list[MemoryRecord], keep: int = 4) -> str:

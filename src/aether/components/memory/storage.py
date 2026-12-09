@@ -38,6 +38,13 @@ class ConversationStorage:
 
         self.conn.commit()
 
+    def delete_last(self, role, content):
+        """Take back the newest message if it is this one (a question kept for later, M18)."""
+        row = self.conn.execute("SELECT id, role, content FROM messages ORDER BY id DESC LIMIT 1").fetchone()
+        if row and row[1] == role and row[2] == content:
+            self.conn.execute("DELETE FROM messages WHERE id = ?", (row[0],))
+            self.conn.commit()
+
     def load_messages(self, recent=None):
         """All messages, or (M18) the first one (the system prompt) plus the ``recent`` newest."""
 

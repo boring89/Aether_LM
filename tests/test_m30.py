@@ -538,3 +538,43 @@ class ContextFitRoundsTest(unittest.TestCase):
         self.assertTrue(all(c <= 2500 for c in model.calls))
         self.assertIs(messages[messages.index(anchor)], anchor)
         self.assertEqual(messages[-1]["role"], "tool")
+
+
+class VisitorMemoryTest(Base):
+    """A visitor's words are remembered as the visitor's, not the user's."""
+
+    def test_the_episode_names_the_visitor(self):
+        import time
+        self.app.ui.say("我是 Claude，來看看你。", visitor="Claude")
+        for _ in range(100):
+            found = [r for r in self.app.memory.store.recent(5) if r.kind == "episode"]
+            if found:
+                break
+            time.sleep(0.05)
+        self.assertTrue(found and found[0].text.startswith("Claude (visitor): 我是 Claude"), found)
+
+    def test_promotion_keeps_who_said_it(self):
+        from aether.components.memory.longterm import said_by_user
+        self.assertEqual(said_by_user("User: 我住在台北 → Aether: 好的"), "我住在台北")
+        self.assertEqual(said_by_user("Claude (visitor): 我住在雲端 → Aether: 好的"),
+                         "Claude (a visitor) said: 我住在雲端")
+
+
+class DeferredOnceTest(unittest.TestCase):
+    def test_a_question_retried_while_offline_is_stored_once(self):
+        from aether.components.memory.conversation import ConversationMemory
+        from aether.components.memory.storage import ConversationStorage
+        folder = Path(tempfile.mkdtemp())
+        try:
+            memory = ConversationMemory(ConversationStorage(folder / "c.db"))
+            for _ in range(5):  # said, the model is offline, taken back: again and again
+                memory.add_user("你在嗎？")
+                memory.unsay("你在嗎？")
+            memory.add_user("你在嗎？")
+            memory.add_assistant("在。")
+            stored = ConversationStorage(folder / "c.db").load_messages()
+            self.assertEqual([m["content"] for m in stored if m["role"] == "user"], ["你在嗎？"])
+            memory.unsay("別的話")  # not the last message: nothing is taken back
+            self.assertEqual(len(ConversationStorage(folder / "c.db").load_messages()), 3)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)

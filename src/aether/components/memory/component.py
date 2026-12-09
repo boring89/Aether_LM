@@ -73,6 +73,7 @@ class Memory(AbstractComponent):
         self.upkeep_every = upkeep_every
         self._last_upkeep = time.monotonic()
         self._pending_input: str | None = None
+        self._pending_from = ""
         self.last_upkeep: dict = {}
 
     def define(self, dmz):
@@ -178,12 +179,14 @@ class Memory(AbstractComponent):
         get = value.get if hasattr(value, "get") else (lambda key, default=None: default)
         if handle.name == "User.Input":
             self._pending_input = str(get("text", "") or "")[:500]
+            self._pending_from = str(get("visitor") or "")[:40]  # M30: a visitor is not the user
         elif handle.name == "AetherLM.Response":
             reply = str(get("text", "") or "")
             if self._pending_input is None or reply.startswith("[AetherLM error]"):
                 return
             heard, self._pending_input = self._pending_input, None
-            text = f"User: {heard} → Aether: {reply[:400]}"
+            who = f"{self._pending_from} (visitor)" if self._pending_from else "User"
+            text = f"{who}: {heard} → Aether: {reply[:400]}"
             self.store.store(text, kind="episode", source="conversation", importance=self.importance(heard))
         elif handle.name in ("Tasks.Completed", "Tasks.Failed"):
             outcome = "done" if handle.name.endswith("Completed") else "failed"
