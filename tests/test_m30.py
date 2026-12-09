@@ -60,6 +60,9 @@ class FakeVM(AbstractComponent):
                     self.lose_game_once = False
                     return self.reject("NO_GAME", "no game is running")
                 self.sent.append(params["command"])
+                if getattr(self, "stuck", False):
+                    return Result.completed(source=self.name, value={"text": "Score: 0\nNothing happens.\n>",
+                                                                     "running": True})
                 return Result.completed(source=self.name, value={
                     "text": f"Score: {len(self.sent) * 5}\nYou {params['command']}.\n>", "running": True})
         if name == "VM.Chess" and params.get("judge"):
@@ -206,6 +209,21 @@ class PlayTest(Base):
         self.assertTrue(any("一盤西洋棋下完了（我執白，引擎等級 0，共 4 步）：我輸了" in m for m in self.memories("一盤")))
         logged = self.app.identity.log.last("played")["data"]
         self.assertEqual((logged["game"], logged["result"]), ("chess", "lost"))
+
+    def test_a_story_it_is_stuck_in_is_set_aside_for_another(self):
+        drives = self.drives
+        self.vm.stuck = True
+        for session in range(drives.story_patience):
+            drives._play()["turn"] = 1  # the story's turn
+            drives.play_something()
+        play = drives.inner["play"]
+        self.assertTrue(play["story"]["set_aside"])
+        self.assertIn("卡住好幾回了，先把它放下", self.memories("我玩了")[0])
+        drives._play()["turn"] = 1
+        drives.play_something()
+        self.assertEqual(play["stories"][-1]["game"], "Advent.z5")
+        self.assertTrue(play["stories"][-1]["set_aside"])
+        self.assertEqual(self.vm.starts[-1][0], "shade.z5")  # another game gets its turn
 
     def test_a_story_the_vm_lost_is_replayed_with_its_seed(self):
         drives = self.drives

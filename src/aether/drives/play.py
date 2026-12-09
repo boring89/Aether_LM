@@ -17,6 +17,7 @@ a solved puzzle or a won game goes better than expected, a lost one a little wor
 from __future__ import annotations
 
 import re
+import zlib
 
 from . import puzzles
 from .making import VM_BOOT_WAIT
@@ -96,6 +97,8 @@ class PlayMixin:
     story_moves = 12
     chess_moves = 8
     max_story_commands = 400
+    story_patience = 3   # sessions in a row with nothing new before a story is set aside (12-09: Colossal Cave
+                         # held the turn for good, eight games on the shelf and one ever started)
 
     def _play(self) -> dict:
         if not self.inner.get("play"):
@@ -218,11 +221,14 @@ class PlayMixin:
         story = play["story"]
         if story is None or story["ended"]:
             if story is not None:
-                play["stories"] = (play["stories"] + [{k: story[k] for k in ("game", "sessions", "score")}])[-20:]
+                play["stories"] = (play["stories"] + [{**{k: story[k] for k in ("game", "sessions", "score")},
+                                                       "set_aside": story.get("set_aside", False)}])[-20:]
             story = self._new_story(play)
             if story is None:
                 return None
         log, screen, moves = [], story["last"], []
+        seen = set(story.setdefault("seen", []))
+        score_before, new_places = story["score"], 0
         for _ in range(self.story_moves):
             recent = "\n".join(f"{c} -> {_squeeze(_strip_status(t))[:120]}" for c, t in moves[-6:]) or "(none yet)"
             reply = self.model.chat([
@@ -242,6 +248,10 @@ class PlayMixin:
             story["commands"] = (story["commands"] + [command])[-self.max_story_commands:]
             moves.append((command, screen))
             log.append(f"> {command}\n{_squeeze(screen)[:300]}")
+            mark = zlib.crc32(_squeeze(_strip_status(screen))[:200].encode())
+            if mark not in seen:
+                seen.add(mark)
+                new_places += 1
             score = re.search(r"Score:\s*(-?\d+)", screen)
             if score:
                 story["score"] = int(score.group(1))
@@ -251,6 +261,11 @@ class PlayMixin:
                 break
         story["last"] = screen[-1500:]
         story["sessions"] += 1
+        story["seen"] = list(seen)[-400:]
+        progressed = new_places >= 3 or (story["score"] or 0) > (score_before or 0)
+        story["stale"] = 0 if progressed else story.get("stale", 0) + 1
+        if not story["ended"] and story["stale"] >= self.story_patience:
+            story["ended"] = story["set_aside"] = True  # stuck: put it down, another game gets the turn
         notes = self._clean(self.model.chat([
             {"role": "system", "content": STORY_NOTES_PROMPT.format(game=_title(story["game"]), notes=story["notes"],
                                                                     log="\n".join(log)[-4000:])},
@@ -258,7 +273,8 @@ class PlayMixin:
         felt = re.search(r"FELT\s*[:：]\s*(.+)", notes)
         story["notes"] = re.sub(r"FELT\s*[:：].*", "", notes).strip()[:900] or story["notes"]
         feeling = self._hant(felt.group(1).strip()) if felt else ""
-        ending = "，遊戲結束了" if story["ended"] else ""
+        ending = ("，卡住好幾回了，先把它放下，下次換一個遊戲" if story.get("set_aside")
+                  else "，遊戲結束了" if story["ended"] else "")
         return {"game": "story", "title": story["game"], "session": story["sessions"], "moves": len(log),
                 "score": story["score"], "ended": story["ended"], "good": None,
                 "memory": f"我玩了文字冒險《{_title(story['game'])}》第 {story['sessions']} 回，走了 {len(log)} 步"
