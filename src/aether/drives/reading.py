@@ -18,6 +18,7 @@ Everything goes through the core as ``Drives``: ``Library.*`` (read-only, offlin
 
 from __future__ import annotations
 
+import math
 import re
 
 try:
@@ -83,7 +84,9 @@ class ReadingMixin:
         if self.needs.get("curiosity", 0) >= 0.6 and self.inner["unresolved"]:
             return False  # think over what happened first
         day = [t for t in self.inner["read_times"] if self.clock() - t < 86400]
-        if len(day) >= self.readings_per_day:
+        # the cap never cuts the day short: a pace faster than the cap would read all day's share in
+        # half a day and then wait (found 12-09, when the genome's 30 min pace met a cap of 24)
+        if len(day) >= max(self.readings_per_day, math.ceil(86400 / max(60.0, self.reading_every))):
             return False
         return (self.clock() - (self.inner["read_times"][-1] if self.inner["read_times"] else 0.0)
                 >= self.reading_every) and self._can("Library.Search")

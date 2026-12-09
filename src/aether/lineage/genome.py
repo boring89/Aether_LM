@@ -24,7 +24,7 @@ TRAITS: dict[str, tuple[float, float, float, bool]] = {
     "away_before_note": (8 * 3600.0, 2 * 3600.0, 48 * 3600.0, False),
     "dreams_per_sleep": (2, 0, 5, True),
     "lessons_per_goal": (3, 1, 8, True),
-    "reading_every": (1800.0, 600.0, 4 * 3600.0, False),  # M27: how often it reads when alone
+    "reading_every": (3600.0, 600.0, 4 * 3600.0, False),  # M27: how often it reads when alone (M30: hourly)
 }
 
 

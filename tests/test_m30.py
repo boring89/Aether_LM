@@ -337,3 +337,18 @@ class InboxKeptTest(unittest.TestCase):
             self.assertEqual(third.handle({"op": "inbox"})["messages"], [])  # taken means taken
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class ReadingPaceTest(unittest.TestCase):
+    def test_the_default_pace_is_hourly_and_no_pace_runs_into_the_cap(self):
+        from aether.lineage import genome
+        self.assertEqual(genome.default()["reading_every"], 3600.0)
+        from aether.drives.reading import ReadingMixin
+        reader = ReadingMixin()
+        reader.reading_every, reader.readings_per_day = 1800.0, 24
+        now = 10 ** 6
+        reader.inner = {"read_times": [now - 1800 * i - 1 for i in range(1, 30)], "unresolved": []}
+        reader.clock, reader.model, reader.needs = (lambda: now), object(), {}
+        reader.asleep, reader.idle_before_reflecting = (lambda: False), 0
+        reader._can = lambda name: True
+        self.assertTrue(reader.should_read(3600))  # 29 readings at its own pace: still within its day
