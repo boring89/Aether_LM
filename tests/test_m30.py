@@ -428,3 +428,30 @@ class OnDemandVMTest(unittest.TestCase):
         vm.fail = False
         self.assertTrue(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
         self.assertEqual(vm.starts, 4)
+
+
+class DiskStallRetryTest(OnDemandVMTest):
+    def test_a_passing_disk_error_reboots_and_tries_once_more(self):
+        from aether.vm.machine import VMError
+        vm, component = self.make()
+        component.on_initialize()
+        calls = []
+
+        def call(op, **params):
+            calls.append(op)
+            if op == "if.start" and calls.count("if.start") == 1:
+                raise VMError("BAD_REQUEST", "OSError: [Errno 5] Input/output error: '/usr/games/dfrotz'")
+            return {"text": "West of House"}
+        vm.call = call
+        result = component.on_request("VM.Story", {"action": "start", "game": "Advent.z5"})
+        self.assertTrue(result.ok)  # the second try, after a fresh boot
+        self.assertEqual(vm.starts, 2)
+        self.assertEqual(component.restarts, 1)
+
+    def test_a_lasting_disk_error_is_refused_after_one_retry(self):
+        from aether.vm.machine import VMError
+        vm, component = self.make()
+        component.on_initialize()
+        vm.call = lambda op, **p: (_ for _ in ()).throw(VMError("BAD_REQUEST", "Input/output error"))
+        self.assertFalse(component.on_request("VM.Chess", {"moves": []}).ok)
+        self.assertEqual(vm.starts, 2)  # one reboot, not a loop

@@ -233,50 +233,66 @@ class VMComponent(AbstractComponent):
 
     def on_request(self, name, params):
         try:
-            if name == "VM.Status":
-                return Result.completed(source=self.name, value=self.status())
-            if name in ("VM.Run", "VM.Story", "VM.Chess", "VM.Snapshot", "VM.Checkpoint"):
-                self._ensure_up()
-            if name == "VM.Snapshots":
-                return Result.completed(source=self.name, value=self.vm.snapshots())
-            if name == "VM.Snapshot":
-                self.vm.snapshot(params["name"])
-                return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
-            if name == "VM.Run":
-                return self._run_program(params["name"], params["code"])
-            if name == "VM.Story":
-                action = params["action"]
-                if action == "games":
-                    value = self.vm.call("if.games")
-                elif action == "start":
-                    value = self.vm.call("if.start", game=params["game"], seed=params.get("seed", 1))
-                elif action == "send":
-                    value = self.vm.call("if.send", command=params["command"])
-                elif action == "stop":
-                    value = self.vm.call("if.stop")
-                else:
-                    return self.reject("INVALID_PARAMS", f"unknown action {action!r}")
-                return Result.completed(source=self.name, value=value)
-            if name == "VM.Chess":
-                value = self.vm.call("chess.play", moves=[str(m) for m in params["moves"]],
-                                     skill=params.get("skill", 0), engine=params.get("engine", True))
-                return Result.completed(source=self.name, value=value)
-            if name == "VM.Checkpoint":
-                return self._checkpoint(params["task_id"])
-            if name == "VM.Restore":
-                self._restoring = True
-                try:
-                    self.vm.restore(params["name"])
-                finally:
-                    self._restoring = False
-                self.booted_at = time.time()
-                if self.vm.alive():
-                    self._open_apps()
-                self._given_up = False
-                return Result.completed(source=self.name, message=f"restored snapshot {params['name']}")
+            return self._serve(name, params)
         except VMError as exc:
-            if "Input/output error" in str(exc) or "Read-only file system" in str(exc):
-                self._recover(f"the guest's disk failed: {exc}")
-            self._last_used = time.monotonic()  # a fresh boot (from a fresh clone, if so made)
-            return self.reject(ComponentError.NOT_FOUND if exc.code == "NOT_FOUND" else exc.code, str(exc))
+            if not ("Input/output error" in str(exc) or "Read-only file system" in str(exc)):
+                return self._refuse(exc)
+            # the guest's disk failed: boot again (from a fresh clone, if so made) and try once more. The long
+            # run showed these pass: reads that stall while the host is short of memory (12-09)
+            self._recover(f"the guest's disk failed: {exc}")
+            self._last_used = time.monotonic()
+            if not self.vm.alive() or name in ("VM.Restore", "VM.Snapshot", "VM.Checkpoint"):
+                return self._refuse(exc)
+            try:
+                return self._serve(name, params)
+            except VMError as again:
+                return self._refuse(again)
+            finally:
+                self._last_used = time.monotonic()
+
+    def _refuse(self, exc: VMError) -> Result:
+        return self.reject(ComponentError.NOT_FOUND if exc.code == "NOT_FOUND" else exc.code, str(exc))
+
+    def _serve(self, name, params):
+        if name == "VM.Status":
+            return Result.completed(source=self.name, value=self.status())
+        if name in ("VM.Run", "VM.Story", "VM.Chess", "VM.Snapshot", "VM.Checkpoint"):
+            self._ensure_up()
+        if name == "VM.Snapshots":
+            return Result.completed(source=self.name, value=self.vm.snapshots())
+        if name == "VM.Snapshot":
+            self.vm.snapshot(params["name"])
+            return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
+        if name == "VM.Run":
+            return self._run_program(params["name"], params["code"])
+        if name == "VM.Story":
+            action = params["action"]
+            if action == "games":
+                value = self.vm.call("if.games")
+            elif action == "start":
+                value = self.vm.call("if.start", game=params["game"], seed=params.get("seed", 1))
+            elif action == "send":
+                value = self.vm.call("if.send", command=params["command"])
+            elif action == "stop":
+                value = self.vm.call("if.stop")
+            else:
+                return self.reject("INVALID_PARAMS", f"unknown action {action!r}")
+            return Result.completed(source=self.name, value=value)
+        if name == "VM.Chess":
+            value = self.vm.call("chess.play", moves=[str(m) for m in params["moves"]],
+                                 skill=params.get("skill", 0), engine=params.get("engine", True))
+            return Result.completed(source=self.name, value=value)
+        if name == "VM.Checkpoint":
+            return self._checkpoint(params["task_id"])
+        if name == "VM.Restore":
+            self._restoring = True
+            try:
+                self.vm.restore(params["name"])
+            finally:
+                self._restoring = False
+            self.booted_at = time.time()
+            if self.vm.alive():
+                self._open_apps()
+            self._given_up = False
+            return Result.completed(source=self.name, message=f"restored snapshot {params['name']}")
         return super().on_request(name, params)
