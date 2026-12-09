@@ -1083,3 +1083,11 @@ class SubconsciousTest(Base):
         self.assertLess(drives.judge(pair), 0.2)
         outlook = {e["what"]: e for e in drives.outlook()}
         self.assertEqual(outlook["muse"]["why"], "nothing incubating yet")
+
+
+class ChessBriefTest(unittest.TestCase):
+    def test_a_long_first_answer_is_not_sent_back_whole(self):
+        from aether.drives.play import _brief
+        ramble = "Let me think about every line. " * 2000 + "\nTHINK: the bishop is free\nMOVE: f2f3"
+        self.assertEqual(_brief(ramble), "THINK: the bishop is free\nMOVE: f2f3")
+        self.assertLessEqual(len(_brief("x" * 50000)), 400)

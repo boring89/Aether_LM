@@ -76,6 +76,14 @@ Reply with exactly two lines:
 THINK: <one sentence>
 MOVE: <one move from the legal list, in UCI like e2e4>"""
 
+def _brief(said: str) -> str:
+    """What to show the model of its own first answer when it is asked to choose again: its THINK and MOVE
+    lines, not the whole reply. A long ramble sent back made the second request 8363 tokens, past the
+    8192 context, and the 12-09 22:12 game failed."""
+    lines = [l.strip() for l in said.splitlines() if re.match(r"\s*(THINK|MOVE)\s*[:：]", l)]
+    return ("\n".join(lines) or said[-300:])[:400]
+
+
 _MOVE = re.compile(r"MOVE\s*[:：]\s*([a-h][1-8][a-h][1-8][qrbn]?)")
 
 
@@ -294,7 +302,7 @@ class PlayMixin:
                        f"engine would answer {judged['answer'] or 'strongly'}.")
             if why:
                 again = self._clean(self.model.chat(ask + [
-                    {"role": "assistant", "content": said},
+                    {"role": "assistant", "content": _brief(said)},
                     {"role": "user", "content": CHESS_AGAIN_PROMPT.format(why=why, legal=" ".join(state["legal"]))}
                 ]).content)
                 second = _MOVE.search(again)
