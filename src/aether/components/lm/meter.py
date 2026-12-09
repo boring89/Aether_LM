@@ -21,6 +21,24 @@ class ModelMeter:
         self.since = clock()
         self._lock = threading.Lock()
         self._by: dict[str, dict] = {}
+        self.in_flight = 0
+        self.last_end = 0.0
+
+    def started(self) -> None:
+        with self._lock:
+            self.in_flight += 1
+
+    def ended(self) -> None:
+        with self._lock:
+            self.in_flight = max(0, self.in_flight - 1)
+            self.last_end = self.clock()
+
+    def active(self, within: float = 90.0) -> bool:
+        """Is Aether using its model now, or was it a moment ago? On Apple silicon the model's work is on the
+        GPU and its CPU stays low, so the GPU load alone cannot tell Aether from someone else (12-09: the
+        yielder stopped the model server in the middle of Aether's own chess game)."""
+        with self._lock:
+            return self.in_flight > 0 or self.clock() - self.last_end < within
 
     def add(self, who: str, seconds: float, stats: dict | None, failed: bool = False) -> None:
         stats = stats or {}
@@ -68,11 +86,14 @@ class Metered:
     def chat(self, messages, tools=None):
         who = threading.current_thread().name.removeprefix("aether-")
         start = time.monotonic()
+        self.meter.started()
         try:
             reply = self.backend.chat(messages, tools)
         except Exception:
             self.meter.add(who, time.monotonic() - start, None, failed=True)
             raise
+        finally:
+            self.meter.ended()
         self.meter.add(who, time.monotonic() - start, getattr(reply, "stats", None))
         return reply
 

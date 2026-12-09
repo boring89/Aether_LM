@@ -230,6 +230,7 @@ def _model_use() -> dict:
 def _yielder(app):
     """The watch that lets Aether step aside for other GPU work; None where it cannot work (no launchd
     agent for the model server, no GPU counter, no drives, or switched off with AETHER_YIELD=0)."""
+    from aether.components.lm.meter import METER
     from aether import hosting
 
     if (not settings.YIELD or app.drives is None or not (hosting.AGENTS / f"{hosting.SERVER}.plist").exists()
@@ -238,7 +239,8 @@ def _yielder(app):
         return None
     identity = getattr(app, "identity", None)
     return hosting.Yielder(
-        sample=lambda: (hosting.gpu_busy_average(), hosting.server_cpu_percent()),
+        # the GPU load is Aether's own while it is calling its model (Metal leaves the server's CPU low)
+        sample=lambda: (hosting.gpu_busy_average(), 100.0 if METER.active() else hosting.server_cpu_percent()),
         hold=lambda reason: setattr(app.drives, "held", reason),
         release=lambda: setattr(app.drives, "held", None),
         stop_server=lambda: hosting.unload(hosting.SERVER),

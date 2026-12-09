@@ -295,6 +295,12 @@ class PlayMixin:
                 first = self._chess([], engine=True, skill=game["skill"])
                 game["moves"] = [first["reply"]]
         state = self._chess(game["moves"], engine=False)
+        if not state["over"] and state.get("turn") not in (None, game["color"]):
+            # a session cut off after its move and before the engine's reply: the engine moves first. Without
+            # this Aether went on playing the engine's pieces (12-09, after a restart at 22:53)
+            state = self._chess(game["moves"], engine=True, skill=game["skill"])
+            if state.get("reply"):
+                game["moves"].append(state["reply"])
         for _ in range(self.chess_moves):
             if state["over"]:
                 break

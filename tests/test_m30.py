@@ -82,7 +82,8 @@ class FakeVM(AbstractComponent):
                 reply = "e7e5" if len(moves) == 1 else "d8h4"
             over = len(moves) >= 3  # white's second move, then the engine's mate
             return Result.completed(source=self.name, value={
-                "reply": reply, "board": " | . |", "fen": "x", "turn": "white",
+                "reply": reply, "board": " | . |", "fen": "x",
+                "turn": "white" if (len(moves) + (1 if reply else 0)) % 2 == 0 else "black",
                 "legal": [] if over else ["e2e4", "f2f3", "g2g4"], "check": over, "over": over,
                 "result": "checkmate" if over else None})
         return super().on_request(name, params)
@@ -1114,6 +1115,39 @@ class SubconsciousTest(Base):
         self.assertLess(drives.judge(pair), 0.2)
         outlook = {e["what"]: e for e in drives.outlook()}
         self.assertEqual(outlook["muse"]["why"], "nothing incubating yet")
+
+
+class ChessTurnTest(Base):
+    def test_a_game_cut_off_before_the_engine_replied_lets_the_engine_move_first(self):
+        drives = self.drives
+        play = drives._play()
+        play["chess"] = {"moves": ["e2e4"], "color": "white", "skill": 0}  # a restart came after its move
+        play["turn"] = 2  # chess
+        drives.play_something()
+        calls = self.vm.chess_calls
+        self.assertEqual(calls[0][:2], (["e2e4"], False))
+        self.assertEqual(calls[1][:2], (["e2e4"], True))  # the engine answers first
+        self.assertTrue(all(len(t["move"]) == 4 and t["ply"] % 2 == 1  # and Aether plays white again
+                            for t in drives.inner["play"]["chess_last"]["thoughts"]))
+
+
+class MeterActiveTest(unittest.TestCase):
+    def test_its_own_model_use_is_known(self):
+        from aether.components.lm.meter import Metered, ModelMeter
+        clock = [100.0]
+        meter = ModelMeter(clock=lambda: clock[0])
+        self.assertFalse(meter.active())
+        seen = []
+
+        class Backend:
+            def chat(self, messages, tools=None):
+                seen.append(meter.active())  # during the call
+                return ModelReply("ok")
+        Metered(Backend(), meter).chat([])
+        self.assertEqual(seen, [True])
+        self.assertTrue(meter.active())    # a moment after
+        clock[0] += 120
+        self.assertFalse(meter.active())
 
 
 class ChessBriefTest(unittest.TestCase):
