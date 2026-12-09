@@ -6,6 +6,7 @@ controlled through a UNIX socket that only this user can open
 (``<data>/aether.sock``, mode 0600), with one JSON request per connection:
 
     python -m aether.daemon status
+    python -m aether.daemon top              # a live view in the terminal, like htop (q quits)
     python -m aether.daemon say "what is on my todo list?"
     python -m aether.daemon inbox            # replies and notices since last asked
     python -m aether.daemon peek             # the same, without taking them
@@ -286,6 +287,9 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[0] == "run":
         return run()
+    if argv[0] == "top":  # a live view in the terminal, like htop
+        from aether.top import main as top
+        return top(argv[1:])
     if argv[0] == "plist":
         print(PLIST.format(python=sys.executable, src=settings.PROJECT_ROOT / "src", root=settings.PROJECT_ROOT,
                            log=settings.DATA_DIR / "daemon.log"))
