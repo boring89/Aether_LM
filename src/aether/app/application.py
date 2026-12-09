@@ -468,7 +468,8 @@ class Application:
                 directory, model_name=lambda: model_name(model),
                 body=body if isinstance(body, str) else ("vm" if isinstance(body, VMDriver) else type(body).__name__ if body else ""),
                 memory_digest=store.digest,
-                feelings=lambda: self.drives.feeling() if self.drives is not None else None,
+                feelings=lambda: ("\n".join(part for part in (self.drives.feeling(), self.drives.recently()) if part)
+                                  if self.drives is not None else None),
                 stats=lambda: {"memory": store.stats(),
                                **({"experience": mind_ref.value.experience} if mind_ref and mind_ref.value else {})})
             components.append(self.identity)

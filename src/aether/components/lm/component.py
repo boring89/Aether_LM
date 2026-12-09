@@ -399,4 +399,5 @@ class AetherLM(AbstractComponent):
             return ""
 
         lines = [f"- {hit['text']}" for hit in result.value]
-        return "Possibly relevant long-term memories (may be outdated or unrelated):\n" + "\n".join(lines)
+        return ("Your own long-term memories that may be relevant: what you did, read and were told (written "
+                "in the first person by you; some may be old or unrelated):\n" + "\n".join(lines))

@@ -578,3 +578,18 @@ class DeferredOnceTest(unittest.TestCase):
             self.assertEqual(len(ConversationStorage(folder / "c.db").load_messages()), 3)
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+class RecentlyTest(Base):
+    """Aether's self-model says what it did lately, so it can talk about its own day."""
+
+    def test_the_self_model_lists_what_it_did(self):
+        drives = self.drives
+        drives._did("play", "played: puzzle")
+        drives._did("reading", "read 《Transformer》")
+        drives._did("reading", "read 《Transformer》")  # once, not twice
+        line = drives.recently()
+        self.assertIn("played: puzzle", line)
+        self.assertEqual(line.count("read 《Transformer》"), 1)
+        prompt = self.app.identity.prompt()
+        self.assertIn("played: puzzle", prompt)

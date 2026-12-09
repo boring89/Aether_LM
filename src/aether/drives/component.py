@@ -139,7 +139,7 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         now = clock()
         self.inner = {"last_user": now, "curiosity": 0.0, "curiosity_at": now, "integrity_events": 0.0,
                       "integrity_at": now, "unresolved": [], "outcomes": [], "mood": "", "noted_absence": False,
-                      "last_action": {}, "away_log": [], "lessons": 0, "history": [], "repeats": {},
+                      "last_action": {}, "away_log": [], "doings": [], "lessons": 0, "history": [], "repeats": {},
                       "last_detail": {},
                       # M24: sleep and dreams, and goals of its own
                       "awake_since": now, "activity": 0, "asleep": False, "dreams": [], "sleeps": 0,
@@ -314,6 +314,9 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
         repeats[what] = repeats.get(what, 0) + 1 if same else 0
         self.inner["last_detail"][what] = detail
         self.inner["last_action"][what] = self.clock()
+        doings = self.inner.get("doings") or []  # M30: what it did, for its own talk (not cleared by the user)
+        if not (doings and doings[-1][1] == detail):
+            self.inner["doings"] = (doings + [[self.clock(), detail]])[-10:]
         if away or self.clock() - self.inner["last_user"] >= 60:
             log = self.inner["away_log"]
             if log and log[-1][0] == detail:
@@ -425,6 +428,15 @@ class Drives(SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizM
     # ------------------------------------------------------------------
     # Self-model and requests
     # ------------------------------------------------------------------
+
+    def recently(self, limit: int = 8) -> str:
+        """What Aether did on its own lately, for the self-model: without it Aether, asked about a puzzle
+        it had solved an hour before, said it had not taken part (12-09)."""
+        doings = (self.inner.get("doings") or [])[-limit:]
+        if not doings:
+            return ""
+        return ("Things you yourself did lately, on your own (newest last): "
+                + "; ".join(f"{time.strftime('%m-%d %H:%M', time.localtime(t))} {d}" for t, d in doings) + ".")
 
     def feeling(self) -> str:
         """One line for the self-model (M14 prompt)."""
