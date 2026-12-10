@@ -96,6 +96,7 @@ class PlayMixin:
     play_retry_after = 20 * 60.0
     story_moves = 12
     chess_moves = 8
+    chess_max_plies = 300  # 12-11: the VM ends a game only on mate or stalemate; two weak sides could go on forever
     max_story_commands = 400
     story_patience = 3   # sessions in a row with nothing new before a story is set aside (12-09: Colossal Cave
                          # held the turn for good, eight games on the shelf and one ever started)
@@ -419,7 +420,17 @@ class PlayMixin:
         result = self.request("VM.Chess", {"moves": moves, "engine": engine, "skill": skill}).wait(120 + VM_BOOT_WAIT)
         if not result.ok:
             raise RuntimeError(f"{result.code} {result.message}")
-        return result.value
+        state = result.value
+        if not state.get("over"):
+            # the draws the VM does not call (12-11): the fifty-move rule, from the FEN's half-move clock, and a
+            # cap on the length of a game. A draw is any result but checkmate (see _play_chess).
+            fields = str(state.get("fen") or "").split()
+            clock = int(fields[4]) if len(fields) > 4 and fields[4].isdigit() else 0
+            plies = len(moves) + (1 if state.get("reply") else 0)
+            if clock >= 100 or plies >= self.chess_max_plies:
+                state = {**state, "over": True, "legal": [],
+                         "result": "fifty-move rule" if clock >= 100 else "too long"}
+        return state
 
 
 _KIND_ZH = {"number": "數論", "sequence": "數列", "cipher": "密碼", "logic": "邏輯", "sudoku": "數獨"}

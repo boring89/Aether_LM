@@ -1200,6 +1200,22 @@ class ChessTurnTest(Base):
                             for t in drives.inner["play"]["chess_last"]["thoughts"]))
 
 
+    def test_draws_the_vm_does_not_call(self):
+        """12-11: the VM ends a game only on mate or stalemate; a 128-ply game had no end in sight."""
+        from unittest import mock
+        drives = self.drives
+
+        def answer(fen, over=False):
+            value = {"fen": fen, "over": over, "legal": ["a1a2"], "turn": "white", "result": None, "reply": "h7h6"}
+            return mock.Mock(wait=lambda timeout: mock.Mock(ok=True, value=value))
+        with mock.patch.object(drives, "request", return_value=answer("8/8/8/8/8/8/8/K6k w - - 100 90")):
+            state = drives._chess(["e2e4"], engine=True)
+        self.assertEqual((state["over"], state["result"], state["legal"]), (True, "fifty-move rule", []))
+        with mock.patch.object(drives, "request", return_value=answer("8/8/8/8/8/8/8/K6k w - - 3 90")):
+            self.assertFalse(drives._chess(["e2e4"], engine=True)["over"])
+            self.assertEqual(drives._chess(["e2e4"] * (drives.chess_max_plies - 1), engine=True)["result"], "too long")
+
+
 class MeterActiveTest(unittest.TestCase):
     def test_its_own_model_use_is_known(self):
         from aether.components.lm.meter import Metered, ModelMeter
