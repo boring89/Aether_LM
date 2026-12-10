@@ -143,6 +143,17 @@ class AetherLMTest(unittest.TestCase):
             self.assertIsNone(app.ui.wait_reply(0.3))
 
 
+    def test_the_notice_says_why(self):
+        from aether.components.lm.component import offline_notice
+        long = ModelError("{'code': 400, 'message': 'request (10487 tokens) exceeds the available context size "
+                          "(8192 tokens)', 'type': 'exceed_context_size_error'}")
+        self.assertIn("太長", offline_notice(long, True))
+        self.assertNotIn("離線", offline_notice(long, True))
+        self.assertIn("擠滿", offline_notice(ModelError("{'code': 500, 'message': 'Context size has been exceeded.'}"), True))
+        self.assertIn("離線", offline_notice(ModelError("cannot reach llama-server"), True))
+        self.assertIn("先不回", offline_notice(ModelError("cannot reach llama-server"), True, kept=False))
+
+
 class FileSystemTest(unittest.TestCase):
 
     def test_confined_to_root(self):

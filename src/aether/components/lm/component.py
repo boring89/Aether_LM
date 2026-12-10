@@ -74,6 +74,24 @@ ASKS = re.compile(r"[?？]|嗎|有沒有|是否|\b(did|have|were) you\b", re.I)
 VISITOR_TAG = re.compile(r"^\[[^\]\n]{1,60}, a visitor and not your user, says:\]\s*")
 
 
+def offline_notice(exc: Exception, zh: bool, kept: bool = True) -> str:
+    """12-10: what to tell when the model call failed. "Offline" for everything misled: most failures were a
+    prompt too long for the context, or the shared cache full while Aether was thinking of two things at once."""
+    said = str(exc)
+    later_zh = "等一下我再試著回答。" if kept else "這則我就先不回了。"
+    later_en = "I'll try again in a moment." if kept else "I'll leave this one."
+    if "exceeds the available context" in said or "exceed_context_size" in said:
+        return (f"（這次要讀的東西太長了：這段話加上我想起的記憶，超過我一次能讀的長度。{later_zh}）" if zh else
+                f"(This was too long for me: your message and what I recalled are more than I can read at once. "
+                f"{later_en})")
+    if "Context size has been exceeded" in said:
+        return (f"（我同時在想別的事，思考的空間一時擠滿了。{later_zh}）" if zh else
+                f"(I was thinking about something else at the same time and ran out of room. {later_en})")
+    return (f"（我現在無法思考：語言模型離線中（{said[:120]}）。" + ("等它回來我就回答這則訊息。）" if kept else "這則我就先不回了。）")
+            if zh else f"(I can't think right now: the language model is offline ({said[:120]}). "
+            + ("I'll answer this when it's back.)" if kept else "I'll leave this one.)"))
+
+
 def _when(created) -> str:
     try:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(created)))
@@ -177,9 +195,7 @@ class AetherLM(AbstractComponent):
         if len(self.deferred) < self.max_deferred and not VISITOR_TAG.match(text):
             self.deferred.append((time.time(), text))
         zh = bool(re.search(r"[㐀-鿿]", text))
-        notice = (f"（我現在無法思考：語言模型離線中（{exc}）。等它回來我就回答這則訊息。）" if zh else
-                  f"(I can't think right now: the language model is offline ({exc}). "
-                  "I'll answer this when it's back.)")
+        notice = offline_notice(exc, zh, kept=not VISITOR_TAG.match(text))
         self.push(self.response_type, {"text": notice, "actions": ["deferred"]})
 
     def tick(self):
