@@ -26,6 +26,8 @@ MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "
 # The longest reply the model may write. Without a cap a reply that ran on took the full 300 s timeout and
 # filled the shared 8192-token cache (12-10 17:48 and 18:14, chess). Programs and essays are under 1500.
 MODEL_MAX_TOKENS = int(os.environ.get("AETHER_MODEL_MAX_TOKENS", "2048"))
+# how much Aether does alone: 2 halves the gaps between readings, games, programs, quizzes, musings (12-10)
+DRIVES_PACE = float(os.environ.get("AETHER_PACE", "2"))
 # Claude visits (12-10): on only when an API key is there (aether.visitor.load_key); AETHER_VISITOR=0 turns it off
 VISITOR = os.environ.get("AETHER_VISITOR", "1").lower() in ("1", "true", "yes")
 VISITOR_MODEL = os.environ.get("AETHER_VISITOR_MODEL", "claude-sonnet-5-5")  # the user's choice (12-10)

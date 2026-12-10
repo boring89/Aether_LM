@@ -251,6 +251,9 @@ def run() -> int:
     habitat = settings.HABITAT and sandbox_available()
     app = Application(autonomy=True, habitat=habitat, network=settings.NETWORK, body=settings.BODY,
                       selfmod=settings.SELFMOD, rehearse=settings.REHEARSE, workshop=settings.WORKSHOP)
+    if app.drives is not None:  # 12-10: the long run's pace (settings.DRIVES_PACE), not the tests'
+        from aether.drives.component import apply_pace
+        apply_pace(app.drives, settings.DRIVES_PACE)
     daemon = Daemon(app)
     daemon.yielder = _yielder(app)
     daemon.visitor = _visitor(daemon)

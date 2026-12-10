@@ -190,6 +190,19 @@ class HelpersTest(unittest.TestCase):
         self.assertNotIn("mood", text)
 
 
+class PaceTest(unittest.TestCase):
+    def test_pace_halves_the_gaps_but_not_letters(self):
+        from aether.drives.component import apply_pace
+        drives = mock.Mock(reading_every=3600.0, play_cooldown=7200.0, making_cooldown=14400.0,
+                           quiz_every=10800.0, muse_every=10800.0, letter_every=86400.0)
+        apply_pace(drives, 2)
+        self.assertEqual((drives.reading_every, drives.play_cooldown, drives.making_cooldown, drives.quiz_every,
+                          drives.muse_every), (1800.0, 3600.0, 7200.0, 5400.0, 5400.0))
+        self.assertEqual(drives.letter_every, 86400.0)
+        apply_pace(drives, 1)
+        self.assertEqual(drives.reading_every, 1800.0)
+
+
 class DaemonTest(unittest.TestCase):
     def daemon(self, asleep=False, held=None):
         from aether.daemon import Daemon

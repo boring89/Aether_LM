@@ -65,6 +65,19 @@ LESSON = "Drives.Lesson"
 THRESHOLDS = {"integrity": 0.4, "curiosity": 0.6, "social": 0.7}
 COOLDOWNS = {"integrity": 1800.0, "curiosity": 3600.0}
 
+# 12-10: the pace of what Aether does alone. Before, the model was busy 1-10% of the time, so the user asked
+# for more. ``pace`` 2 halves these gaps. Letters, essays and sleep keep their own clock.
+PACED = ("reading_every", "play_cooldown", "making_cooldown", "quiz_every", "muse_every")
+
+
+def apply_pace(drives, pace: float) -> None:
+    """Divide the gaps between activities by ``pace`` (after the genome has set its own)."""
+    if pace <= 0 or pace == 1:
+        return
+    for name in PACED:
+        if hasattr(drives, name):
+            setattr(drives, name, getattr(drives, name) / pace)
+
 REFLECT_PROMPT = """You are Aether, looking back on moments where things went differently than you expected.
 For each moment you see what the request was, how you handled it, how well you expected it to go
 (-1 bad .. 1 good) and how it actually went.
