@@ -229,6 +229,7 @@ class PlayMixin:
         log, screen, moves = [], story["last"], []
         seen = set(story.setdefault("seen", []))
         score_before, new_places = story["score"], 0
+        turns = _moves(screen)
         for _ in range(self.story_moves):
             recent = "\n".join(f"{c} -> {_squeeze(_strip_status(t))[:120]}" for c, t in moves[-6:]) or "(none yet)"
             reply = self.model.chat([
@@ -249,7 +250,14 @@ class PlayMixin:
             moves.append((command, screen))
             log.append(f"> {command}\n{_squeeze(screen)[:300]}")
             mark = zlib.crc32(_squeeze(_strip_status(screen))[:200].encode())
-            if mark not in seen:
+            # Only a command the game took counts: each misunderstood one has its own error text ("I only
+            # understood you as far as wanting to use lamp" / "...use."), and a stuck story looked busy (12-10:
+            # 4 sessions at 36 points, stale 0). Games with a move counter do not advance it for those.
+            took = _moves(screen)
+            counted = took is None or turns is None or took > turns
+            if took is not None:
+                turns = took
+            if counted and mark not in seen:
                 seen.add(mark)
                 new_places += 1
             score = re.search(r"Score:\s*(-?\d+)", screen)
@@ -419,6 +427,12 @@ _KIND_ZH = {"number": "數論", "sequence": "數列", "cipher": "密碼", "logic
 
 def _title(game: str) -> str:
     return re.sub(r"\.(z\d|zblorb)$", "", game)
+
+
+def _moves(screen: str) -> int | None:
+    """The game's own move counter from its status line, if it shows one."""
+    found = re.search(r"Moves:\s*(\d+)", screen or "")
+    return int(found.group(1)) if found else None
 
 
 def _strip_status(text: str) -> str:

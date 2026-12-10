@@ -60,6 +60,10 @@ class FakeVM(AbstractComponent):
                     self.lose_game_once = False
                     return self.reject("NO_GAME", "no game is running")
                 self.sent.append(params["command"])
+                if getattr(self, "misunderstood", False):  # a new error each time, the move counter still
+                    return Result.completed(source=self.name, value={
+                        "text": f"Well House   Score: 36   Moves: 30\nI only understood you as far as {params['command']}"
+                                f" #{len(self.sent)}.\n>", "running": True})
                 if getattr(self, "stuck", False):
                     return Result.completed(source=self.name, value={"text": "Score: 0\nNothing happens.\n>",
                                                                      "running": True})
@@ -227,6 +231,14 @@ class PlayTest(Base):
         self.assertEqual(play["stories"][-1]["game"], "Advent.z5")
         self.assertTrue(play["stories"][-1]["set_aside"])
         self.assertEqual(self.vm.starts[-1][0], "shade.z5")  # another game gets its turn
+
+    def test_misunderstood_commands_are_not_progress(self):
+        drives = self.drives
+        self.vm.misunderstood = True
+        for session in range(drives.story_patience + 1):  # the first one gains its 36 points
+            drives._play()["turn"] = 1
+            drives.play_something()
+        self.assertTrue(drives.inner["play"]["story"]["set_aside"])
 
     def test_a_story_the_vm_lost_is_replayed_with_its_seed(self):
         drives = self.drives
