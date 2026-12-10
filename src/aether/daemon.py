@@ -286,8 +286,9 @@ def _visitor(daemon):
                             recent=lambda: visitor.recent_life(lifelog), state=settings.DATA_DIR / "visitor.json",
                             transcripts=settings.DATA_DIR / "visits", per_day=settings.VISITOR_PER_DAY,
                             daily_usd=settings.VISITOR_DAILY_USD, total_usd=settings.VISITOR_TOTAL_USD)
-    logging.getLogger("aether.Daemon").warning("Claude visits are on (%s, %d a day, $%.2f a day, $%.2f in all)",
-                                               settings.VISITOR_MODEL, found.per_day, found.daily_usd,
+    found.turns = settings.VISITOR_TURNS
+    logging.getLogger("aether.Daemon").warning("Claude visits are on (%s, %d a day, up to %d turns, $%.2f a day, $%.2f in all)",
+                                               settings.VISITOR_MODEL, found.per_day, found.turns, found.daily_usd,
                                                found.total_usd)
     return found
 
