@@ -63,6 +63,7 @@ class Daemon:
         self.yielder = None  # M30: steps aside while something else keeps the GPU busy (aether.hosting)
         self.visitor = None  # 12-10: Claude comes by now and then (aether.visitor), if there is an API key
         self.last_user = 0.0  # when the user last talked with Aether or read its inbox
+        self._late_visits = 0  # visits that gave up waiting: their answer still comes, and is not the user's
         self.yield_every = 60.0
 
     def _yield_loop(self) -> None:
@@ -117,6 +118,9 @@ class Daemon:
                 self._visit_reply.append(reply)
                 self._visiting.clear()
                 self._visit_done.set()
+            elif reply is not None and self._late_visits:
+                self._late_visits -= 1  # answers come in order: this one is the late answer to a visitor
+                logging.getLogger("aether.Daemon").info("a late answer to a visitor, not for the inbox: %.80r", reply)
             elif reply is not None:
                 self.inbox.append({"time": time.time(), "text": reply})
                 self._save_inbox()
@@ -175,6 +179,8 @@ class Daemon:
                 self._visiting.clear()
                 return {"accepted": False}
             answered = self._visit_done.wait(float(request.get("timeout", 300)))
+            if not answered:
+                self._late_visits += 1
             self._visiting.clear()
             return {"accepted": True, "reply": self._visit_reply[0] if answered and self._visit_reply else None}
         if op == "approvals":

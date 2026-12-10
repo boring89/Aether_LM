@@ -217,6 +217,23 @@ class DaemonTest(unittest.TestCase):
             self.assertIsNone(d.visit_as("Claude", "你好"))
             handle.assert_not_called()
 
+    def test_a_late_answer_to_a_visitor_stays_out_of_the_inbox(self):
+        import threading, time as t
+        d = self.daemon()
+        replies = []
+        d.app.ui.say.return_value = mock.Mock(ok=True)
+        d.app.ui.wait_reply.side_effect = lambda timeout: replies.pop(0) if replies else t.sleep(0.01)
+        d.app.drives.notes = []
+        threading.Thread(target=d._collect, daemon=True).start()
+        self.assertIsNone(d.handle({"op": "visit", "visitor": "Claude", "text": "嗨", "timeout": 0.05})["reply"])
+        replies.extend(["遲來給 Claude 的回答", "給使用者的回答"])
+        for _ in range(100):
+            if d.inbox:
+                break
+            t.sleep(0.02)
+        d._stop.set()
+        self.assertEqual([m["text"] for m in d.inbox], ["給使用者的回答"])
+
     def test_off_without_a_key(self):
         from aether.daemon import _visitor
         with mock.patch.object(visitor, "load_key", return_value=None):

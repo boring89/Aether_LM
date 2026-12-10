@@ -130,6 +130,19 @@ class AetherLMTest(unittest.TestCase):
             self.assertEqual(len(users), 1)  # one exchange, not a duplicate question
 
 
+    def test_a_visitors_message_is_not_kept_for_later(self):
+        """12-10: the visit is over when the model comes back; the late answer went to the user's inbox."""
+        model = ScriptedModel(ModelError("offline"), ModelReply("late"))
+        app = Application(model, memory(), self.workspace, data_dir=":memory:")
+        app.lm.tick_interval = 0.05
+        with app:
+            with self.assertLogs("aether.AetherLM", "WARNING"):
+                app.ui.say("你好", visitor="Claude")
+                self.assertIn("無法思考", app.ui.wait_reply(2))
+            self.assertEqual(app.lm.deferred, [])
+            self.assertIsNone(app.ui.wait_reply(0.3))
+
+
 class FileSystemTest(unittest.TestCase):
 
     def test_confined_to_root(self):

@@ -172,7 +172,9 @@ class AetherLM(AbstractComponent):
     def _defer(self, text: str, exc: Exception) -> None:
         if self.memory is not None:
             self.memory.unsay(text)  # answered later, as one exchange
-        if len(self.deferred) < self.max_deferred:
+        # 12-10: a visitor's message is not kept for later: the visit is over by then, and the late answer
+        # had no one to go to but the user's inbox. The visitor hears the notice and goes on.
+        if len(self.deferred) < self.max_deferred and not VISITOR_TAG.match(text):
             self.deferred.append((time.time(), text))
         zh = bool(re.search(r"[㐀-鿿]", text))
         notice = (f"（我現在無法思考：語言模型離線中（{exc}）。等它回來我就回答這則訊息。）" if zh else
