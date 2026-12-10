@@ -1030,6 +1030,12 @@ class ModelMeterTest(unittest.TestCase):
         from aether.components.lm.meter import Metered
         self.assertIsInstance(default_model(), Metered)
 
+    def test_a_reply_has_a_length_cap(self):
+        from aether.app.application import default_model
+        model = default_model()
+        backend = getattr(model, "backend", model)
+        self.assertEqual(backend.options.get("max_tokens"), 2048)  # a runaway reply ends instead of timing out
+
 
 class FakeEmbedder:
     """Sentence vectors by concept: sentences about the same thing point the same way."""

@@ -23,6 +23,9 @@ MODEL_FALLBACK_URLS = os.environ.get("AETHER_MODEL_FALLBACK_URLS", "").split()
 # Reasoning ("thinking") mode multiplies reply latency (146 s vs 4 s for a short
 # answer with Qwen3.5-9B on an M2 Pro), so Aether turns it off unless asked.
 MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "true", "yes")
+# The longest reply the model may write. Without a cap a reply that ran on took the full 300 s timeout and
+# filled the shared 8192-token cache (12-10 17:48 and 18:14, chess). Programs and essays are under 1500.
+MODEL_MAX_TOKENS = int(os.environ.get("AETHER_MODEL_MAX_TOKENS", "2048"))
 # the model server's context (llama-server -c); prompts are fitted into it, leaving room for the reply
 MODEL_CONTEXT = int(os.environ.get("AETHER_MODEL_CONTEXT", "8192"))
 

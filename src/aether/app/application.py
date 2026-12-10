@@ -281,7 +281,8 @@ def model_name(model: ModelBackend) -> str:
 
 def default_model() -> ModelBackend:
     def backend(url):
-        return LlamaCppModel(url, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING})
+        return LlamaCppModel(url, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING},
+                             max_tokens=settings.MODEL_MAX_TOKENS)
     from aether.components.lm.meter import Metered  # M30: every call is counted, by who made it
     if not settings.MODEL_FALLBACK_URLS:
         return Metered(backend(settings.MODEL_URL))
