@@ -57,6 +57,12 @@ How to be:
 What it did lately (from its own log):
 {recent}
 
+Everything it has read so far (titles, oldest first; it may say them in another language):
+{readings}
+
+These lists can still miss things. If it mentions something you cannot find here, ask about it instead of
+telling it that it is wrong.
+
 Your notes from earlier visits:
 {notes}"""
 
@@ -135,8 +141,9 @@ class Visitor:
 
     def __init__(self, api, visit: Callable[[str], str | None], ready: Callable[[], str | None],
                  recent: Callable[[], str], state: Path, transcripts: Path, per_day: int = 2,
+                 readings: Callable[[], str] = lambda: "",
                  daily_usd: float = 1.0, total_usd: float = 30.0, clock: Callable[[], float] = time.time):
-        self.api, self.visit, self.ready, self.recent = api, visit, ready, recent
+        self.api, self.visit, self.ready, self.recent, self.readings = api, visit, ready, recent, readings
         self.state_path, self.transcripts = Path(state), Path(transcripts)
         self.per_day, self.daily_usd, self.total_usd, self.clock = per_day, daily_usd, total_usd, clock
         self.log = logging.getLogger("aether.Visitor")
@@ -209,7 +216,8 @@ class Visitor:
         self._today()["visits"] += 1
         self._save()
         notes = "\n".join(f"- {n}" for n in self.state["notes"][-5:]) or "(this is the first visit)"
-        system = SYSTEM.format(recent=self.recent() or "(nothing logged)", notes=notes)
+        system = SYSTEM.format(recent=self.recent() or "(nothing logged)", notes=notes,
+                               readings=self.readings() or "(none yet)")
         messages: list[dict] = [{"role": "user", "content": OPEN}]
         lines, turns, ended = [], 0, False
         while turns < self.turns:
@@ -269,6 +277,25 @@ class Visitor:
         today = self._today()
         return {"on": self.stopped is None, "why_not": self.why_not(), "today": today,
                 "total_usd": round(self.state["total_usd"], 4), "last_visit": self.state["last_visit"] or None}
+
+
+def all_readings(lifelog: Path, limit: int = 120) -> str:
+    """Every title Aether has read, once each, oldest first (12-10: the visitor knew only the last 15 doings
+    and told Aether it had not read a psychology text that it had read the day before)."""
+    titles: list[str] = []
+    try:
+        lines = lifelog.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        title = (entry.get("data") or {}).get("title") if entry.get("kind") == "read" else None
+        if title and title not in titles:
+            titles.append(str(title))
+    return "; ".join(f"«{t}»" for t in titles[-limit:])
 
 
 def recent_life(lifelog: Path, count: int = 15) -> str:

@@ -292,7 +292,8 @@ def _visitor(daemon):
     api = visitor.ClaudeAPI(key=visitor.load_key, model=settings.VISITOR_MODEL)
     lifelog = settings.DATA_DIR / "identity" / "lifelog.jsonl"
     found = visitor.Visitor(api, visit=lambda text: daemon.visit_as("Claude", text), ready=daemon.visitor_ready,
-                            recent=lambda: visitor.recent_life(lifelog), state=settings.DATA_DIR / "visitor.json",
+                            recent=lambda: visitor.recent_life(lifelog), readings=lambda: visitor.all_readings(lifelog),
+                            state=settings.DATA_DIR / "visitor.json",
                             transcripts=settings.DATA_DIR / "visits", per_day=settings.VISITOR_PER_DAY,
                             daily_usd=settings.VISITOR_DAILY_USD, total_usd=settings.VISITOR_TOTAL_USD)
     found.turns = settings.VISITOR_TURNS

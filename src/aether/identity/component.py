@@ -211,6 +211,10 @@ class Identity(AbstractComponent):
         dmz.capability("Identity.History", Schema.struct(limit=Schema(int, minimum=1, maximum=200, optional=True),
                                                          kind=Schema(str, optional=True)),
                        "Aether's signed life log, newest last", Risk.LOW)
+        dmz.capability("Identity.Search", Schema.struct(query=Schema(str, description="What to look for"),
+                                                        limit=Schema(int, minimum=1, maximum=20, optional=True)),
+                       "Search the whole life log for what Aether did (readings, programs, games...), best first",
+                       Risk.LOW)
         dmz.capability("Identity.Verify", None, "Check every hash and signature of the life log", Risk.LOW)
         dmz.capability("Identity.Attest", Schema.struct(statement=Schema(str, description="Text to sign")),
                        "Sign a statement with Aether's key (anyone can verify it came from this Aether)", Risk.HIGH)
@@ -231,6 +235,10 @@ class Identity(AbstractComponent):
             return Result.completed(source=self.name, value=[
                 {"seq": e["seq"], "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(e["time"])),
                  "kind": e["kind"], "data": e["data"]} for e in entries[-params.get("limit", 20):]])
+        if name == "Identity.Search":  # 12-10: the whole record, not the last 48 hours
+            from .search import search_log
+            return Result.completed(source=self.name, value=search_log(self.log.entries, str(params["query"]),
+                                                                       int(params.get("limit") or 6)))
         if name == "Identity.Verify":
             ok, message = self.log.verify()
             return Result.completed(source=self.name, value={"valid": ok, "message": message})

@@ -174,6 +174,7 @@ def default_policy() -> Policy:
         # identity (M14): anyone may ask who Aether is; only the user may have it sign things
         .allow("AetherLM", Operation.EXEC, "Identity.Who")
         .allow("AetherLM", Operation.EXEC, "Identity.History")
+        .allow("AetherLM", Operation.EXEC, "Identity.Search")  # 12-10: look before saying what it did
         .allow("AetherLM", Operation.EXEC, "Identity.Verify")
         .allow("User", Operation.EXEC, "Identity.*")
         # drives (M22): Aether's needs. It senses through events, may check itself and keep lessons,

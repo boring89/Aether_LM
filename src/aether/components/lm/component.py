@@ -19,6 +19,9 @@ from .toolloop import ToolLoop
 MEMORY_SEARCH = "Memory.Search"
 MIND_ROUTE = "Mind.Route"
 IDENTITY_WHO = "Identity.Who"
+IDENTITY_SEARCH = "Identity.Search"
+# "you said / you mentioned…": what Aether said itself is looked up in its conversation log (12-10)
+SAID = re.compile(r"你.{0,8}(說過|說的|提到|提過|講過|寫過|回我|告訴我)|\byou (said|mentioned|told|wrote|claimed)\b", re.I)
 SIM_REHEARSE = "Sim.Rehearse"
 # M17: requests that would change files are rehearsed on a twin first
 CHANGES_FILES = re.compile(
@@ -362,10 +365,50 @@ class AetherLM(AbstractComponent):
 
     def _on_record(self, text: str) -> str:
         """Put the part of its own record that a question is about right before the answer: a 9B model
-        passed over it in the middle of a long self-model (12-09)."""
+        passed over it in the middle of a long self-model (12-09). 12-10: the whole life log is searched,
+        not only the last 48 hours, and "you said…" is looked up in its own earlier words."""
+        asked = VISITOR_TAG.sub("", text)
         found = self._record_about(text)
-        return ("About what you are asked now, your own record of what you did says: " + "; ".join(found)
-                + ". Answer from it.") if found else ""
+        parts = []
+        if ASKS.search(asked) and any(topic.search(asked) for topic, _ in TOPICS) and self._allowed(IDENTITY_SEARCH):
+            # Only what is found is said: a search by words can miss (another language), and "no record" would
+            # make it deny what it did. Titles of its reading notes (found by meaning) are looked up as well.
+            queries = [asked] + [f"read «{t}»" for t in self._noted_titles(asked)]
+            for query in queries[:4]:
+                ticket = self.request(IDENTITY_SEARCH, {"query": query, "limit": 4})
+                result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+                found = found + [line for line in (result.value or []) if line not in found] if result.ok else found
+            found = found[:8]
+        if found:
+            parts.append("About what you are asked now, your own record of what you did says: " + "; ".join(found)
+                         + ". Answer from it.")
+        if SAID.search(asked):
+            said = self._said_about(asked)
+            if said:
+                parts.append("What you yourself said earlier about this, from your conversation log: "
+                             + " | ".join(f"«{s}»" for s in said)
+                             + ". It is what you really said; do not deny it, even if you do not remember it.")
+        return "\n\n".join(parts)
+
+    def _noted_titles(self, text: str) -> list[str]:
+        """Titles from the reading notes that long-term memory finds for ``text`` (by meaning)."""
+        from aether.identity.search import read_titles
+        if not self._allowed(MEMORY_SEARCH):
+            return []
+        ticket = self.request(MEMORY_SEARCH, {"query": text, "limit": 5})
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        hits = result.value if result.ok and isinstance(result.value, list) else []
+        return read_titles([str(h.get("text", "")) if isinstance(h, dict) else str(h) for h in hits])[:3]
+
+    def _said_about(self, text: str) -> list[str]:
+        """Aether's own earlier replies about ``text``, from the whole conversation log."""
+        from aether.identity.search import search_said
+        conn = getattr(getattr(self.memory, "storage", None), "conn", None)
+        if conn is None:
+            return []
+        rows = conn.execute("SELECT id, content FROM messages WHERE role = 'assistant' ORDER BY id DESC LIMIT 2000"
+                            ).fetchall()
+        return search_said(rows, text)
 
     def _check_self_report(self, text: str, reply: str, messages: list[dict]) -> str | None:
         """A second answer when the first denies doing something that Aether's own record says it did; the
