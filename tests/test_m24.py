@@ -20,6 +20,13 @@ from test_m22 import Clock, surprise
 USER = SimpleNamespace(name="User.Input", value={"text": "hi"})
 
 
+class DreamPromptTest(unittest.TestCase):
+    def test_the_dream_asks_for_an_insight_every_time(self):
+        """12-10: with "or NONE" offered, 6 dreams in 6 gave NONE; sleep left nothing for the day."""
+        self.assertNotIn("or NONE", DREAM_PROMPT)
+        self.assertIn("never empty and never NONE", DREAM_PROMPT)
+
+
 class Mindful:
     """Plays the model for each inner prompt; plain chat gets "ok"."""
 

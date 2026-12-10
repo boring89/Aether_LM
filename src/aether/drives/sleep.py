@@ -29,9 +29,11 @@ what you already knew. Below are a few things from today and a few older memorie
 
 Write exactly two lines:
 DREAM: <two or three sentences that recombine them loosely, like a dream does>
-INSIGHT: <one sober sentence: a connection, pattern or open question worth keeping when awake; or NONE>
+INSIGHT: <one sober sentence for when you are awake: how two of the items above are really connected, or a
+question they raise together that you could look into>
 
-Do not invent facts about the user or the world in the INSIGHT."""
+The INSIGHT is never empty and never NONE: two things from one day always share something, even if only a
+question. Keep it plain and true; do not invent facts about the user or the world."""
 
 
 class SleepMixin:
