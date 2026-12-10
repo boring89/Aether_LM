@@ -35,7 +35,8 @@ class FakeVM(AbstractComponent):
         dmz.capability("VM.Run", Schema.struct(name=str, code=str), "run", Risk.MEDIUM)
         dmz.capability("VM.Story", Schema.struct(action=str, game=Schema(str, optional=True),
                                                  command=Schema(str, optional=True),
-                                                 seed=Schema(int, optional=True)), "story", Risk.LOW)
+                                                 seed=Schema(int, optional=True),
+                                                 commands=Schema(list, optional=True)), "story", Risk.LOW)
         dmz.capability("VM.Chess", Schema.struct(moves=Schema(list), skill=Schema(int, optional=True),
                                                  engine=Schema(bool, optional=True),
                                                  judge=Schema(int, optional=True)), "chess", Risk.LOW)
@@ -47,6 +48,7 @@ class FakeVM(AbstractComponent):
             return Result.completed(source=self.name, value={"code": 0, "stdout": out, "stderr": ""})
         if name == "VM.Story":
             action = params["action"]
+            self.story_requests = getattr(self, "story_requests", 0) + 1
             if self.story_down:
                 self.story_down -= 1
                 return self.reject("EIO", "Input/output error")
@@ -55,6 +57,10 @@ class FakeVM(AbstractComponent):
             if action == "start":
                 self.starts.append((params["game"], params.get("seed")))
                 return Result.completed(source=self.name, value={"text": "At End Of Road   Score: 0\nA road.\n>"})
+            if action == "replay":
+                self.starts.append((params["game"], params.get("seed")))
+                self.sent.extend(params.get("commands") or [])
+                return Result.completed(source=self.name, value={"text": f"Score: {len(self.sent) * 5}\n>"})
             if action == "send":
                 if self.lose_game_once:
                     self.lose_game_once = False
@@ -254,6 +260,21 @@ class PlayTest(Base):
         self.assertEqual(self.vm.sent[:12], ["north"] * 12)  # the 12 old commands replayed first
         self.assertEqual(len(self.vm.sent), 24)
         self.assertEqual(story["sessions"], 2)
+
+    def test_a_long_story_comes_back_in_one_request(self):
+        """12-11: one request per old command hit the 60-a-minute budget once a game had 60 commands."""
+        drives = self.drives
+        drives._play()["turn"] = 1
+        drives.play_something()
+        story = drives.inner["play"]["story"]
+        story["commands"] = ["look"] * 120
+        self.vm.lose_game_once = True
+        self.vm.story_requests = 0
+        drives.inner["last_action"]["play"] = 0
+        drives._play()["turn"] = 1
+        drives._play_story()
+        self.assertEqual(self.vm.sent.count("look"), 120)
+        self.assertLessEqual(self.vm.story_requests, 2 + drives.story_moves)  # the lost send, one replay, the moves
 
     def test_puzzle_levels_follow_wins_and_losses(self):
         drives = self.drives

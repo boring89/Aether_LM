@@ -209,11 +209,11 @@ class PlayMixin:
         return story
 
     def _resume_story(self, story: dict) -> None:
-        """The VM lost the game (a restart): start it again with the same seed and replay the commands."""
-        self._story_call(action="start", game=story["game"], seed=story["seed"])
-        text = ""
-        for command in story["commands"]:
-            text = self._story_call(action="send", command=command).get("text", "")
+        """The VM lost the game (a restart): start it again with the same seed and replay the commands, in one
+        request (12-11: one request per command hit the 60-a-minute budget once a game had 60 commands, and
+        the story could not go on after any restart)."""
+        text = self._story_call(action="replay", game=story["game"], seed=story["seed"],
+                                commands=list(story["commands"])).get("text", "")
         story["last"] = text[-1500:] or story["last"]
 
     def _play_story(self) -> dict | None:

@@ -80,9 +80,10 @@ class VMComponent(AbstractComponent):
             "Write a Python program into the VM's workshop and run it there: no network, 20 s, 384 MB",
             Risk.MEDIUM)
         dmz.capability("VM.Story", Schema.struct(
-            action=Schema(str, description="games, start, send or stop"),
+            action=Schema(str, description="games, start, send, replay or stop"),
             game=Schema(str, optional=True), command=Schema(str, optional=True),
-            seed=Schema(int, optional=True)),
+            seed=Schema(int, optional=True),
+            commands=Schema(list, optional=True, description="replay: start the game and send these, in one go")),
             "Play a text adventure in the VM (dfrotz): list the games, start one, send a command", Risk.LOW)
         dmz.capability("VM.Chess", Schema.struct(
             moves=Schema(list, description="The game so far, in UCI (e2e4 ...)"),
@@ -286,6 +287,10 @@ class VMComponent(AbstractComponent):
                 value = self.vm.call("if.start", game=params["game"], seed=params.get("seed", 1))
             elif action == "send":
                 value = self.vm.call("if.send", command=params["command"])
+            elif action == "replay":  # 12-11: a lost game back in one request, not one per old command
+                value = self.vm.call("if.start", game=params["game"], seed=params.get("seed", 1))
+                for command in params.get("commands") or []:
+                    value = self.vm.call("if.send", command=str(command))
             elif action == "stop":
                 value = self.vm.call("if.stop")
             else:
