@@ -116,7 +116,11 @@ class WritingMixin:
         text = self._hant(text.strip())
         if len(text) < 80:
             return None
-        title = text.splitlines()[0].strip("# 　") or "週記"
+        # the title without its Markdown ("**從字串到神經…**", 12-10), and not again as the body's first line
+        first, _, body = text.partition("\n")
+        title = first.strip("#*_ 　「」《》") or "週記"
+        if body.strip() and len(body.strip()) >= 80:
+            text = body.strip()
         return self._wrote("essay", "週記", title, text, importance=0.6)
 
     # ------------------------------------------------------------------ letters

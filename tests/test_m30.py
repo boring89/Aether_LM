@@ -123,7 +123,7 @@ class Player:
             return ModelReply(getattr(self, "muse_reply", "INSIGHT: 月亮牽動潮汐，和蘋果落地是同一種力。"))
         if system == ESSAY_PROMPT:
             self.essay_input = user
-            return ModelReply("這一週\n" + "我讀了科馬爾，也玩了一個文字冒險，還寫了程式。" * 6)
+            return ModelReply("**這一週**\n" + "我讀了科馬爾，也玩了一個文字冒險，還寫了程式。" * 6)
         if system == LETTER_PROMPT:
             self.letter_input = user
             return ModelReply("你好，今天我讀到科馬爾在法国东部，觉得很有意思。")
@@ -320,7 +320,7 @@ class WritingTest(Base):
         self.clock.t += 14 * 3600  # a day of life: the first essay
         self.assertIn("writing", self.away(1))
         essay = next(drives.notebook.glob("週記-*.md")).read_text()
-        self.assertTrue(essay.startswith("# 這一週"))
+        self.assertTrue(essay.startswith("# 這一週\n\n我讀了"))  # no Markdown in the title, and said once
         self.assertIn("wrote a program «tides»", self.model.essay_input)
         self.assertEqual(self.app.identity.log.last("wrote")["data"]["kind"], "essay")
         self.assertEqual(len(self.memories("我寫了週記")), 1)
