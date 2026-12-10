@@ -61,6 +61,8 @@ class Daemon:
         self.started = time.time()
         self._stop = threading.Event()
         self.yielder = None  # M30: steps aside while something else keeps the GPU busy (aether.hosting)
+        self.visitor = None  # 12-10: Claude comes by now and then (aether.visitor), if there is an API key
+        self.last_user = 0.0  # when the user last talked with Aether or read its inbox
         self.yield_every = 60.0
 
     def _yield_loop(self) -> None:
@@ -69,6 +71,36 @@ class Daemon:
                 self.yielder.step()
             except Exception:  # noqa: BLE001 - a failed sample must not end the watch
                 logging.getLogger("aether.Daemon").warning("yield check failed", exc_info=True)
+
+    def _visitor_loop(self) -> None:
+        while not self._stop.wait(self.visitor.check_every):
+            try:
+                self.visitor.step()
+            except Exception:  # noqa: BLE001 - a failed visit must not end the visits
+                logging.getLogger("aether.Daemon").warning("visitor check failed", exc_info=True)
+
+    def visitor_ready(self) -> str | None:
+        """Why Claude should not visit now, or None. Never while the user may be waiting for a reply."""
+        from aether.components.lm.meter import METER
+        drives = self.app.drives
+        if drives is None:
+            return "no drives"
+        if time.time() - self.last_user < self.visitor.quiet_after:
+            return "the user was here lately"
+        if drives.asleep():
+            return "asleep"
+        if getattr(drives, "held", None):
+            return "stepped aside"
+        if self._visiting.is_set() or METER.active(within=120.0) or hosting_vm_running():
+            return "busy"
+        return None
+
+    def visit_as(self, who: str, text: str) -> str | None:
+        """One message of a visit and Aether's answer. None ends the visit, and the visit ends as soon as the
+        user talks: Aether answers in order, so a second visitor message could take the user's reply."""
+        if time.time() - self.last_user < self.visitor.quiet_after:
+            return None
+        return self.handle({"op": "visit", "visitor": who, "text": text, "timeout": 300}).get("reply")
 
     def _save_inbox(self) -> None:
         try:
@@ -115,18 +147,21 @@ class Daemon:
                     "goals": [g["text"] for g in self.app.drives.open_goals()] if self.app.drives is not None else [],
                     "outlook": self._outlook(), "model_use": _model_use(),
                     "subconscious": self.app.drives.subconscious_report() if self.app.drives is not None else None,
-                    "yield": self.yielder.status() if self.yielder is not None else None}
+                    "yield": self.yielder.status() if self.yielder is not None else None,
+                    "visitor": self.visitor.status() if self.visitor is not None else None}
         if op == "wake":  # come back now from stepping aside; the model server takes a minute or two
             if self.yielder is None or not self.yielder.yielding:
                 return {"awake": True}
             threading.Thread(target=self.yielder.resume, daemon=True).start()
             return {"awake": False, "note": "starting the model server; ask status in a minute or two"}
         if op == "say":
+            self.last_user = time.time()
             result = self.app.ui.say(str(request.get("text", "")))
             return {"accepted": result.ok, "note": "the reply will be in the inbox"}
         if op == "inbox":
             items = list(self.inbox)
             if not request.get("peek"):  # peek: read without taking (a visitor must not take the user's letters)
+                self.last_user = time.time()
                 self.inbox.clear()
                 self._save_inbox()
             return {"messages": items}
@@ -171,6 +206,8 @@ class Daemon:
         threading.Thread(target=self._collect, daemon=True).start()
         if self.yielder is not None:
             threading.Thread(target=self._yield_loop, daemon=True).start()
+        if self.visitor is not None:
+            threading.Thread(target=self._visitor_loop, daemon=True).start()
         try:
             while not self._stop.is_set():
                 try:
@@ -210,6 +247,7 @@ def run() -> int:
                       selfmod=settings.SELFMOD, rehearse=settings.REHEARSE, workshop=settings.WORKSHOP)
     daemon = Daemon(app)
     daemon.yielder = _yielder(app)
+    daemon.visitor = _visitor(daemon)
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)
     PIDFILE.write_text(str(os.getpid()))
@@ -225,6 +263,33 @@ def run() -> int:
 def _model_use() -> dict:
     from aether.components.lm.meter import METER
     return METER.report()
+
+
+def hosting_vm_running() -> bool:
+    """Is the workshop VM up (Aether is making or playing something)?"""
+    import subprocess
+    try:
+        return subprocess.run(["pgrep", "-q", "aether-vm"], timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _visitor(daemon):
+    """Claude's visits, or None: switched off, no drives, or no API key."""
+    from aether import visitor
+
+    if not settings.VISITOR or daemon.app.drives is None or not visitor.load_key():
+        return None
+    api = visitor.ClaudeAPI(key=visitor.load_key, model=settings.VISITOR_MODEL)
+    lifelog = settings.DATA_DIR / "identity" / "lifelog.jsonl"
+    found = visitor.Visitor(api, visit=lambda text: daemon.visit_as("Claude", text), ready=daemon.visitor_ready,
+                            recent=lambda: visitor.recent_life(lifelog), state=settings.DATA_DIR / "visitor.json",
+                            transcripts=settings.DATA_DIR / "visits", per_day=settings.VISITOR_PER_DAY,
+                            daily_usd=settings.VISITOR_DAILY_USD, total_usd=settings.VISITOR_TOTAL_USD)
+    logging.getLogger("aether.Daemon").warning("Claude visits are on (%s, %d a day, $%.2f a day, $%.2f in all)",
+                                               settings.VISITOR_MODEL, found.per_day, found.daily_usd,
+                                               found.total_usd)
+    return found
 
 
 def _yielder(app):

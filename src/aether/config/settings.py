@@ -26,6 +26,12 @@ MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "
 # The longest reply the model may write. Without a cap a reply that ran on took the full 300 s timeout and
 # filled the shared 8192-token cache (12-10 17:48 and 18:14, chess). Programs and essays are under 1500.
 MODEL_MAX_TOKENS = int(os.environ.get("AETHER_MODEL_MAX_TOKENS", "2048"))
+# Claude visits (12-10): on only when an API key is there (aether.visitor.load_key); AETHER_VISITOR=0 turns it off
+VISITOR = os.environ.get("AETHER_VISITOR", "1").lower() in ("1", "true", "yes")
+VISITOR_MODEL = os.environ.get("AETHER_VISITOR_MODEL", "claude-opus-5-5")
+VISITOR_PER_DAY = int(os.environ.get("AETHER_VISITOR_PER_DAY", "2"))
+VISITOR_DAILY_USD = float(os.environ.get("AETHER_VISITOR_DAILY_USD", "1.0"))
+VISITOR_TOTAL_USD = float(os.environ.get("AETHER_VISITOR_TOTAL_USD", "30.0"))
 # the model server's context (llama-server -c); prompts are fitted into it, leaving room for the reply
 MODEL_CONTEXT = int(os.environ.get("AETHER_MODEL_CONTEXT", "8192"))
 
