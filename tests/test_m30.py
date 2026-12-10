@@ -560,6 +560,17 @@ class ContextFitTest(unittest.TestCase):
         self.assertLess(len(messages[0]["content"]), 4000)
         self.assertEqual(messages[-1]["content"], "嗨")
 
+    def test_a_huge_tool_result_of_this_turn_is_shortened(self):
+        from aether.components.lm.toolloop import estimate_tokens, fit
+        messages = [{"role": "system", "content": "You are Aether."}, {"role": "user", "content": "找一下記憶"},
+                    {"role": "assistant", "content": "", "tool_calls": []},
+                    {"role": "tool", "tool_call_id": "1", "content": "記憶" * 20000}]
+        fit(messages, None, 2000, 1)  # everything is this turn's: nothing can be dropped
+        self.assertLessEqual(sum(estimate_tokens(m) for m in messages), 2000)
+        self.assertTrue(messages[3]["content"].startswith("記憶記憶"))
+        self.assertTrue(messages[3]["content"].endswith("(cut to fit)"))
+        self.assertEqual(messages[1]["content"], "找一下記憶")
+
     def test_the_loop_retries_tighter_when_the_server_says_too_long(self):
         from aether.components.lm.base import ModelError
         from aether.components.lm.toolloop import ToolLoop

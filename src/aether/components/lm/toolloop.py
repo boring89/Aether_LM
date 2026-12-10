@@ -226,4 +226,17 @@ def fit(messages: list[dict], tools: list[dict] | None, budget: int, keep_from: 
         cut = max(200, len(system) - (used - budget) * 3)
         if cut < len(system):
             messages[0] = {**messages[0], "content": system[:cut] + "\n…"}
+            used = estimate_tokens(tools or []) + sum(estimate_tokens(m) for m in messages)
+    # 12-10: tool results of this turn (after the anchor) are never dropped, and one big result alone could
+    # overflow the context, so the request failed again at the same size. Shorten the longest ones instead.
+    while used > budget:
+        results = [i for i, m in enumerate(messages) if m.get("role") == "tool" and len(str(m.get("content") or "")) > 400]
+        if not results:
+            break
+        i = max(results, key=lambda k: len(str(messages[k]["content"])))
+        content = str(messages[i]["content"])
+        before = estimate_tokens(messages[i])
+        keep = max(300, len(content) - (used - budget) * 3)
+        messages[i] = {**messages[i], "content": content[:keep] + " …(cut to fit)"}
+        used += estimate_tokens(messages[i]) - before
     return dropped
