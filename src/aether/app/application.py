@@ -199,6 +199,11 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Knowledge.*")  # M31: the knowledge map
         .allow("Drives", Operation.EXEC, "Hearing.*")  # M31 (exists only with AETHER_HEARING=1)
         .allow("User", Operation.EXEC, "Hearing.*")
+        # web reading (M32, only with AETHER_WEB=1): an allowlist of encyclopedia sites, and no URLs
+        # from the model: it sends a few search words and reads refs a search returned
+        .allow("Drives", Operation.EXEC, "Web.Search")
+        .allow("Drives", Operation.EXEC, "Web.Read")
+        .allow("User", Operation.EXEC, "Web.*")
         .allow("User", Operation.EXEC, "Knowledge.*")
         .allow("AetherLM", Operation.EXEC, "Knowledge.About")
         .allow("User", Operation.EXEC, "Toolbox.List")
@@ -335,6 +340,7 @@ class Application:
         sight: bool | None = None,
         knowledge: bool | None = None,
         hearing: bool | None = None,
+        web: bool | None = None,
         craft: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
@@ -495,6 +501,15 @@ class Application:
             sounds = base / "sounds" if data_dir not in (None, ":memory:") else settings.SOUNDS_DIR
             self.hearing = HearingComponent(sounds, base / "music")
             components.append(self.hearing)
+
+        self.web = None
+        if web is None:  # M32: off unless AETHER_WEB=1
+            web = settings.WEB and data_dir != ":memory:"
+        if web:
+            from aether.web import WebComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            self.web = WebComponent(base / "web" / "log.jsonl", daily=settings.WEB_DAILY)
+            components.append(self.web)
 
         self.knowledge = None
         if knowledge is None:  # M31: the knowledge map (on unless AETHER_KNOWLEDGE=0)

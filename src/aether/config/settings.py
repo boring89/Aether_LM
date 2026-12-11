@@ -73,6 +73,9 @@ IMAGES_DIR = Path(os.environ.get("AETHER_IMAGES_DIR", DATA_DIR / "images"))
 # M31: the knowledge map (concepts and links of what Aether met, sorted in its sleep). On by the user's word.
 KNOWLEDGE = os.environ.get("AETHER_KNOWLEDGE", "1").lower() in ("1", "true", "yes")
 # M31: hearing (a sound library, Apple's SoundAnalysis) and composing tunes. Off until the library is in.
+# M32: web reading from a short allowlist (Wikipedia, Wikibooks); off unless AETHER_WEB=1
+WEB = os.environ.get("AETHER_WEB", "0").lower() in ("1", "true", "yes")
+WEB_DAILY = int(os.environ.get("AETHER_WEB_DAILY", "30"))
 HEARING = os.environ.get("AETHER_HEARING", "0").lower() in ("1", "true", "yes")
 SOUNDS_DIR = Path(os.environ.get("AETHER_SOUNDS_DIR", DATA_DIR / "sounds"))
 HEARING_BIN = Path(os.environ.get("AETHER_HEARING_BIN", DATA_DIR / "bin" / "aether-hearing"))
