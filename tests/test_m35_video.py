@@ -208,5 +208,13 @@ class VideoKitTest(unittest.TestCase):
         self.assertAlmostEqual(self.kit.clip(self.silent, self.tmp / "short.mp4", seconds=60), 3.0, delta=0.15)
 
 
+
+class NeighbouringCutsTest(unittest.TestCase):
+    def test_two_frames_running_over_the_line_are_one_cut(self):
+        from aether.perception.video import find_cuts
+        frames = [{"t": float(t), "change": c} for t, c in enumerate([None, 0.1, 0.1, 0.9, 0.85, 0.1, 0.1, 0.9, 0.1])]
+        self.assertEqual(find_cuts(frames), [3.0, 7.0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -76,7 +76,14 @@ def find_cuts(frames: list[dict]) -> list[float]:
     """The times of the frames that open a new shot: ``change`` above ``cut_threshold``."""
     changes = [f["change"] for f in frames if f.get("change") is not None]
     limit = cut_threshold(changes)
-    return [f["t"] for f in frames if f.get("change") is not None and f["change"] > limit]
+    cuts: list[float] = []
+    for f in frames:
+        if f.get("change") is None or f["change"] <= limit:
+            continue
+        if cuts and f["t"] - cuts[-1] <= 1.5:  # a jolting hand-held camera crosses the line two frames running
+            continue                          # (12-12, Gangtok traffic: 10 and 11 s, 18 and 19 s): one cut
+        cuts.append(f["t"])
+    return cuts
 
 
 def motion_curve(frames: list[dict], cuts: list[float] = ()) -> list[float]:
