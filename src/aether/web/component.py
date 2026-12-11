@@ -2,7 +2,9 @@
 
 Aether's drives may search and read a short list of MediaWiki sites (Wikipedia and
 Wikibooks in English, Simple English and Chinese) and arXiv's abstracts (M33), and get the
-real weather of one fixed place from Open-Meteo (M33). The model never writes a URL:
+real weather of one fixed place from Open-Meteo (M33); and (M34) the Stanford Encyclopedia of
+Philosophy, Wikidata's facts, and iNaturalist's photos of living things seen near that place.
+The model never writes a URL:
 
 - ``Web.Search`` takes a short query and a site from the list; this component builds the
   API URL itself. Only the query text leaves the machine.
@@ -32,6 +34,7 @@ from ..core import AbstractComponent, Result, Schema
 from ..network.firewall import Blocked, Firewall
 from ..network.gateway import Gateway
 from ..security import Risk
+from . import sources
 
 # site key -> (host, language)
 SITES: dict[str, tuple[str, str]] = {
@@ -43,6 +46,7 @@ SITES: dict[str, tuple[str, str]] = {
 }
 DEFAULT_SITE = {"en": "en.wikipedia", "zh": "zh.wikipedia"}
 ARXIV, ARXIV_HOST = "arxiv", "export.arxiv.org"
+SEP, WIKIDATA = "sep", "wikidata"
 WEATHER_HOST = "api.open-meteo.com"
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
 # WMO weather codes, as Open-Meteo gives them
@@ -70,21 +74,25 @@ class WebComponent(AbstractComponent):
     name = "Web"
 
     def __init__(self, log_path: str | Path, *, daily: int = 30, gateway: Gateway | None = None,
-                 clock=time.time, place: tuple[str, float, float] | None = None):
+                 clock=time.time, place: tuple[str, float, float] | None = None, nature_dir: Path | None = None):
         super().__init__()
         self.log_path = Path(log_path)
         self.daily = daily
         self.clock = clock
         self.place = place  # (name, latitude, longitude) for Web.Weather; None: no weather
         self.abstracts: dict[str, dict] = {}   # arXiv: a search already brings the abstract
-        hosts = tuple(host for host, _ in SITES.values()) + (ARXIV_HOST, WEATHER_HOST)
+        self.nature_dir = Path(nature_dir) if nature_dir else None
+        self.seen_nature: set[int] = set()
+        hosts = tuple(host for host, _ in SITES.values()) + (ARXIV_HOST, WEATHER_HOST, sources.SEP_HOST,
+                                                             sources.WIKIDATA_HOST, sources.INAT_HOST,
+                                                             *sources.PHOTO_HOSTS)
         self.gateway = gateway or Gateway(Firewall(allow_domains=hosts), max_bytes=2_000_000, timeout=15.0)
         self.refs: dict[str, str] = {}          # ref -> title, only refs a search returned
         self.recent: deque[dict] = deque(maxlen=50)
         self._day, self._used = "", 0
 
     def define(self, dmz):
-        sites = ", ".join((*SITES, ARXIV))
+        sites = ", ".join((*SITES, ARXIV, SEP, WIKIDATA))
         dmz.capability(
             "Web.Search",
             Schema.struct(query=Schema(str, description="A few words to look up"),
@@ -95,6 +103,9 @@ class WebComponent(AbstractComponent):
             "Web.Read",
             Schema.struct(ref=Schema(str, description="A ref from Web.Search")),
             "Read a page found by Web.Search, as plain text (untrusted)", Risk.MEDIUM)
+        if self.place and self.nature_dir:
+            dmz.capability("Web.Nature", None, f"A recent photo of a living thing seen near {self.place[0]} "
+                           "(iNaturalist), downloaded for Sight.Keep", Risk.LOW)
         if self.place:
             dmz.capability("Web.Weather", None, f"The real weather in {self.place[0]}: now and the last days",
                            Risk.LOW)
@@ -144,7 +155,9 @@ class WebComponent(AbstractComponent):
         if name == "Web.Status":
             self._roll()
             return Result.completed(source=self.name, value={
-                "sites": {**{k: v[0] for k, v in SITES.items()}, ARXIV: ARXIV_HOST,
+                "sites": {**{k: v[0] for k, v in SITES.items()}, ARXIV: ARXIV_HOST, SEP: sources.SEP_HOST,
+                          WIKIDATA: sources.WIKIDATA_HOST,
+                          **({"nature": sources.INAT_HOST} if self.place and self.nature_dir else {}),
                           **({"weather": f"{WEATHER_HOST} ({self.place[0]})"} if self.place else {})},
                 "daily": self.daily, "used_today": self._used,
                 "recent": list(self.recent)[-10:]})
@@ -152,6 +165,8 @@ class WebComponent(AbstractComponent):
             return self._search(params)
         if name == "Web.Read":
             return self._read(params)
+        if name == "Web.Nature" and self.place and self.nature_dir:
+            return self._nature()
         if name == "Web.Weather" and self.place:
             return self._weather()
         return super().on_request(name, params)
@@ -162,6 +177,10 @@ class WebComponent(AbstractComponent):
         site = params.get("site") or DEFAULT_SITE.get(lang, "en.wikipedia")
         if site == ARXIV:
             return self._search_arxiv(query)
+        if site == SEP:
+            return self._search_sep(query)
+        if site == WIKIDATA:
+            return self._search_wikidata(query, "zh" if lang == "zh" else "en")
         if site not in SITES:
             return self.reject("SITE", f"{site!r} is not on the allowlist")
         if not query:
@@ -221,6 +240,132 @@ class WebComponent(AbstractComponent):
         self._log({"op": "search", "site": ARXIV, "query": query, "ok": True, "hits": len(hits)})
         return Result.completed(source=self.name, value=hits)
 
+    def _hits(self, site: str, query: str, hits: list[dict]):
+        for hit in hits:
+            self.refs[hit["ref"]] = hit["title"]
+        while len(self.refs) > 500:
+            self.refs.pop(next(iter(self.refs)))
+        self._log({"op": "search", "site": site, "query": query, "ok": True, "hits": len(hits)})
+        return Result.completed(source=self.name, value=hits)
+
+    def _failed(self, op: str, site: str, exc: Exception, **more):
+        self._log({"op": op, "site": site, **more, "ok": False, "error": str(exc)[:200]})
+        return self.reject(getattr(exc, "code", "BAD_RESPONSE"), str(exc))
+
+    def _page(self, ref: str, title: str, lang: str, source: str, url: str, text: str):
+        text = re.sub(r"\n{3,}", "\n\n", text.strip())
+        self._log({"op": "read", "site": source, "title": title, "ok": True, "chars": len(text)})
+        return Result.completed(source=self.name, value={
+            "id": f"web:{ref}", "title": title[:200], "lang": lang, "source": source, "part": 1, "parts": 1,
+            "url": url, "text": text[:TEXT_LIMIT], "shortened": len(text) > TEXT_LIMIT, "note": UNTRUSTED})
+
+    # -- the Stanford Encyclopedia of Philosophy (M34) ----------------------
+
+    def _search_sep(self, query: str):
+        if not self._spend():
+            return self.reject("BUDGET", f"the daily limit of {self.daily} web requests is used up")
+        try:
+            found = sources.sep_hits(self._get(sources.SEP_HOST, "/search/searcher.py", {"query": query}))
+        except Blocked as exc:
+            return self._failed("search", SEP, exc, query=query)
+        return self._hits(SEP, query, [{"ref": f"{SEP}:{h['slug']}", "title": h["title"], "site": SEP, "lang": "en",
+                                        "snippet": h["snippet"]} for h in found])
+
+    def _read_sep(self, ref: str):
+        slug = ref.split(":", 1)[1]
+        if not re.fullmatch(r"[a-z0-9-]{1,80}", slug):
+            return self.reject("UNKNOWN_REF", "not an entry")
+        if not self._spend():
+            return self.reject("BUDGET", f"the daily limit of {self.daily} web requests is used up")
+        try:
+            title, text = sources.sep_entry(self._get(sources.SEP_HOST, f"/entries/{slug}/", {}).replace(
+                "\r", ""))
+        except Blocked as exc:
+            return self._failed("read", SEP, exc, title=self.refs[ref])
+        if not text:
+            return self._failed("read", SEP, Blocked("EMPTY", f"{self.refs[ref]} has no text"), title=self.refs[ref])
+        return self._page(ref, title or self.refs[ref], "en", SEP, f"https://{sources.SEP_HOST}/entries/{slug}/",
+                          text)
+
+    # -- Wikidata (M34) ------------------------------------------------------
+
+    def _wikidata(self, params: dict) -> dict:
+        return json.loads(self._get(sources.WIKIDATA_HOST, "/w/api.php",
+                                    {**params, "format": "json", "formatversion": 2}))
+
+    def _search_wikidata(self, query: str, lang: str):
+        if not self._spend():
+            return self.reject("BUDGET", f"the daily limit of {self.daily} web requests is used up")
+        try:
+            found = sources.wikidata_hits(self._wikidata({"action": "wbsearchentities", "search": query,
+                                                          "language": lang, "uselang": lang, "limit": 6}))
+        except (Blocked, ValueError) as exc:
+            return self._failed("search", WIKIDATA, exc, query=query)
+        return self._hits(WIKIDATA, query, [
+            {"ref": f"{WIKIDATA}:{h['id']}", "title": h["label"] + (f" — {h['description']}" if h["description"]
+                                                                    else ""),
+             "site": WIKIDATA, "lang": lang, "snippet": h["description"]} for h in found])
+
+    def _read_wikidata(self, ref: str):
+        qid = ref.split(":", 1)[1]
+        if not re.fullmatch(r"Q\d+", qid):
+            return self.reject("UNKNOWN_REF", "not an item")
+        if self._used + 2 > self.daily:
+            return self.reject("BUDGET", f"the daily limit of {self.daily} web requests is used up")
+        self._spend(), self._spend()
+        try:
+            entity = (self._wikidata({"action": "wbgetentities", "ids": qid, "props": "labels|descriptions|claims",
+                                      "languages": "zh-tw|en"}).get("entities") or {}).get(qid) or {}
+            facts, wanted = sources.wikidata_claims(entity)
+            labels = sources.labels_of(self._wikidata({
+                "action": "wbgetentities", "ids": "|".join(sorted(wanted)[:50]), "props": "labels",
+                "languages": "zh-tw|en"})) if wanted else {}
+        except (Blocked, ValueError) as exc:
+            return self._failed("read", WIKIDATA, exc, title=self.refs[ref])
+        text, pairs = sources.wikidata_page(entity, facts, labels)
+        result = self._page(ref, text.splitlines()[0], "zh", WIKIDATA, f"https://{sources.WIKIDATA_HOST}/wiki/{qid}",
+                            text)
+        result.value["facts"] = [list(p) for p in pairs[:40]]
+        return result
+
+    # -- iNaturalist (M34) ---------------------------------------------------
+
+    def _nature(self):
+        name, lat, lon = self.place
+        if self._used + 2 > self.daily:
+            return self.reject("BUDGET", f"the daily limit of {self.daily} web requests is used up")
+        self._spend()
+        try:
+            found = sources.inat_observations(json.loads(self._get(sources.INAT_HOST, "/v1/observations", {
+                "photos": "true", "quality_grade": "research", "lat": lat, "lng": lon, "radius": 40,
+                "per_page": 30, "order_by": "observed_on", "photo_license": sources.LICENSES})))
+        except (Blocked, ValueError) as exc:
+            return self._failed("nature", sources.INAT_HOST, exc)
+        fresh = [o for o in found if o["id"] not in self.seen_nature]
+        if not fresh:
+            self._log({"op": "nature", "site": sources.INAT_HOST, "ok": False, "error": "nothing new"})
+            return self.reject("NOT_FOUND", "nothing new was seen nearby")
+        pick = fresh[int(self.clock()) % len(fresh)]
+        self.seen_nature.add(pick["id"])
+        self._spend()
+        try:
+            response = self.gateway.fetch(pick["photo"], binary=("image/jpeg", "image/png"))
+            if response.status != 200 or response.truncated or not sources.is_picture(response.data):
+                raise Blocked("BAD_RESPONSE", f"the photo did not come ({response.status})")
+        except Blocked as exc:
+            return self._failed("nature", sources.INAT_HOST, exc, title=pick["title"])
+        self.nature_dir.mkdir(parents=True, exist_ok=True)
+        path = self.nature_dir / f"inat-{pick['id']}.{'png' if response.data[:4] == b'\x89PNG' else 'jpg'}"
+        path.write_bytes(response.data)
+        self._log({"op": "nature", "site": sources.INAT_HOST, "ok": True, "title": pick["title"],
+                   "bytes": len(response.data)})
+        where = f" at {pick['place']}" if pick["place"] else f" near {name}"
+        return Result.completed(source=self.name, value={
+            "path": str(path), "title": pick["title"], "source": "inaturalist", "license": pick["license"],
+            "url": pick["url"], "description": f"A real {pick['common'] or pick['name']} ({pick['name']}), "
+                                              f"photographed on {pick['observed']}{where} and identified by "
+                                              f"iNaturalist's community. {pick['description']}".strip()})
+
     def _weather(self):
         name, lat, lon = self.place
         if not self._spend():
@@ -260,6 +405,10 @@ class WebComponent(AbstractComponent):
                 "id": f"web:{ref}", "title": paper["title"], "lang": "en", "source": ARXIV, "part": 1, "parts": 1,
                 "url": f"https://arxiv.org/abs/{ref.split(':', 1)[1]}", "text": text, "shortened": False,
                 "note": UNTRUSTED})
+        if ref.startswith(SEP + ":"):
+            return self._read_sep(ref)
+        if ref.startswith(WIKIDATA + ":"):
+            return self._read_wikidata(ref)
         site, pageid = ref.rsplit(":", 1)
         host, lang = SITES[site]
         if not self._spend():

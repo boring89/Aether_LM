@@ -40,6 +40,7 @@ class Response:
     bytes: int
     redirects: list[str] = field(default_factory=list)
     address: str = ""              # the vetted IP that was connected to
+    data: bytes = b""              # M34: the raw body, only for a type the caller asked for (e.g. image/jpeg)
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
@@ -73,7 +74,8 @@ class Gateway:
         self.max_redirects = max_redirects
         self.tls = tls_context or ssl.create_default_context()
 
-    def fetch(self, url: str, method: str = "GET") -> Response:
+    def fetch(self, url: str, method: str = "GET", binary: tuple[str, ...] = ()) -> Response:
+        """``binary``: content types whose raw bytes the caller wants (M34: photos); nothing else binary is read."""
         if method not in ("GET", "HEAD"):
             raise Blocked("METHOD", f"{method} is not allowed; the gateway is read-only")
         deadline = time.monotonic() + self.timeout
@@ -102,7 +104,7 @@ class Gateway:
                     url = urljoin(url, location)
                     method = "GET" if response.status == 303 else method
                     continue
-                return self._read(url, response, method, redirects, address, deadline)
+                return self._read(url, response, method, redirects, address, deadline, binary)
             except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
                 if isinstance(exc, socket.timeout):
                     raise Blocked("TIMEOUT", f"{host} did not answer in time") from exc
@@ -110,11 +112,12 @@ class Gateway:
             finally:
                 conn.close()
 
-    def _read(self, url, response, method, redirects, address, deadline) -> Response:
+    def _read(self, url, response, method, redirects, address, deadline, binary=()) -> Response:
         content_type = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
         textual = content_type.startswith(TEXT_TYPES) or not content_type
+        wanted = bool(binary) and content_type in binary
         data, truncated = b"", False
-        if method == "GET" and textual:
+        if method == "GET" and (textual or wanted):
             while len(data) <= self.max_bytes:
                 if time.monotonic() > deadline:
                     raise Blocked("TIMEOUT", "the response took too long")
@@ -126,7 +129,8 @@ class Gateway:
                 data, truncated = data[: self.max_bytes], True
         charset = response.headers.get_content_charset() or "utf-8"
         body = data.decode(charset, "replace") if textual and method == "GET" else None
-        return Response(url, response.status, content_type, body, truncated, len(data), redirects, address)
+        return Response(url, response.status, content_type, body, truncated, len(data), redirects, address,
+                        data if wanted else b"")
 
 
 # ----------------------------------------------------------------------

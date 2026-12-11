@@ -29,9 +29,10 @@ class SightComponent(AbstractComponent):
     name = "Sight"
     hang_timeout = 300.0
 
-    def __init__(self, library_root: Path, drawings: Path, vision=None, eyes=None):
+    def __init__(self, library_root: Path, drawings: Path, vision=None, eyes=None, keep_from: Path | None = None):
         super().__init__()
         self.library_root, self.drawings = Path(library_root), Path(drawings)
+        self.keep_from = Path(keep_from) if keep_from else None  # M34: photos the web component downloaded
         self.vision, self.eyes = vision, eyes  # VisionKit (reflex) and VisionModel (understanding)
         self.library: ImageLibrary | None = None
         self._seq = threading.Lock()
@@ -50,6 +51,12 @@ class SightComponent(AbstractComponent):
         dmz.capability("Sight.Render", Schema.struct(commands=str, name=Schema(str, optional=True)),
                        "Turn drawing commands into a picture among Aether's drawings", Risk.LOW)
         dmz.capability("Sight.Stats", None, "What the image library holds", Risk.LOW)
+        if self.keep_from is not None:
+            dmz.capability("Sight.Keep", Schema.struct(
+                # 'about', not 'description': that is Schema.struct's own argument
+                path=str, title=str, about=Schema(str, optional=True), source=Schema(str, optional=True),
+                license=Schema(str, optional=True), url=Schema(str, optional=True)),
+                "Take a downloaded photo (only from the web component's folder) into the image library", Risk.LOW)
 
     def on_initialize(self):
         self.library = ImageLibrary(self.library_root)
@@ -64,6 +71,20 @@ class SightComponent(AbstractComponent):
     def on_stop(self):
         if self.library is not None:
             self.library.close()
+
+    def _keep(self, params):
+        path = Path(params["path"]).resolve()
+        if path.parent != self.keep_from.resolve() or not path.is_file():
+            return self.reject("PATH", "only photos the web component downloaded may be kept")
+        try:
+            new = self.library.add(path, str(params["title"])[:300], str(params.get("about") or "")[:2000],
+                                   str(params.get("source") or "")[:60], str(params.get("license") or "")[:200],
+                                   str(params.get("url") or "")[:500])
+        finally:
+            path.unlink(missing_ok=True)
+        if new is None:
+            return self.reject("DUPLICATE", "that photo is already in the library")
+        return Result.completed(source=self.name, value=self.library.get(new))
 
     def _path(self, params) -> tuple[Path, dict | None]:
         if params.get("id") is not None:
@@ -81,6 +102,8 @@ class SightComponent(AbstractComponent):
         if name == "Sight.Pick":
             entry = self.library.pick(query=str(params.get("about") or ""))
             return Result.completed(source=self.name, value=entry) if entry else self.reject("NOT_FOUND", "nothing new")
+        if name == "Sight.Keep" and self.keep_from is not None:
+            return self._keep(params)
         if name == "Sight.Stats":
             return Result.completed(source=self.name, value=self.library.stats())
         if name == "Sight.Render":

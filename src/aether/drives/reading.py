@@ -223,7 +223,7 @@ class ReadingMixin:
             return None
         return hits[int(pick.group(1)) - 1] if 1 <= int(pick.group(1)) <= len(hits) else hits[0]
 
-    arxiv_share = 0.4
+    arxiv_share, sep_share = 0.35, 0.25
     WEB_WHY = ("my own question", "my reading goal", "my goal", "what we talked about")
 
     def _from_web(self, why: str, topic: str) -> dict | None:
@@ -233,23 +233,24 @@ class ReadingMixin:
         query = getattr(self, "_query", "") or topic[:80]
         lang = "zh" if re.search(r"[\u4e00-\u9fff]", query) else "en"
         read = {r["id"] for r in self.inner["readings"]}
-        # M33: an English question sometimes goes to arXiv first, for something newer and deeper
-        searches = ([{"query": query, "site": "arxiv"}] if lang == "en" and self.rng.random() < self.arxiv_share
-                    else []) + [{"query": query, "lang": lang}]
-        hits = []
-        for search in searches:
+        # M33/M34: an English question sometimes goes to arXiv or the Stanford Encyclopedia first, for something
+        # newer or deeper; then the encyclopedia. A source whose finds the model turns down hands on to the next.
+        roll, first = self.rng.random(), []
+        if lang == "en" and roll < self.arxiv_share:
+            first = [{"query": query, "site": "arxiv"}]
+        elif lang == "en" and roll < self.arxiv_share + self.sep_share:
+            first = [{"query": query, "site": "sep"}]
+        for search in first + [{"query": query, "lang": lang}]:
             found = self.request("Web.Search", search).wait(40)
             hits = [dict(h, id=f"web:{h['ref']}") for h in (found.value or [])] if found.ok else []
             hits = [h for h in hits if h["id"] not in read]
-            if hits:
-                break
-        if not hits:
-            return None
-        pick = self._choose(topic, [dict(h, lang=h["lang"]) for h in hits])
-        if pick is None:
-            return None
-        result = self.request("Web.Read", {"ref": pick["ref"]}).wait(40)
-        return result.value if result.ok else None
+            pick = self._choose(topic, hits) if hits else None
+            if pick is None:
+                continue
+            result = self.request("Web.Read", {"ref": pick["ref"]}).wait(40)
+            if result.ok:
+                return result.value
+        return None
 
     def read_something(self) -> dict | None:
         why, topic = self._topic()

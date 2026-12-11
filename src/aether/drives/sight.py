@@ -124,9 +124,21 @@ class SightMixin:
 
     # ------------------------------------------------------------------ looking
 
+    nature_share = 0.3
+
+    def _nature_photo(self) -> dict | None:
+        """M34: sometimes a real living thing seen near its place (iNaturalist), kept into the library."""
+        if self.rng.random() >= self.nature_share or not (self._can("Web.Nature") and self._can("Sight.Keep")):
+            return None
+        photo = self._value("Web.Nature", None, 60)
+        if not photo:
+            return None
+        keep = {k: photo[k] for k in ("path", "title", "source", "license", "url")}
+        return self._value("Sight.Keep", {**keep, "about": photo["description"]}, 60)
+
     def look_at_something(self) -> dict | None:
         self.inner["last_action"]["look"] = self.clock()
-        entry = self._value("Sight.Pick")
+        entry = self._nature_photo() or self._value("Sight.Pick")
         if not entry:
             return None
         reflex = self._value("Sight.Look", {"id": entry["id"]}, 60) or {}

@@ -4,6 +4,9 @@ Whatever Aether reads, looks at, draws, makes or tries out waits in ``inner["to_
 the ``map`` step hands up to ``map_batch`` of them to the model at once, which names their concepts and the
 links between them (``MAP_PROMPT``), and they go onto the map (``Knowledge.Add``). One model call per sleep,
 none while awake. Without the Knowledge component, nothing waits and the step is skipped.
+
+M34: with the web, each map step also looks one of the new concepts up on Wikidata and puts what Wikidata
+says of it onto the map as links (kind "wikidata"), so the map holds checked facts beside its own readings.
 """
 
 from __future__ import annotations
@@ -58,4 +61,35 @@ class KnowingMixin:
                 added["concepts"] += result.value.get("concepts", 0)
                 added["links"] += result.value.get("links", 0)
         self.inner["to_map"] = self.inner["to_map"][len(batch):]  # a reply with nothing usable is not retried
+        if added["concepts"]:
+            added["facts"] = self._check_facts([(n, batch[i - 1]["title"]) for i, names in concepts.items()
+                                                if 1 <= i <= len(batch) for n in names])
         return added
+
+    def _check_facts(self, met: list[tuple[str, str]]) -> int:
+        """M34: one concept met today, looked up on Wikidata; its facts go onto the map. How many links."""
+        if not self._can("Web.Search"):
+            return 0
+        checked = self.inner.setdefault("facts_checked", [])
+        fresh = [(n, t) for n, t in met if key_of(n) not in checked]
+        if not fresh:
+            return 0
+        name, title = fresh[0]
+        self.inner["facts_checked"] = (checked + [key_of(name)])[-300:]
+        english = re.search(r"\(([A-Za-z][^()]{1,60})\)", name)
+        query = english.group(1) if english else re.sub(r"\s*\(.*?\)", "", name)
+        lang = "zh" if re.search(r"[\u4e00-\u9fff]", query) else "en"
+        found = self.request("Web.Search", {"query": query, "site": "wikidata", "lang": lang}).wait(40)
+        hits = list(found.value or []) if getattr(found, "ok", False) else []
+        pick = self._choose(f"{name}, as met in «{title}»", hits) if hits else None
+        if not pick:
+            return 0
+        page = self.request("Web.Read", {"ref": pick["ref"]}).wait(40)
+        facts = (page.value or {}).get("facts") if getattr(page, "ok", False) else None
+        links = [[name, p, v] for p, v in facts or []
+                 if v and not re.fullmatch(r"[-+\d\s.:,/]+(BCE)?", v) and key_of(v) != key_of(name)][:10]
+        if not links:
+            return 0
+        result = self.request("Knowledge.Add", {"kind": "wikidata", "title": page.value["title"][:160],
+                                                "concepts": [name], "links": links}).wait(30)
+        return result.value.get("links", 0) if getattr(result, "ok", False) else 0

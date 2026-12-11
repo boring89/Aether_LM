@@ -204,6 +204,7 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Web.Search")
         .allow("Drives", Operation.EXEC, "Web.Read")
         .allow("Drives", Operation.EXEC, "Web.Weather")  # M33: a fixed place, no words from the model
+        .allow("Drives", Operation.EXEC, "Web.Nature")   # M34: a photo seen near that place, for Sight.Keep
         .allow("User", Operation.EXEC, "Web.*")
         .allow("User", Operation.EXEC, "Knowledge.*")
         .allow("AetherLM", Operation.EXEC, "Knowledge.About")
@@ -483,13 +484,17 @@ class Application:
             components.append(self.library)
 
         self.sight = self.garden = None
+        if web is None:  # M32: off unless AETHER_WEB=1 (decided here: sight keeps the photos it downloads)
+            web = settings.WEB and data_dir != ":memory:"
+        nature = ((Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR) / "web" / "nature"
+                  if web else None)
         if sight is None:  # M28: off unless AETHER_SIGHT=1
             sight = settings.SIGHT and data_dir != ":memory:"
         if sight:
             from aether.sight.component import GardenComponent, SightComponent
             base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
             images = base / "images" if data_dir not in (None, ":memory:") else settings.IMAGES_DIR
-            self.sight = SightComponent(images, base / "drawings")
+            self.sight = SightComponent(images, base / "drawings", keep_from=nature)
             self.garden = GardenComponent(base / "mind" / "garden.json")
             components += [self.sight, self.garden]
 
@@ -504,13 +509,12 @@ class Application:
             components.append(self.hearing)
 
         self.web = None
-        if web is None:  # M32: off unless AETHER_WEB=1
-            web = settings.WEB and data_dir != ":memory:"
         if web:
             from aether.web import WebComponent
             base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
             self.web = WebComponent(base / "web" / "log.jsonl", daily=settings.WEB_DAILY,
-                                    place=(settings.WEATHER_PLACE, settings.WEATHER_LAT, settings.WEATHER_LON))
+                                    place=(settings.WEATHER_PLACE, settings.WEATHER_LAT, settings.WEATHER_LON),
+                                    nature_dir=nature if self.sight is not None else None)
             components.append(self.web)
 
         self.knowledge = None
