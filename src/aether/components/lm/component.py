@@ -20,6 +20,8 @@ MEMORY_SEARCH = "Memory.Search"
 MIND_ROUTE = "Mind.Route"
 IDENTITY_WHO = "Identity.Who"
 IDENTITY_SEARCH = "Identity.Search"
+DRIVES_PROGRAM = "Drives.Program"
+PROGRAM = re.compile(r"程式|程序|代碼|代码|program|\bcode\b", re.I)
 # "you said / you mentioned…": what Aether said itself is looked up in its conversation log (12-10)
 SAID = re.compile(r"你.{0,8}(說過|說的|提到|提過|講過|寫過|回我|告訴我)|\byou (said|mentioned|told|wrote|claimed)\b", re.I)
 SIM_REHEARSE = "Sim.Rehearse"
@@ -388,7 +390,20 @@ class AetherLM(AbstractComponent):
                 parts.append("What you yourself said earlier about this, from your conversation log: "
                              + " | ".join(f"«{s}»" for s in said)
                              + ". It is what you really said; do not deny it, even if you do not remember it.")
+        program = self._program_about(asked) if PROGRAM.search(asked) else None
+        if program:
+            parts.append(f"The program you are asked about, exactly as you wrote it ({program['file']}, "
+                         f"«{program['what']}», after reading «{program['reading']}»):\n```python\n{program['code']}\n```"
+                         f"\nWhat it really printed:\n```\n{program['output']}\n```\nDescribe only what this code does "
+                         "and what it printed. Do not say it does more, and never show other code as if it were this one.")
         return "\n\n".join(parts)
+
+    def _program_about(self, text: str) -> dict | None:
+        if not self._allowed(DRIVES_PROGRAM):
+            return None
+        ticket = self.request(DRIVES_PROGRAM, {"query": text})
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        return result.value if result.ok and isinstance(result.value, dict) else None
 
     def _noted_titles(self, text: str) -> list[str]:
         """Titles from the reading notes that long-term memory finds for ``text`` (by meaning)."""

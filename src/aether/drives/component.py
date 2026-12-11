@@ -192,6 +192,8 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         dmz.event(WROTE, Schema.struct(kind=str, title=str), "Aether wrote its weekly essay or a letter")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
+        dmz.capability("Drives.Program", Schema.struct(query=Schema(str, description="Which program, in words")),
+                       "One of Aether's own programs as it really wrote it: its code and its output", Risk.LOW)
         dmz.event(MOOD, Schema.struct(label=str, valence=float, arousal=float), "Aether's mood changed")
         dmz.event(NOTE, Schema.struct(text=str), "Something Aether wants to tell the user when they are back")
         dmz.event(LESSON, Schema.struct(text=str), "A lesson Aether drew from a surprise")
@@ -551,7 +553,26 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             return Result.completed(source=self.name, value={"asleep": True})
         if name == "Drives.Reflect":
             return Result.completed(source=self.name, value={"lessons": self.reflect()})
+        if name == "Drives.Program":
+            return Result.completed(source=self.name, value=self.program_about(str(params.get("query") or "")))
         return super().on_request(name, params)
+
+    def program_about(self, query: str) -> dict | None:
+        """The program ``query`` names (by the words of its title or its file), else the newest one. 12-11: asked
+        about its f-block program, chat described rules and pasted code the program never had."""
+        makes = [m for m in self.inner.get("makes") or [] if m.get("code")]
+        if not makes:
+            return None
+        asked = query.lower()
+        def hits(make):
+            words = re.findall(r"[a-z0-9]{3,}", str(make.get("what", "")).lower())
+            return (sum(word in asked for word in words) / max(1, len(words))
+                    + (1 if make.get("file") and make["file"].lower() in asked else 0))
+        best = max(reversed(makes), key=hits)  # the newest among equals
+        if not hits(best):
+            best = makes[-1]
+        return {"what": best.get("what", ""), "file": best.get("file", ""), "reading": best.get("reading", ""),
+                "ok": bool(best.get("ok")), "code": best["code"][:2500], "output": str(best.get("output", ""))[-500:]}
 
     def _emit(self, name: str, value: dict) -> None:
         try:

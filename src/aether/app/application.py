@@ -212,6 +212,7 @@ def default_policy() -> Policy:
         .allow("User", Operation.EXEC, "Drives.*")
         .allow("User", Operation.READ, "Drives.Note")
         .allow("AetherLM", Operation.EXEC, "Drives.Status")
+        .allow("AetherLM", Operation.EXEC, "Drives.Program")  # 12-11: its real code, before it talks about it
         # self-maintenance (M15): chat may look and snapshot; a rollback is HIGH risk and asks the user
         .allow("AetherLM", Operation.EXEC, "Maintenance.*")
         .allow("User", Operation.EXEC, "Maintenance.*")

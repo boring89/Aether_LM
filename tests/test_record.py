@@ -55,6 +55,7 @@ class OnRecordTest(unittest.TestCase):
         stub._record_about.return_value = []
         stub._allowed.return_value = True
         stub._said_about.return_value = list(said)
+        stub._program_about.return_value = None
         stub._noted_titles = lambda text: AetherLM._noted_titles(stub, text)
 
         def request(name, params):
@@ -89,6 +90,35 @@ class OnRecordTest(unittest.TestCase):
         conn.executemany("insert into messages (role, content) values (?, ?)",
                          [("user", "比較一下"), ("assistant", "加速比達到了 3200 多倍！"), ("user", "你說 3200 倍？")])
         self.assertEqual(AetherLM._said_about(stub, "你說 3200 倍"), ["加速比達到了 3200 多倍！"])
+
+
+    def test_asked_about_a_program_it_sees_the_real_code(self):
+        """12-11: asked about its f-block program, it said the program derived electron configurations and pasted
+        code it never wrote; the real one only printed "Unknown"."""
+        stub = self.lm()
+        stub._program_about.return_value = {"what": "f-block Element Explorer", "file": "m16.py", "reading": "Lanthanides",
+                                            "ok": True, "code": "print('Unknown')", "output": "58 Unknown"}
+        said = AetherLM._on_record(stub, "[Claude, a visitor and not your user, says:] 你的程式排出來的結果一樣嗎？")
+        self.assertIn("print('Unknown')", said)
+        self.assertIn("58 Unknown", said)
+        self.assertIn("never show other code", said)
+        stub._program_about.assert_called_once()
+        stub._program_about.reset_mock()
+        AetherLM._on_record(stub, "今天天氣很好。")
+        stub._program_about.assert_not_called()
+
+
+class ProgramAboutTest(unittest.TestCase):
+    def test_by_title_else_the_newest(self):
+        from aether.drives.component import Drives
+        stub = mock.Mock(inner={"makes": [
+            {"what": "Lanthanide Hardness Trend", "file": "m14.py", "code": "a", "output": "x"},
+            {"what": "Note without code", "file": "m15.py"},
+            {"what": "f-block Element Explorer", "file": "m16.py", "code": "b", "output": "y", "ok": True}]})
+        self.assertEqual(Drives.program_about(stub, "the lanthanide hardness program")["file"], "m14.py")
+        self.assertEqual(Drives.program_about(stub, "m14.py")["file"], "m14.py")
+        self.assertEqual(Drives.program_about(stub, "你的程式怎麼樣")["file"], "m16.py")
+        self.assertIsNone(Drives.program_about(mock.Mock(inner={"makes": []}), "x"))
 
 
 class VisitorReadingsTest(unittest.TestCase):
