@@ -102,6 +102,7 @@ class OnRecordTest(unittest.TestCase):
         self.assertIn("print('Unknown')", said)
         self.assertIn("58 Unknown", said)
         self.assertIn("never show other code", said)
+        self.assertIn("instead of agreeing", said)  # 12-11 14:10: it gave in to a wrong correction
         stub._program_about.assert_called_once()
         stub._program_about.reset_mock()
         AetherLM._on_record(stub, "今天天氣很好。")

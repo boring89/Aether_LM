@@ -395,7 +395,9 @@ class AetherLM(AbstractComponent):
             parts.append(f"The program you are asked about, exactly as you wrote it ({program['file']}, "
                          f"«{program['what']}», after reading «{program['reading']}»):\n```python\n{program['code']}\n```"
                          f"\nWhat it really printed:\n```\n{program['output']}\n```\nDescribe only what this code does "
-                         "and what it printed. Do not say it does more, and never show other code as if it were this one.")
+                         "and what it printed. Do not say it does more, and never show other code as if it were this one. "
+                         "This code is the truth about the program: if someone describes it differently, say "
+                         "kindly what the code really does instead of agreeing.")
         return "\n\n".join(parts)
 
     def _program_about(self, text: str) -> dict | None:

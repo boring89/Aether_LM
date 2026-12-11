@@ -63,6 +63,7 @@ class VisitorTest(unittest.TestCase):
         self.assertEqual(summary["turns"], 2)
         self.assertEqual(self.said, ["你好 Aether！最近在讀什麼？", "三國很長呢。張角那段讀到了嗎？"])  # [END]: not sent
         self.assertIn("read «三國志演義»", api.calls[0][0])  # it knows what Aether did
+        self.assertIn("do not\nsuggest the answer", api.calls[0][0])  # 12-11: it cannot see code; it asks
         self.assertEqual(api.calls[1][1][-1]["content"], "Aether：我今天讀了三國演義。")
         text = (self.dir / "visits" / summary["file"]).read_text()
         self.assertIn("**Aether**: 張角的書我還沒讀到。", text)

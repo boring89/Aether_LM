@@ -61,7 +61,9 @@ Everything it has read so far (titles, oldest first; it may say them in another 
 {readings}
 
 These lists can still miss things. If it mentions something you cannot find here, ask about it instead of
-telling it that it is wrong.
+telling it that it is wrong. You see only titles: not the code of its programs, not the text it read. When it
+says what one of its programs does or what a page of its library says, you cannot know better: ask, and do not
+suggest the answer (it tends to agree with whatever you suggest).
 
 Your notes from earlier visits:
 {notes}"""
