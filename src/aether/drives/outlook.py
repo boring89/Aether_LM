@@ -73,9 +73,14 @@ class OutlookMixin:
         row("muse", last.get("muse", 0.0) + self.muse_every, "" if waiting else "nothing incubating yet")
         # M28: the garden, pictures, drawing (only when their components are on)
         for what, every, capability in (("tend", self.tend_every, "Garden.Visit"), ("look", self.look_every, "Sight.Pick"),
-                                        ("draw", self.draw_every, "Sight.Render")):
+                                        ("draw", self.draw_every, "Sight.Render"),
+                                        ("listen", self.listen_every, "Hearing.Pick"),  # M31
+                                        ("compose", self.compose_every, "Hearing.Compose")):
             if self._can(capability):
                 row(what, last.get(what, 0.0) + every)
+        # M31: the physics lab
+        if self.lab_on:
+            row("experiment", last.get("experiment", 0.0) + self.experiment_every)
         # writing
         since_letter = max(last.get("letter", 0.0), self.inner["last_user"])
         row("letter", last.get("letter", 0.0) + self.letter_every,

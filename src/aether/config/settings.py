@@ -70,6 +70,14 @@ VISION_BIN = Path(os.environ.get("AETHER_VISION_BIN", DATA_DIR / "bin" / "aether
 # M28: pictures, drawing and the garden. Built, but off until the user turns it on (AETHER_SIGHT=1).
 SIGHT = os.environ.get("AETHER_SIGHT", "0").lower() in ("1", "true", "yes")
 IMAGES_DIR = Path(os.environ.get("AETHER_IMAGES_DIR", DATA_DIR / "images"))
+# M31: the knowledge map (concepts and links of what Aether met, sorted in its sleep). On by the user's word.
+KNOWLEDGE = os.environ.get("AETHER_KNOWLEDGE", "1").lower() in ("1", "true", "yes")
+# M31: hearing (a sound library, Apple's SoundAnalysis) and composing tunes. Off until the library is in.
+HEARING = os.environ.get("AETHER_HEARING", "0").lower() in ("1", "true", "yes")
+SOUNDS_DIR = Path(os.environ.get("AETHER_SOUNDS_DIR", DATA_DIR / "sounds"))
+HEARING_BIN = Path(os.environ.get("AETHER_HEARING_BIN", DATA_DIR / "bin" / "aether-hearing"))
+# M31: the physics lab (a simulated world; the model only chooses settings). On by the user's word.
+LAB = os.environ.get("AETHER_LAB", "1").lower() in ("1", "true", "yes")
 # 12-09: a toolbox of Aether's own modules, kept across the workshop's fresh boots, each with its own tests.
 # Built, off until the user's agreed date (AETHER_CRAFT=1).
 CRAFT = os.environ.get("AETHER_CRAFT", "0").lower() in ("1", "true", "yes")

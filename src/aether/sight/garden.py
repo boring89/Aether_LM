@@ -8,11 +8,17 @@ seed sows its neighbours.
 
 Aether visits (``state``, and a picture: ``drawing``), and may do up to three things a visit: ``plant``,
 ``water``, ``weed`` or ``harvest`` a bed. Nothing here calls a model.
+
+Seasons (M31): the real date of each step gives the season (a temperate northern garden) and the length of
+the day (at ``LATITUDE``). The season weighs the weather (wet springs, dry summers, frosts in winter), and
+plants grow slower in autumn and at half speed in winter; a frost keeps seeds from coming up and nips
+seedlings.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -21,7 +27,24 @@ COLS, ROWS = 6, 4
 STEP = 6 * 3600.0
 STAGES = ("empty", "seed", "sprout", "flowering", "seeding", "dead")
 SPECIES = {"sunflower": "#e8b923", "poppy": "#d7263d", "lavender": "#8e6cc4", "bean": "#4a9d3f"}
-WEATHER = ("sunny", "cloudy", "rain", "dry wind")
+WEATHER = ("sunny", "cloudy", "rain", "dry wind", "frost")
+LATITUDE = 35.0
+SEASON_WEATHER = {"spring": (3, 3, 4, 1, 0), "summer": (6, 2, 2, 3, 0), "autumn": (3, 4, 3, 2, 0),
+                  "winter": (2, 4, 2, 1, 3)}
+SEASON_GROWTH = {"spring": 1.0, "summer": 1.0, "autumn": 0.8, "winter": 0.5}
+
+
+def season_at(t: float) -> str:
+    month = time.localtime(t).tm_mon
+    return ("winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn",
+            "autumn", "winter")[month - 1]
+
+
+def daylight_at(t: float, latitude: float = LATITUDE) -> float:
+    """Hours from sunrise to sunset on the day of ``t``."""
+    declination = math.radians(23.44) * math.sin(2 * math.pi * (284 + time.localtime(t).tm_yday) / 365)
+    x = max(-1.0, min(1.0, -math.tan(math.radians(latitude)) * math.tan(declination)))
+    return round(2 * math.degrees(math.acos(x)) / 15, 1)
 ACTIONS = ("plant", "water", "weed", "harvest")
 
 
@@ -66,9 +89,16 @@ class Garden:
         step = self.state["steps"] = self.state["steps"] + 1
         rng = self._rng(step)
         notes: list[str] = []
+        when = self.state["started"] + step * STEP
+        season = season_at(when)
+        if season != self.state.get("season"):
+            if self.state.get("season"):
+                notes.append(f"day {step // 4}: {season} came")
+            self.state["season"] = season
         if step % 4 == 0:  # a new day's weather
             previous = self.state["weather"]
-            weather = previous if rng.random() < 0.55 else rng.choice(WEATHER)
+            weather = previous if rng.random() < 0.55 and SEASON_WEATHER[season][WEATHER.index(previous)] else \
+                rng.choices(WEATHER, SEASON_WEATHER[season])[0]
             self.state["weather"] = weather
             if weather != previous:
                 notes.append(f"day {step // 4}: the weather turned {weather}")
@@ -76,22 +106,27 @@ class Garden:
         beds = self.state["beds"]
         for index, bed in enumerate(beds):
             bed["water"] = min(1.0, max(0.0, bed["water"] + {"rain": 0.15, "cloudy": -0.02, "sunny": -0.05,
-                                                                 "dry wind": -0.1}[weather]))
+                                                                 "dry wind": -0.1, "frost": -0.01}[weather]))
             bed["weeds"] = min(1.0, bed["weeds"] + rng.uniform(0.0, 0.035) + (0.01 if weather == "rain" else 0.0))
             if bed["stage"] in ("empty", "dead"):
                 continue
             thirst, choked = bed["water"] < 0.15, bed["weeds"] > 0.7
             drowned = bed["water"] > 0.95 and weather == "rain" and bed["stage"] in ("seed", "sprout")
-            stress = (0.12 if thirst else 0.0) + (0.06 if choked else 0.0) + (0.04 if drowned else 0.0)
+            frozen = weather == "frost" and bed["stage"] in ("seed", "sprout")
+            stress = (0.12 if thirst else 0.0) + (0.06 if choked else 0.0) + (0.04 if drowned else 0.0) \
+                + (0.03 if frozen else 0.0)
             bed["health"] = round(min(1.0, max(0.0, bed["health"] - stress + (0.08 if not stress else 0.0))), 3)
             if bed["health"] <= 0.0:
                 bed["stage"] = "dead"
-                cause = "of thirst" if thirst else "among the weeds" if choked else "in waterlogged soil"
+                cause = ("of thirst" if thirst else "among the weeds" if choked else "in the frost" if frozen
+                         else "in waterlogged soil")
                 notes.append(f"bed {index} ({bed['species']}) died {cause}")
                 continue
+            if rng.random() >= SEASON_GROWTH[season]:
+                continue  # it rests this step (autumn, winter)
             bed["age"] += 1
             stage = bed["stage"]
-            if stage == "seed" and bed["age"] >= 3 and bed["water"] > 0.2:
+            if stage == "seed" and bed["age"] >= 3 and bed["water"] > 0.2 and weather != "frost":
                 bed["stage"] = "sprout"
                 notes.append(f"bed {index}: the {bed['species']} came up")
             elif stage == "sprout" and bed["age"] >= 10 and bed["health"] > 0.5:
@@ -161,7 +196,9 @@ class Garden:
                 counts[key] = counts.get(key, 0) + 1
         needs = [i for i, b in enumerate(beds) if b["stage"] not in ("empty", "dead")
                  and (b["water"] < 0.25 or b["weeds"] > 0.5)]
-        return {"day": self.state["steps"] // 4, "weather": self.state["weather"], "plants": counts,
+        now = self.state["started"] + self.state["steps"] * STEP
+        return {"day": self.state["steps"] // 4, "weather": self.state["weather"], "season": season_at(now),
+                "daylight": daylight_at(now), "plants": counts,
                 "harvested": self.state["harvested"],
                 "beds": [{"bed": i, "stage": b["stage"], "species": b["species"], "water": round(b["water"], 2),
                           "weeds": round(b["weeds"], 2), "health": round(b["health"], 2)}
@@ -170,7 +207,7 @@ class Garden:
 
     def drawing(self) -> str:
         """The garden as drawing commands for ``Sight.Render`` (600×400)."""
-        sky = {"sunny": "#9fd3f2", "cloudy": "#b8c2cc", "rain": "#7d8a99", "dry wind": "#e6d3a3"}
+        sky = {"sunny": "#9fd3f2", "cloudy": "#b8c2cc", "rain": "#7d8a99", "dry wind": "#e6d3a3", "frost": "#dfe9f3"}
         lines = [f"@bg {sky[self.state['weather']]}", "@rect 0 120 600 280 #7a5230"]
         if self.state["weather"] == "sunny":
             lines.append("@circle 540 50 28 #ffd23f")
@@ -191,7 +228,8 @@ class Garden:
                           f"{colour if b['stage'] == 'flowering' else '#8d6e63'}"]
             elif b["stage"] == "dead":
                 lines.append(f"@line {x - 10} {y + 20} {x + 8} {y - 4} 3 #6d5d4b")
-        lines.append(f"@text 12 12 20 #222222 day {self.state['steps'] // 4}, {self.state['weather']}")
+        season = season_at(self.state["started"] + self.state["steps"] * STEP)
+        lines.append(f"@text 12 12 20 #222222 day {self.state['steps'] // 4}, {season}, {self.state['weather']}")
         return "\n".join(lines)
 
     def save(self) -> None:

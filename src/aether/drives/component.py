@@ -44,6 +44,10 @@ from typing import Callable
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
+from .knowing import KnowingMixin
+from .lab import LabMixin
+from .hearing import HearingMixin
+from .memoir import MemoirMixin
 from .making import MADE, MakingMixin
 from .outlook import OutlookMixin
 from .play import PLAYED, PlayMixin
@@ -128,7 +132,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
-             SubconsciousMixin, OutlookMixin,
+             SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin,
              AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
@@ -168,7 +172,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       "makes": [], "make_seq": 0,
                       # M30: play, quizzes, writing
                       "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
-                      "talk": [], "subconscious": None}
+                      "talk": [], "subconscious": None,
+                      # M31: what waits for the knowledge map; what it is looking at (for the dashboard)
+                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": []}
         self._load()
         self.needs: dict = {}
         self.mood: dict = {}
@@ -413,12 +419,21 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         elif self.should_draw(away):
             if self.draw_something():
                 done.append("draw")
+        elif self.should_listen(away):  # M31, only with AETHER_HEARING=1
+            if self.listen_to_something():
+                done.append("listen")
+        elif self.should_compose(away):
+            if self.compose_something():
+                done.append("compose")
         elif self.should_read(away):
             if self.read_something():
                 done.append("reading")
         elif self.should_play(away):
             if self.play_something():
                 done.append("play")
+        elif self.should_experiment(away):  # M31: when nothing else is due
+            if self.experiment():
+                done.append("experiment")
         if self.pursue() and "goal" not in done:
             done.append("goal")
         return done
@@ -506,6 +521,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                 + (f"Lately you read «{self.inner['readings'][-1]['title']}» and noted: "
                    f"{self.inner['readings'][-1]['note'][:200]} "
                    if self.inner["readings"] and self.clock() - self.inner["readings"][-1]["time"] < 12 * 3600 else "")
+                + (f"Your life story so far, as you wrote it: {self.inner['memoir']['precis']} "
+                   if (self.inner.get("memoir") or {}).get("precis") else "")
+                + self.when_now() + " "
                 + "Let this colour your tone a little, never your honesty, and mention it only if asked or relevant. "
                 + NATURE)
 

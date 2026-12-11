@@ -14,9 +14,10 @@ from aether.components.lm.base import ModelReply
 from aether.perception.vision import VisionKit
 from aether.security import Budgets
 from aether.sight.component import GardenComponent, SightComponent
-from aether.sight.garden import STEP, Garden
+from aether.sight.garden import STEP, Garden, daylight_at, season_at
 from aether.sight.library import ImageLibrary
 
+SUMMER, WINTER = 1782864000.0, 1798761600.0  # 2026-07-01 and 2027-01-01, local time near enough
 PICTURES = sorted(glob.glob("/Library/User Pictures/Animals/*.heic"))
 
 
@@ -42,13 +43,36 @@ class GardenTest(unittest.TestCase):
 
     def test_what_is_done_today_shows_days_later(self):
         left, tended = Clock(), Clock()
+        left.t = tended.t = SUMMER  # M31: in a winter a garden left alone dries slower
         g1, g2 = Garden(None, clock=left), Garden(None, clock=tended)
         self.run_days(g1, left, 14, tend=False)
         self.run_days(g2, tended, 14, tend=True)
         alive = lambda g: sum(b["stage"] not in ("empty", "dead") for b in g.state["beds"])  # noqa: E731
-        self.assertEqual(alive(g1), 0)  # left alone, it died
+        self.assertLessEqual(alive(g1), 1)  # left alone, it (all but) died: a self-sown one may still be dying
+        self.assertGreater(alive(g2), alive(g1))
         self.assertGreater(g2.state["harvested"], 0)
         self.assertTrue(any("sowed itself" in e or "Aether" in e for e in g2.state["events"]))
+
+    def test_the_seasons_follow_the_real_date(self):
+        self.assertEqual((season_at(SUMMER), season_at(WINTER)), ("summer", "winter"))
+        self.assertGreater(daylight_at(SUMMER), 14.0)  # at 35°N: about 14.5 h in midsummer, 9.6 h in midwinter
+        self.assertLess(daylight_at(WINTER), 10.0)
+        grown = {}
+        for name, start in (("summer", SUMMER), ("winter", WINTER)):
+            clock = Clock()
+            clock.t = start
+            g = Garden(None, clock=clock)
+            weathers = []
+            for _ in range(40):
+                clock.t += STEP
+                g.advance()
+                weathers.append(g.state["weather"])
+                for i in range(len(g.state["beds"])):
+                    g.state["beds"][i]["water"], g.state["beds"][i]["weeds"] = 0.6, 0.0  # well kept
+            grown[name] = sum(b["age"] for b in g.state["beds"] if b["species"])
+            self.assertEqual(g.describe()["season"], name)
+            self.assertEqual("frost" in weathers, name == "winter")
+        self.assertLess(grown["winter"], 0.8 * grown["summer"])  # it grows slower in winter
 
     def test_it_keeps_its_history_and_refuses_nonsense(self):
         tmp = Path(tempfile.mkdtemp())

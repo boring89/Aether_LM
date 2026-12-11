@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from aether.config import settings  # noqa: E402
+from aether.sight.garden import daylight_at, season_at  # noqa: E402
 
 DATA = Path(settings.DATA_DIR)
 DRIVES = DATA / "mind" / "drives.json"
@@ -32,6 +33,11 @@ LIFELOG = DATA / "identity" / "lifelog.jsonl"
 IMAGES = Path(settings.IMAGES_DIR)
 DRAWINGS = DATA / "drawings"
 DRAWING_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.png$")
+SOUNDS = Path(settings.SOUNDS_DIR)
+MUSIC = DATA / "music"
+TUNE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.(m4a|wav|abc)$")
+KINDS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+         ".abc": "text/plain; charset=utf-8"}
 
 _last: dict[Path, object] = {}
 
@@ -188,6 +194,74 @@ def cli() -> dict:
     return value
 
 
+def sound(sound_id: int) -> dict | None:
+    """A sound of the library (M31), read-only."""
+    try:
+        conn = sqlite3.connect(f"file:{SOUNDS / 'catalogue.db'}?mode=ro", uri=True, timeout=2)
+        try:
+            row = conn.execute("SELECT id, file, title, description, source, license, duration FROM sounds WHERE id = ?",
+                               (int(sound_id),)).fetchone()
+            count = conn.execute("SELECT count(*), count(heard) FROM sounds").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    keys = ("id", "file", "title", "description", "source", "license", "duration")
+    return {**dict(zip(keys, row)), "library": count[0], "heard_of": count[1]}
+
+
+def knowledge() -> dict | None:
+    """The best-connected part of the knowledge map (M31), opened read-only."""
+    path = DATA / "mind" / "knowledge.db"
+    if not path.exists():
+        return None
+    from aether.knowledge.store import KnowledgeMap
+    try:
+        known = KnowledgeMap(path, readonly=True)
+        try:
+            return {**known.graph(70), **known.stats()}
+        finally:
+            known.close()
+    except sqlite3.Error:
+        return None
+
+
+def memoir(drives: dict) -> dict:
+    """Its life story (M31): the précis and the chapters as written."""
+    path = DATA / "notebook" / "自傳.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    memo = drives.get("memoir") or {}
+    return {"precis": memo.get("precis", ""), "chapters": memo.get("chapters", 0), "text": text[-20000:]}
+
+
+def hearing(drives: dict) -> dict:
+    heard = dict(drives.get("hearing") or {})
+    if heard.get("id") is not None:
+        heard["sound"] = sound(heard["id"])
+    library = None
+    try:
+        conn = sqlite3.connect(f"file:{SOUNDS / 'catalogue.db'}?mode=ro", uri=True, timeout=2)
+        try:
+            library = conn.execute("SELECT count(*), count(heard) FROM sounds").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return {"now": heard, "tunes": (drives.get("tunes") or [])[-10:][::-1],
+            "library": {"sounds": library[0], "heard": library[1]} if library else None}
+
+
+def lab(drives: dict) -> dict:
+    notebook = drives.get("lab") or {}
+    return {"count": notebook.get("count", 0), "found": (notebook.get("found") or [])[-8:][::-1],
+            "error": notebook.get("error") or []}
+
+
 def state() -> dict:
     drives = read_json(DRIVES) or {}
     garden = read_json(GARDEN) or {}
@@ -209,10 +283,15 @@ def state() -> dict:
         "seeing": seeing,
         "drawing": drawings[-1].name if drawings else None,
         "garden": {"day": garden.get("steps", 0) // 4, "weather": garden.get("weather", ""),
+                   "season": season_at(time.time()), "daylight": daylight_at(time.time()),
                    "beds": [{k: b.get(k) for k in ("stage", "species", "water", "weeds", "health")}
                             for b in garden.get("beds") or []]},
         "life": life(),
         "cli": cli(),
+        "knowledge": knowledge(),
+        "memoir": memoir(drives),
+        "hearing": hearing(drives),
+        "lab": lab(drives),
     }
 
 
@@ -266,12 +345,17 @@ PAGE = r"""<!DOCTYPE html>
   .bar { display:inline-block; vertical-align:middle; width:140px; height:7px; background:var(--line); border-radius:4px; overflow:hidden; margin-left:8px; }
   .bar i { display:block; height:100%; background:var(--accent); }
   .warn { color:#f0883e; } .good { color:#56d364; } .dim { color:var(--dim); }
+  .loud { display:flex; align-items:flex-end; gap:2px; height:62px; } .loud i { width:8px; background:#3b82c4; border-radius:2px; }
+  details pre { margin-top:6px; }
+  #graph text { fill: var(--text); font-size: 12px; pointer-events: none; }
+  #graph line { stroke: #3a434c; } #graph circle { cursor: pointer; }
+  #memoir-text h2 { color: var(--accent); font-size: 16px; margin: 18px 0 6px; }
   .talk p { margin:6px 0; } .talk b { color:var(--dim); font-weight:500; margin-right:6px; }
   @media (max-width: 900px) { main, .wide { grid-template-columns: 1fr; } }
 </style></head>
 <body>
 <header><h1>Aether</h1><span class="mood" id="mood"></span><span class="doing" id="doing"></span></header>
-<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a></nav>
+<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a><a href="#hear">聽</a><a href="#lab">實驗</a><a href="#map">知識地圖</a><a href="#memoir">自傳</a></nav>
 <main class="tab" id="tab-see">
   <section class="card" id="seeing"><h2>正在看</h2><div class="empty">還沒看過圖。</div></section>
   <div class="side">
@@ -303,6 +387,21 @@ PAGE = r"""<!DOCTYPE html>
   <div class="side"><section class="card"><h2>它說</h2><div id="prog-note"></div></section>
     <section class="card"><h2>輸出</h2><pre id="output" class="dim"></pre></section>
     <section class="card"><h2>之前寫的</h2><ol id="earlier"></ol></section></div>
+</main>
+<main class="tab wide" id="tab-hear">
+  <section class="card"><h2 id="hear-title">正在聽</h2><div id="hear-now" class="empty">還沒聽過聲音。</div></section>
+  <section class="card"><h2>它寫的曲子</h2><ol id="tunes"></ol></section>
+</main>
+<main class="tab wide" id="tab-lab">
+  <section class="card"><h2 id="lab-title">實驗</h2><div id="lab-now" class="empty">還沒做過實驗。</div></section>
+  <section class="card"><h2>實驗筆記</h2><ol id="lab-book"></ol></section>
+</main>
+<main class="tab" id="tab-map">
+  <section class="card"><h2 id="map-title">知識地圖</h2><svg id="graph" width="100%" height="640"></svg>
+    <div class="credit">它睡覺時把讀過、看過、做過的東西整理成概念和連結。點一個概念看它連到哪裡。</div><div id="map-pick"></div></section>
+</main>
+<main class="tab" id="tab-memoir">
+  <section class="card"><h2>它寫的自傳</h2><p id="precis" class="said"></p><div id="memoir-text" class="said"></div></section>
 </main>
 <main class="tab wide" id="tab-story">
   <section class="card"><h2 id="story-title">文字冒險</h2><div id="story-log"></div></section>
@@ -416,13 +515,103 @@ function render(s) {
     }
   }
   const g = s.garden;
-  $("garden-meta").textContent = g.beds.length ? `第 ${g.day} 天 · ${g.weather}` : "";
+  const SEASON = {spring: "春天", summer: "夏天", autumn: "秋天", winter: "冬天"};
+  $("garden-meta").textContent = g.beds.length ? `第 ${g.day} 天 · ${SEASON[g.season] || ""} · ${g.weather} · 白天 ${g.daylight} 小時` : "";
   $("garden").innerHTML = g.beds.map(b => `<div class="bed" title="${esc(b.species)} 健康 ${Math.round((b.health||0)*100)}%">
       ${esc(STAGE[b.stage] ?? b.stage)}${b.species ? "<br>" + esc(b.species) : ""}<div class="water" style="width:${Math.round((b.water||0)*100)}%"></div></div>`).join("");
   if (s.drawing) $("drawing").innerHTML = `<img src="/drawing/${encodeURIComponent(s.drawing)}" alt="">`;
   $("life").innerHTML = s.life.map(e => `<li><time>${clock(e.time)}</time>${esc(e.text)}</li>`).join("");
   renderCli(s.cli, s.now);
+  renderMap(s.knowledge);
+  renderHearing(s.hearing, s.now);
+  renderLab(s.lab, s.now);
+  const m = s.memoir;
+  $("precis").innerHTML = m.precis ? `<b>到目前為止</b>${esc(m.precis)}` : "";
+  $("memoir-text").innerHTML = m.text ? esc(m.text).replace(/^## (.+)$/gm, "<h2>$1</h2>").replace(/^# .+$/m, "").replace(/\n\n/g, "<br><br>")
+                                      : '<span class="dim">第一章會在它活了三天後的某次睡眠裡寫成，之後每週一章。</span>';
 }
+
+let heardKey = "", labKey = "";
+function renderHearing(h, now) {
+  if (!h) return;
+  const lib = h.library;
+  $("hear-title").textContent = lib ? `正在聽（聲音庫 ${lib.sounds} 段，聽過 ${lib.heard} 段）` : "正在聽（聲音庫還沒準備好）";
+  const v = h.now || {}, key = `${v.id}|${v.tune}|${v.listening}|${v.note || ""}`;
+  if (key !== heardKey && (v.id != null || v.tune)) {
+    heardKey = key;
+    const src = v.tune ? `/tune/${encodeURIComponent(v.tune)}` : `/sound/${v.id}`;
+    const snd = v.sound || {};
+    const bars = (v.loudness || []).map(x => `<i style="height:${Math.max(2, Math.round(x * 60))}px"></i>`).join("");
+    $("hear-now").innerHTML = `<div class="title">${esc(v.tune ? "自己寫的《" + v.title + "》" : (snd.title || v.title))}
+        ${v.listening ? '<span class="looking">正在聽…</span>' : `<span class="dim">（${ago(now, v.time)}）</span>`}</div>
+      ${snd.license ? `<div class="credit">${esc(snd.license)} · ${esc(snd.source)}</div>` : ""}
+      <audio controls preload="none" src="${src}" style="width:100%;margin:10px 0"></audio>
+      <div class="loud">${bars}</div>
+      <div class="labels">${(v.labels || []).map(([l, c]) => `<span>${esc(l)} ${Math.round(c * 100)}%</span>`).join("")}</div>
+      ${(v.timeline || []).length ? `<div class="credit">${v.timeline.map(t => `${Math.round(t.start)}–${Math.round(t.end)} 秒 ${esc(t.label)}`).join("　")}</div>` : ""}
+      ${v.facts ? `<div class="said"><b>這首曲子</b>${esc(v.facts)}</div>` : ""}
+      ${v.note ? `<div class="said"><b>它的感想</b>${esc(v.note)}</div>` : ""}
+      ${v.abc ? `<details><summary class="dim">ABC 樂譜</summary><pre>${esc(v.abc)}</pre></details>` : ""}`;
+  }
+  list("tunes", h.tunes.map(t => `<li><time>${clock(t.time)}</time><b>${esc(t.title)}</b> <span class="dim">${esc(t.key || "")}，${Math.round(t.seconds || 0)} 秒${t.revised ? "，聽過後改寫" : ""}</span>
+      <audio controls preload="none" src="/tune/${encodeURIComponent(t.tune)}" style="width:100%;height:32px"></audio></li>`));
+}
+
+function renderLab(l, now) {
+  if (!l) return;
+  const errs = l.error.length ? Math.round(l.error.slice(-5).reduce((a, b) => a + b, 0) / Math.min(5, l.error.length) * 100) : null;
+  $("lab-title").textContent = `實驗（做過 ${l.count} 次${errs != null ? `，最近的預測平均差 ${errs}%` : ""}）`;
+  const f = l.found[0];
+  if (f && labKey !== `${f.time}`) {
+    labKey = `${f.time}`;
+    $("lab-now").innerHTML = `${f.drawing ? `<img src="/drawing/${encodeURIComponent(f.drawing)}" alt="" style="max-width:100%;border-radius:6px">` : ""}
+      <div class="title">${esc(f.setup)} <span class="dim">（${ago(now, f.time)}）</span></div>
+      ${f.why ? `<div class="said"><b>想知道</b>${esc(f.why)}</div>` : ""}
+      <div class="said"><b>它的預測</b>${esc(f.prediction || "（沒有預測）")}</div>
+      <div class="said"><b>量到的</b>${esc(f.measured)}</div>
+      <div class="said"><b>對照</b>${esc(f.comparison)}</div>
+      ${f.lesson ? `<div class="said"><b>學到</b>${esc(f.lesson)}</div>` : ""}
+      ${f.next ? `<div class="said"><b>下次想試</b>${esc(f.next)}</div>` : ""}`;
+  }
+  list("lab-book", l.found.map(x => `<li><time>${clock(x.time)}</time><b>${esc(x.setup)}</b>${x.error != null ? ` <span class="dim">差 ${Math.round(x.error * 100)}%</span>` : ""}<br>${esc(x.lesson || "")}</li>`));
+}
+
+let mapKey = "";
+function renderMap(k) {
+  if (!k) { $("map-title").textContent = "知識地圖（還沒有）"; return; }
+  $("map-title").textContent = `知識地圖：${k.concepts} 個概念、${k.links} 條連結，來自 ${k.things} 件事`;
+  const key = k.nodes.map(n => n.id).join(",") + "|" + k.edges.length;
+  if (key === mapKey || !document.getElementById("tab-map").classList.contains("on")) return;
+  mapKey = key;
+  const svg = $("graph"), W = svg.clientWidth || 900, H = 640;
+  const nodes = k.nodes.map((n, i) => ({...n, x: W / 2 + 200 * Math.cos(i), y: H / 2 + 200 * Math.sin(i), vx: 0, vy: 0}));
+  const at = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const edges = k.edges.filter(e => at[e.a] && at[e.b]);
+  for (let step = 0; step < 300; step++) {  // a small force layout: springs on links, everyone repels
+    for (const a of nodes) for (const b of nodes) if (a !== b) {
+      const dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01, f = 1800 / d2;
+      a.vx += dx * f / Math.sqrt(d2); a.vy += dy * f / Math.sqrt(d2);
+    }
+    for (const e of edges) {
+      const a = at[e.a], b = at[e.b], dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) + 0.01, f = (d - 90) * 0.02;
+      a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
+    }
+    for (const n of nodes) {
+      n.vx += (W / 2 - n.x) * 0.002; n.vy += (H / 2 - n.y) * 0.002;
+      n.x = Math.max(30, Math.min(W - 30, n.x + n.vx * 0.5)); n.y = Math.max(20, Math.min(H - 20, n.y + n.vy * 0.5));
+      n.vx *= 0.6; n.vy *= 0.6;
+    }
+  }
+  svg.innerHTML = edges.map(e => `<line x1="${at[e.a].x}" y1="${at[e.a].y}" x2="${at[e.b].x}" y2="${at[e.b].y}" stroke-width="${Math.min(4, e.count)}"><title>${esc(e.relation)}</title></line>`).join("")
+    + nodes.map(n => `<circle data-id="${n.id}" cx="${n.x}" cy="${n.y}" r="${4 + Math.min(10, n.mentions + n.degree)}" fill="${n.degree ? "#e3b341" : "#6e7681"}"></circle>`
+      + `<text x="${n.x + 8}" y="${n.y + 4}">${esc(n.name)}</text>`).join("");
+  svg.querySelectorAll("circle").forEach(c => c.onclick = () => {
+    const id = +c.dataset.id, n = at[id];
+    const links = edges.filter(e => e.a === id || e.b === id).map(e => `${esc(e.relation)} → ${esc(at[e.a === id ? e.b : e.a].name)}`);
+    $("map-pick").innerHTML = `<p><b>${esc(n.name)}</b>：提到 ${n.mentions} 次。${links.join("；") || "還沒有連結"}</p>`;
+  });
+}
+window.addEventListener("hashchange", () => { mapKey = ""; tick(); });
 
 async function tick() {
   try { render(await (await fetch("/api/state", {cache: "no-store"})).json()); } catch (e) {}
@@ -452,7 +641,7 @@ class Handler(BaseHTTPRequestHandler):
             body = resolved.read_bytes()
         except (OSError, ValueError):
             return self.send(404, b"not found", "text/plain")
-        kind = "image/png" if resolved.suffix.lower() == ".png" else "image/jpeg"
+        kind = KINDS.get(resolved.suffix.lower(), "application/octet-stream")
         self.send(200, body, kind)
 
     def do_GET(self):  # noqa: N802
@@ -468,6 +657,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(IMAGES / entry["file"], IMAGES)
         if path.startswith("/drawing/") and DRAWING_NAME.match(path[9:]):
             return self.file(DRAWINGS / path[9:], DRAWINGS)
+        if path.startswith("/sound/") and path[7:].isdigit():
+            entry = sound(int(path[7:]))
+            if entry is None:
+                return self.send(404, b"not found", "text/plain")
+            return self.file(SOUNDS / entry["file"], SOUNDS)
+        if path.startswith("/tune/") and TUNE_NAME.match(path[6:]):
+            return self.file(MUSIC / path[6:], MUSIC)
         return self.send(404, b"not found", "text/plain")
 
 

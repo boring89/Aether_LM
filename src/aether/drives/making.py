@@ -201,6 +201,7 @@ class MakingMixin:
         if self.record:
             self.record("made", {"what": what, "reading": reading["title"][:120], "ok": ok, "tries": entry["tries"],
                                  "lines": entry["lines"], "file": name})
+        self._met("made", what, f"after reading «{reading['title']}»: {note}")
         self._emit(MADE, {"what": what, "ok": ok, "note": note[:300]})
         self._did("making", f"wrote and ran {name}: {what}", away=True)
         return entry
@@ -299,6 +300,7 @@ class MakingMixin:
             self.record("made", {"what": what, "reading": reading["title"][:120], "ok": ok, "tries": entry["tries"],
                                  "lines": entry["lines"], "file": entry["file"], "tests": [passed, total],
                                  "kept": bool(kept_it), "improved": entry["improved"]})
+        self._met("made", what, f"after reading «{reading['title']}»: {note}")
         self._emit(MADE, {"what": what, "ok": ok, "note": note[:300]})
         self._did("making", f"wrote {module}.py: {what}; its own tests {passed}/{total}"
                   + ("; kept in my toolbox" if kept_it else ""), away=True)

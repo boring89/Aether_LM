@@ -59,8 +59,12 @@ class SleepMixin:
 
     def fall_asleep(self) -> None:
         steps = ["consolidate", "replay"] + ["dream"] * self.dreams_per_sleep
+        if self.inner.get("to_map"):  # M31: the day's things onto the knowledge map
+            steps.insert(2, "map")
+        if self.memoir_due():  # M31: once a week, the next chapter of its life story
+            steps.append("memoir")
         self.inner["asleep"] = {"since": self.clock(), "steps": steps, "done": [], "archived": 0, "summaries": 0,
-                                "lessons": 0, "insights": [], "awake_for": self.awake_for()}
+                                "lessons": 0, "insights": [], "mapped": None, "awake_for": self.awake_for()}
         self._emit(SLEEP, {"state": "asleep"})
         self.update()
 
@@ -80,6 +84,10 @@ class SleepMixin:
                 state["summaries"] = len(result.value.get("summaries") or [])
         elif step == "replay":
             state["lessons"] = len(self.reflect())
+        elif step == "map":
+            state["mapped"] = self.map_step()
+        elif step == "memoir":
+            state["memoir"] = self.write_memoir()
         elif step == "dream":
             dream = self.dream()
             if dream and dream.get("insight"):
@@ -140,6 +148,13 @@ class SleepMixin:
         parts = [f"slept for {minutes} min"]
         if state["archived"] or state["summaries"]:
             parts.append(f"tidied my memory ({state['archived']} faded, {state['summaries']} summaries)")
+        if state.get("memoir"):
+            parts.append(f"wrote chapter {state['memoir']['number']} of my life story, "
+                         f"«{state['memoir']['title']}»")
+        mapped = state.get("mapped")
+        if mapped and mapped.get("things"):
+            parts.append(f"put {mapped['things']} thing{'s' * (mapped['things'] != 1)} on my knowledge map "
+                         f"({mapped['concepts']} new concepts, {mapped['links']} new links)")
         if dreams:
             parts.append(f"dreamt {dreams} time{'s' * (dreams != 1)}"
                          + (f" and woke with a thought: {state['insights'][-1]}" if state["insights"] else ""))
@@ -147,6 +162,7 @@ class SleepMixin:
         if self.record:
             self.record("sleep", {"minutes": minutes, "interrupted": interrupted, "archived": state["archived"],
                                   "summaries": state["summaries"], "lessons": state["lessons"],
+                                  "mapped": state.get("mapped"),
                                   "insights": [i[:200] for i in state["insights"]]})
         self._emit(SLEEP, {"state": "awake"})
         self.update()

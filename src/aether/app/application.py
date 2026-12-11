@@ -196,6 +196,11 @@ def default_policy() -> Policy:
         .allow("User", Operation.EXEC, "Sight.*")
         .allow("User", Operation.EXEC, "Garden.*")
         .allow("Drives", Operation.EXEC, "Toolbox.*")  # its own modules (AETHER_CRAFT=1)
+        .allow("Drives", Operation.EXEC, "Knowledge.*")  # M31: the knowledge map
+        .allow("Drives", Operation.EXEC, "Hearing.*")  # M31 (exists only with AETHER_HEARING=1)
+        .allow("User", Operation.EXEC, "Hearing.*")
+        .allow("User", Operation.EXEC, "Knowledge.*")
+        .allow("AetherLM", Operation.EXEC, "Knowledge.About")
         .allow("User", Operation.EXEC, "Toolbox.List")
         .allow("Drives", Operation.READ, "Tasks.Completed")
         .allow("Drives", Operation.READ, "Tasks.Failed")
@@ -328,6 +333,8 @@ class Application:
         library: bool | str | Path | None = None,
         workshop: bool = False,
         sight: bool | None = None,
+        knowledge: bool | None = None,
+        hearing: bool | None = None,
         craft: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
@@ -478,6 +485,25 @@ class Application:
             self.sight = SightComponent(images, base / "drawings")
             self.garden = GardenComponent(base / "mind" / "garden.json")
             components += [self.sight, self.garden]
+
+        self.hearing = None
+        if hearing is None:  # M31: off unless AETHER_HEARING=1
+            hearing = settings.HEARING and data_dir != ":memory:"
+        if hearing:
+            from aether.hearing.component import HearingComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            sounds = base / "sounds" if data_dir not in (None, ":memory:") else settings.SOUNDS_DIR
+            self.hearing = HearingComponent(sounds, base / "music")
+            components.append(self.hearing)
+
+        self.knowledge = None
+        if knowledge is None:  # M31: the knowledge map (on unless AETHER_KNOWLEDGE=0)
+            knowledge = settings.KNOWLEDGE and data_dir != ":memory:"
+        if knowledge:
+            from aether.knowledge.component import KnowledgeComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            self.knowledge = KnowledgeComponent(base / "mind" / "knowledge.db")
+            components.append(self.knowledge)
 
         self.toolbox = None
         if craft is None:  # 12-09: off unless AETHER_CRAFT=1

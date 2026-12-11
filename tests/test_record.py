@@ -56,6 +56,7 @@ class OnRecordTest(unittest.TestCase):
         stub._allowed.return_value = True
         stub._said_about.return_value = list(said)
         stub._program_about.return_value = None
+        stub._known_about.return_value = []  # M31: the knowledge map, tested in test_m31_knowledge
         stub._noted_titles = lambda text: AetherLM._noted_titles(stub, text)
 
         def request(name, params):

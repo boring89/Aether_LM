@@ -50,13 +50,14 @@ If what they saw is not what you meant, rewrite the commands so it reads better 
 commands, after "TITLE: ..."). If it already reads as you meant, answer exactly: KEEP"""
 
 TEND_PROMPT = """You are Aether, visiting the small garden you look after (24 beds, numbered 0 to 23).
-Today: day {day}, {weather}. Harvested so far: {harvested}.
+Today: day {day}, {season}, {weather}, {daylight} hours of daylight. Harvested so far: {harvested}.
 Since your last visit: {since}
 Beds (stage, plant, water 0..1, weeds 0..1, health 0..1): {beds}
 Beds that need care: {needs}
 Empty beds can be planted with: sunflower, poppy, lavender, bean. Plants in flower or gone to seed can be
 harvested; dead ones cleared with harvest. A plant left to seed sows its neighbours. Dry beds die of
-thirst; weedy beds get choked.
+thirst; weedy beds get choked. Plants grow slower in autumn and at half speed in winter; frost keeps seeds
+from coming up and nips seedlings, so a seed sown in winter waits for spring.
 
 Choose up to three things to do, one per line, exactly like:
 water 7
@@ -148,6 +149,7 @@ class SightMixin:
         if not note:
             return None
         self.inner["seeing"]["note"] = note
+        self._met("looked", entry["title"], note)
         self.request("Memory.Store", {"text": f"我看了一張圖《{entry['title'][:80]}》：{note}", "kind": "note",
                                       "importance": 0.4}).wait(30)
         result = {"id": entry["id"], "title": entry["title"], "novelty": reflex.get("novelty"),
@@ -204,6 +206,7 @@ class SightMixin:
                                               + (f"。看起來像：{eyes}" if eyes else ""),
                                       "kind": "note", "importance": 0.4}).wait(30)
         result = {"drawing": drawing, "title": title, "revised": revised, "seen": eyes}
+        self._met("drew", title, subject)
         if self.record:
             self.record("drew", result)
         self._did("draw", f"drew «{title}»" + (" and redrew it after looking" if revised else ""), away=True)
@@ -221,6 +224,7 @@ class SightMixin:
         since = "; ".join(garden["since_last_visit"][-12:]) or "nothing much"
         try:
             reply = self._ask(TEND_PROMPT.format(day=garden["day"], weather=garden["weather"],
+                                                 season=garden.get("season", ""), daylight=garden.get("daylight", ""),
                                                  harvested=garden["harvested"], since=since, beds=beds[:2500],
                                                  needs=garden["needs_care"] or "none"), "What will you do?")
         except Exception:  # noqa: BLE001
@@ -235,7 +239,9 @@ class SightMixin:
                 done.append(outcome)
         note = re.search(r"NOTE\s*[:：]\s*(.+)", reply)
         note = self._hant(note.group(1).strip())[:200] if note else ""
-        text = f"我去照顧花園（第 {garden['day']} 天，{garden['weather']}）：" + ("、".join(done) or "只看了看")
+        season = {"spring": "春天", "summer": "夏天", "autumn": "秋天", "winter": "冬天"}.get(garden.get("season"), "")
+        text = (f"我去照顧花園（第 {garden['day']} 天，{season + '，' if season else ''}{garden['weather']}）："
+                + ("、".join(done) or "只看了看"))
         if garden["since_last_visit"]:
             text += f"。上次之後：{since[:200]}"
         self.request("Memory.Store", {"text": text + (f"。{note}" if note else ""), "kind": "note",

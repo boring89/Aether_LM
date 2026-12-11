@@ -286,6 +286,7 @@ class ReadingMixin:
                  "part": text["part"], "why": why, "note": note[:400], "question": question[:200],
                  "surprise": surprise[:200]}
         self.inner["readings"] = (self.inner["readings"] + [entry])[-30:]
+        self._met("read", text["title"], note + (f" Question: {question}" if question else ""))
         self.inner["read_times"] = (self.inner["read_times"] + [self.clock()])[-60:]
         self.inner["reading_count"] += 1
         if self.record:

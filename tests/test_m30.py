@@ -1178,6 +1178,7 @@ class SubconsciousTest(Base):
         drives = self.drives
         drives.reading_every = drives.play_cooldown = drives.making_cooldown = 10 ** 9
         drives.letter_every = drives.essay_every = drives.first_essay_after = 10 ** 9
+        drives.experiment_every = 10 ** 9  # M31
 
     def test_it_incubates_without_the_model_and_muses_with_it(self):
         drives = self.drives

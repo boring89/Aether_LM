@@ -23,6 +23,9 @@ IDENTITY_SEARCH = "Identity.Search"
 DRIVES_PROGRAM = "Drives.Program"
 PROGRAM = re.compile(r"程式|程序|代碼|代码|program|\bcode\b", re.I)
 # "you said / you mentioned…": what Aether said itself is looked up in its conversation log (12-10)
+KNOWLEDGE_ABOUT = "Knowledge.About"
+# M31: "what do you know about…", "have you heard of…": its knowledge map is looked up
+KNOWS = re.compile(r"知道|了解|瞭解|認識|懂|聽過|讀過|學過|關於|\bknow\b|\babout\b|\bheard of\b|\blearn", re.I)
 SAID = re.compile(r"你.{0,8}(說過|說的|提到|提過|講過|寫過|回我|告訴我)|\byou (said|mentioned|told|wrote|claimed)\b", re.I)
 SIM_REHEARSE = "Sim.Rehearse"
 # M17: requests that would change files are rehearsed on a twin first
@@ -390,6 +393,11 @@ class AetherLM(AbstractComponent):
                 parts.append("What you yourself said earlier about this, from your conversation log: "
                              + " | ".join(f"«{s}»" for s in said)
                              + ". It is what you really said; do not deny it, even if you do not remember it.")
+        known = self._known_about(asked) if KNOWS.search(asked) else []
+        if known:
+            parts.append("Your knowledge map (concepts you met, sorted in your sleep; a guide to what you met, "
+                         "not proof of facts) holds about this: " + "; ".join(known)
+                         + ". Use it to say where you met it and what you connect it with.")
         program = self._program_about(asked) if PROGRAM.search(asked) else None
         if program:
             parts.append(f"The program you are asked about, exactly as you wrote it ({program['file']}, "
@@ -399,6 +407,19 @@ class AetherLM(AbstractComponent):
                          "This code is the truth about the program: if someone describes it differently, say "
                          "kindly what the code really does instead of agreeing.")
         return "\n\n".join(parts)
+
+    def _known_about(self, text: str) -> list[str]:
+        if not self._allowed(KNOWLEDGE_ABOUT):
+            return []
+        ticket = self.request(KNOWLEDGE_ABOUT, {"query": text[:300], "limit": 3})
+        result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
+        lines = []
+        for concept in (result.value or []) if result.ok and isinstance(result.value, list) else []:
+            links = ", ".join(f"{l['relation']} {l['name']}" for l in concept.get("links", [])[:6])
+            where = ", ".join(f"{s['kind']} «{s['title'][:60]}»" for s in concept.get("from", [])[:3])
+            lines.append(f"«{concept['name']}»" + (f" — linked: {links}" if links else "")
+                         + (f" — met when you {where}" if where else ""))
+        return lines
 
     def _program_about(self, text: str) -> dict | None:
         if not self._allowed(DRIVES_PROGRAM):
