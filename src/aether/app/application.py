@@ -199,6 +199,8 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Knowledge.*")  # M31: the knowledge map
         .allow("Drives", Operation.EXEC, "Hearing.*")  # M31 (exists only with AETHER_HEARING=1)
         .allow("User", Operation.EXEC, "Hearing.*")
+        .allow("Drives", Operation.EXEC, "Video.*")  # M35 (exists only with AETHER_VIDEO=1)
+        .allow("User", Operation.EXEC, "Video.*")
         # web reading (M32, only with AETHER_WEB=1): an allowlist of encyclopedia sites, and no URLs
         # from the model: it sends a few search words and reads refs a search returned
         .allow("Drives", Operation.EXEC, "Web.Search")
@@ -343,6 +345,7 @@ class Application:
         knowledge: bool | None = None,
         hearing: bool | None = None,
         web: bool | None = None,
+        video: bool | None = None,
         craft: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
@@ -516,6 +519,18 @@ class Application:
                                     place=(settings.WEATHER_PLACE, settings.WEATHER_LAT, settings.WEATHER_LON),
                                     nature_dir=nature if self.sight is not None else None)
             components.append(self.web)
+
+        self.video = None
+        if video is None:  # M35: off unless AETHER_VIDEO=1
+            video = settings.VIDEO and data_dir != ":memory:"
+        if video:
+            from aether.video.component import VideoComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            videos = base / "videos" if data_dir not in (None, ":memory:") else settings.VIDEOS_DIR
+            hearing_component = self.hearing
+            ears = (lambda: hearing_component.kit) if hearing_component is not None else None  # the same ears
+            self.video = VideoComponent(videos, base / "video_frames", base / "animations", ears=ears)
+            components.append(self.video)
 
         self.knowledge = None
         if knowledge is None:  # M31: the knowledge map (on unless AETHER_KNOWLEDGE=0)

@@ -55,3 +55,25 @@ class VisionModel:
         except requests.RequestException as exc:
             raise PerceptionError("MODEL_FAILED", str(exc)) from exc
         return reply.json()["choices"][0]["message"]["content"].strip()
+
+    def describe_many(self, images: list[str | Path], question: str, labels: list[str] | None = None,
+                      max_tokens: int = 350) -> str:
+        """M35: several frames of a video in one look, in time order, each after its label (e.g. "Frame 2, 4 s:").
+        The small frames (448 px) cost a few hundred tokens each, so five fit in the context with room to spare."""
+        if not self.available():
+            raise PerceptionError("UNAVAILABLE", "the model server has no vision projector (--mmproj)")
+        content = []
+        for i, image in enumerate(images):
+            kind = mimetypes.guess_type(str(image))[0] or "image/jpeg"
+            data = base64.b64encode(Path(image).read_bytes()).decode("ascii")
+            content += [{"type": "text", "text": (labels[i] if labels and i < len(labels) else f"Frame {i + 1}:")},
+                        {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{data}"}}]
+        content.append({"type": "text", "text": question})
+        body = {"messages": [{"role": "user", "content": content}], "max_tokens": max_tokens, "temperature": 0.2,
+                "chat_template_kwargs": {"enable_thinking": False}}
+        try:
+            reply = requests.post(self.url, json=body, timeout=self.timeout)
+            reply.raise_for_status()
+        except requests.RequestException as exc:
+            raise PerceptionError("MODEL_FAILED", str(exc)) from exc
+        return reply.json()["choices"][0]["message"]["content"].strip()

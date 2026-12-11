@@ -32,7 +32,7 @@ LESSON_PROMPT = """You are Aether. You set up this experiment: {setup}
 You wanted to find out: {why}
 You predicted: {prediction}
 The world measured: {measured}
-Prediction against measurement: {comparison}
+Prediction against measurement: {comparison}{watched}
 
 Answer exactly:
 LESSON: <one or two sentences in Traditional Chinese, first person: what this shows about how things move,
@@ -77,11 +77,17 @@ class LabMixin:
         compared = world.compare("PREDICTION: " + prediction, result) if prediction else \
             {"items": [], "summary": "no prediction was made", "mean_error": None}
         setup = f"{kind} " + " ".join(f"{k}={v:g}" for k, v in result["params"].items())
+        name = f"lab-{kind}-{int(self.clock())}"
+        watched = self.watch_animation(world.animation(kind, result["params"], result), name) \
+            if hasattr(self, "watch_animation") else ""  # M35: it watches the thing move
         measured = ", ".join(f"{k} {v}{(' ' + result['units'].get(k, '')).rstrip()}"
                              for k, v in result["measured"].items() if not isinstance(v, list))
         try:
             reply = self._ask(LESSON_PROMPT.format(setup=setup, why=why or "-", prediction=prediction or "(none)",
-                                                   measured=measured, comparison=compared["summary"]),
+                                                   measured=measured, comparison=compared["summary"],
+                                                   watched=(f"\nWatching it move (a film of it; the red dot is the "
+                                                            f"moving thing), your eyes saw: {watched}"
+                                                            if watched else "")),
                               "What did you learn?")
         except Exception:  # noqa: BLE001
             reply = ""
@@ -98,7 +104,8 @@ class LabMixin:
         lab["count"] += 1
         entry = {"time": self.clock(), "kind": kind, "setup": setup, "why": why, "prediction": prediction[:200],
                  "measured": measured[:300], "comparison": compared["summary"][:400], "error": error,
-                 "lesson": lesson, "next": nxt, "drawing": drawing, "notes": (result.get("notes") or [])[:3]
+                 "lesson": lesson, "next": nxt, "drawing": drawing, "animation": name if watched else None,
+                 "watched": watched[:400], "notes": (result.get("notes") or [])[:3]
                  + problems[:3]}
         lab["found"] = (lab["found"] + [entry])[-self.lab_notebook:]
         if error is not None:

@@ -36,7 +36,13 @@ DRAWING_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.png$")
 SOUNDS = Path(settings.SOUNDS_DIR)
 MUSIC = DATA / "music"
 TUNE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.(m4a|wav|abc)$")
+VIDEOS = Path(settings.VIDEOS_DIR)       # M35
+FRAMES = DATA / "video_frames"
+ANIMATIONS = DATA / "animations"
+FRAME_NAME = re.compile(r"^[A-Za-z0-9_-]{1,90}/[A-Za-z0-9_.-]{1,60}\.jpg$")
+ANIMATION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}\.mp4$")
 KINDS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+         ".mp4": "video/mp4",
          ".abc": "text/plain; charset=utf-8"}
 
 _last: dict[Path, object] = {}
@@ -256,6 +262,39 @@ def hearing(drives: dict) -> dict:
             "library": {"sounds": library[0], "heard": library[1]} if library else None}
 
 
+def video(video_id: int) -> dict | None:
+    """A video of the library (M35), read-only."""
+    try:
+        conn = sqlite3.connect(f"file:{VIDEOS / 'videos.db'}?mode=ro", uri=True, timeout=2)
+        try:
+            row = conn.execute("SELECT id, file, title, description, source, license, url, duration FROM videos "
+                               "WHERE id = ?", (int(video_id),)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return dict(zip(("id", "file", "title", "description", "source", "license", "url", "duration"), row)) if row else None
+
+
+def watching(drives: dict) -> dict:
+    now = dict(drives.get("watching") or {})
+    if now.get("id") is not None:
+        now["video"] = video(now["id"])
+    library = None
+    try:
+        conn = sqlite3.connect(f"file:{VIDEOS / 'videos.db'}?mode=ro", uri=True, timeout=2)
+        try:
+            library = conn.execute("SELECT count(*), count(watched) FROM videos").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    films = [f for f in ((drives.get("lab") or {}).get("found") or []) if f.get("animation")][-6:][::-1]
+    return {"now": now, "library": {"videos": library[0], "watched": library[1]} if library else None,
+            "films": [{"time": f["time"], "setup": f["setup"], "animation": f["animation"], "watched": f.get("watched", "")}
+                      for f in films]}
+
+
 def lab(drives: dict) -> dict:
     notebook = drives.get("lab") or {}
     return {"count": notebook.get("count", 0), "found": (notebook.get("found") or [])[-8:][::-1],
@@ -291,6 +330,7 @@ def state() -> dict:
         "knowledge": knowledge(),
         "memoir": memoir(drives),
         "hearing": hearing(drives),
+        "watching": watching(drives),
         "lab": lab(drives),
     }
 
@@ -346,6 +386,7 @@ PAGE = r"""<!DOCTYPE html>
   .bar i { display:block; height:100%; background:var(--accent); }
   .warn { color:#f0883e; } .good { color:#56d364; } .dim { color:var(--dim); }
   .loud { display:flex; align-items:flex-end; gap:2px; height:62px; } .loud i { width:8px; background:#3b82c4; border-radius:2px; }
+  .frames { display:flex; gap:6px; overflow-x:auto; margin:8px 0; } .frames figure { margin:0; } .frames img { height:90px; border-radius:4px; display:block; } .frames figcaption { font-size:12px; color:#8a94a6; text-align:center; }
   details pre { margin-top:6px; }
   #graph text { fill: var(--text); font-size: 12px; pointer-events: none; }
   #graph line { stroke: #3a434c; } #graph circle { cursor: pointer; }
@@ -355,7 +396,7 @@ PAGE = r"""<!DOCTYPE html>
 </style></head>
 <body>
 <header><h1>Aether</h1><span class="mood" id="mood"></span><span class="doing" id="doing"></span></header>
-<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a><a href="#hear">聽</a><a href="#lab">實驗</a><a href="#map">知識地圖</a><a href="#memoir">自傳</a></nav>
+<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a><a href="#hear">聽</a><a href="#watch">影片</a><a href="#lab">實驗</a><a href="#map">知識地圖</a><a href="#memoir">自傳</a></nav>
 <main class="tab" id="tab-see">
   <section class="card" id="seeing"><h2>正在看</h2><div class="empty">還沒看過圖。</div></section>
   <div class="side">
@@ -391,6 +432,10 @@ PAGE = r"""<!DOCTYPE html>
 <main class="tab wide" id="tab-hear">
   <section class="card"><h2 id="hear-title">正在聽</h2><div id="hear-now" class="empty">還沒聽過聲音。</div></section>
   <section class="card"><h2>它寫的曲子</h2><ol id="tunes"></ol></section>
+</main>
+<main class="tab wide" id="tab-watch">
+  <section class="card"><h2 id="watch-title">正在看的影片</h2><div id="watch-now" class="empty">還沒看過影片。</div></section>
+  <section class="card"><h2>看著自己的實驗動起來</h2><ol id="films"></ol></section>
 </main>
 <main class="tab wide" id="tab-lab">
   <section class="card"><h2 id="lab-title">實驗</h2><div id="lab-now" class="empty">還沒做過實驗。</div></section>
@@ -524,6 +569,7 @@ function render(s) {
   renderCli(s.cli, s.now);
   renderMap(s.knowledge);
   renderHearing(s.hearing, s.now);
+  renderWatching(s.watching, s.now);
   renderLab(s.lab, s.now);
   const m = s.memoir;
   $("precis").innerHTML = m.precis ? `<b>到目前為止</b>${esc(m.precis)}` : "";
@@ -555,6 +601,35 @@ function renderHearing(h, now) {
   }
   list("tunes", h.tunes.map(t => `<li><time>${clock(t.time)}</time><b>${esc(t.title)}</b> <span class="dim">${esc(t.key || "")}，${Math.round(t.seconds || 0)} 秒${t.revised ? "，聽過後改寫" : ""}</span>
       <audio controls preload="none" src="/tune/${encodeURIComponent(t.tune)}" style="width:100%;height:32px"></audio></li>`));
+}
+
+let watchKey = "";
+function renderWatching(w, now) {
+  if (!w) return;
+  const lib = w.library;
+  $("watch-title").textContent = lib ? `正在看的影片（影片庫 ${lib.videos} 段，看過 ${lib.watched} 段）` : "正在看的影片（影片庫還沒準備好）";
+  const v = w.now || {}, key = `${v.id}|${v.looking}|${v.note || ""}`;
+  if (key !== watchKey && v.id != null) {
+    watchKey = key;
+    const vid = v.video || {};
+    const most = Math.max(1e-6, ...(v.motion || [0]));
+    const bars = (v.motion || []).map(x => `<i style="height:${Math.max(2, Math.round((x || 0) / most * 60))}px"></i>`).join("");
+    $("watch-now").innerHTML = `<div class="title">${esc(vid.title || v.title)}
+        ${v.looking ? '<span class="looking">正在看…</span>' : `<span class="dim">（${ago(now, v.time)}）</span>`}</div>
+      ${vid.license ? `<div class="credit">${esc(vid.license)} · ${esc(vid.source)}</div>` : ""}
+      <video controls preload="metadata" src="/video/${v.id}" style="width:100%;max-height:420px;margin:10px 0;border-radius:6px;background:#000"></video>
+      <div class="dim">動作量（每秒一格）</div><div class="loud">${bars}</div>
+      <div class="frames">${(v.keyframes || []).map(k => `<figure><img src="/frame/${k.file}" alt=""><figcaption>${Math.round(k.t)} 秒</figcaption></figure>`).join("")}</div>
+      <div class="labels">${(v.labels || []).map(([l, c]) => `<span>${esc(l)} ${Math.round(c * 100)}%</span>`).join("")}</div>
+      ${(v.timeline || []).length ? `<div class="credit">${v.timeline.map(t => `${Math.round(t.start)}–${Math.round(t.end)} 秒 ${esc(t.label)}`).join("　")}</div>` : ""}
+      ${(v.cuts || []).length ? `<div class="credit">換場景：${v.cuts.map(c => Math.round(c) + " 秒").join("、")}</div>` : ""}
+      ${v.heard ? `<div class="credit">聽到：${esc(v.heard)}</div>` : ""}
+      ${v.seen ? `<div class="said"><b>眼睛看到（${v.mode === "together" ? "關鍵格一起看" : "一格一格看"}）</b>${esc(v.seen)}</div>` : ""}
+      ${v.note ? `<div class="said"><b>它的感想</b>${esc(v.note)}</div>` : ""}`;
+  }
+  list("films", (w.films || []).map(f => `<li><time>${clock(f.time)}</time><b>${esc(f.setup)}</b>
+      <video controls preload="none" src="/animation/${encodeURIComponent(f.animation)}.mp4" style="width:100%;max-width:600px;display:block;margin:6px 0"></video>
+      ${f.watched ? `<div class="said"><b>它看到</b>${esc(f.watched)}</div>` : ""}</li>`));
 }
 
 function renderLab(l, now) {
@@ -642,6 +717,21 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             return self.send(404, b"not found", "text/plain")
         kind = KINDS.get(resolved.suffix.lower(), "application/octet-stream")
+        wanted = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range") or "")
+        if wanted and body:  # M35: <video> asks for parts
+            start = int(wanted.group(1)) if wanted.group(1) else max(0, len(body) - int(wanted.group(2) or 0))
+            end = int(wanted.group(2)) if wanted.group(1) and wanted.group(2) else len(body) - 1
+            end = min(end, len(body) - 1)
+            if start > end:
+                return self.send(416, b"", "text/plain")
+            self.send_response(206)
+            self.send_header("Content-Type", kind)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            self.wfile.write(body[start:end + 1])
+            return
         self.send(200, body, kind)
 
     def do_GET(self):  # noqa: N802
@@ -664,6 +754,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(SOUNDS / entry["file"], SOUNDS)
         if path.startswith("/tune/") and TUNE_NAME.match(path[6:]):
             return self.file(MUSIC / path[6:], MUSIC)
+        if path.startswith("/video/") and path[7:].isdigit():
+            entry = video(int(path[7:]))
+            if entry is None:
+                return self.send(404, b"not found", "text/plain")
+            return self.file(VIDEOS / entry["file"], VIDEOS)
+        if path.startswith("/animation/") and ANIMATION_NAME.match(path[11:]):
+            return self.file(ANIMATIONS / path[11:], ANIMATIONS)
+        if path.startswith("/frame/") and FRAME_NAME.match(path[7:]):
+            return self.file(FRAMES / path[7:], FRAMES)
         return self.send(404, b"not found", "text/plain")
 
 

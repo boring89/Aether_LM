@@ -946,3 +946,45 @@ def _draw_spring(p, meas, trace, result) -> list[str]:
 
 _DRAW = {"throw": _draw_throw, "bounce": _draw_bounce, "pendulum": _draw_pendulum, "slope": _draw_slope,
          "collide": _draw_collide, "spring": _draw_spring}
+
+
+# ---------------------------------------------------------------------------- moving pictures (M35)
+
+def _path_signature(line: str) -> tuple | None:
+    """What makes a drawing command one dot or segment of a path: its shape, size and colour."""
+    parts = line.split()
+    if parts and parts[0] == "@circle" and len(parts) >= 5:
+        return ("@circle", parts[3], parts[4])
+    if parts and parts[0] == "@line" and len(parts) >= 7:
+        return ("@line", parts[5], parts[6])
+    return None
+
+
+def animation(kind: str, params: dict | None, result: dict, frames: int = 40) -> list[str]:
+    """The experiment's drawing as ``frames`` drawings in time order (M35): the path (the most repeated dot or
+    segment, or several of them, as in a collision) is revealed a little more in each, with a red marker at
+    its head, so that Aether can watch the thing move. Everything else stays as in the still drawing."""
+    lines = drawing(kind, params, result).splitlines()
+    signatures = [_path_signature(line) for line in lines]
+    counts: dict[tuple, int] = {}
+    for sig in signatures:
+        if sig is not None:
+            counts[sig] = counts.get(sig, 0) + 1
+    if not counts:
+        return ["\n".join(lines)]
+    most = max(counts.values())
+    path = {sig for sig, n in counts.items() if n >= max(8, 0.8 * most)}
+    out = []
+    for f in range(1, frames + 1):
+        shown, seen, heads = [], {}, {}
+        for line, sig in zip(lines, signatures):
+            if sig in path:
+                index = seen[sig] = seen.get(sig, 0) + 1
+                if index > math.ceil(counts[sig] * f / frames):
+                    continue
+                parts = line.split()
+                heads[sig] = (parts[3], parts[4]) if sig[0] == "@line" else (parts[1], parts[2])
+            shown.append(line)
+        shown += [f"@circle {x} {y} 8 #d50000" for x, y in heads.values()]
+        out.append("\n".join(shown))
+    return out

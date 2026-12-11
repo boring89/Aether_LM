@@ -75,7 +75,8 @@ class OutlookMixin:
         for what, every, capability in (("tend", self.tend_every, "Garden.Visit"), ("look", self.look_every, "Sight.Pick"),
                                         ("draw", self.draw_every, "Sight.Render"),
                                         ("listen", self.listen_every, "Hearing.Pick"),  # M31
-                                        ("compose", self.compose_every, "Hearing.Compose")):
+                                        ("compose", self.compose_every, "Hearing.Compose"),
+                                        ("watch", self.watch_every, "Video.Pick")):  # M35
             if self._can(capability):
                 row(what, last.get(what, 0.0) + every)
         # M31: the physics lab

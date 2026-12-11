@@ -47,6 +47,7 @@ from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .knowing import KnowingMixin
 from .lab import LabMixin
 from .hearing import HearingMixin
+from .watching import WatchingMixin
 from .memoir import MemoirMixin
 from .making import MADE, MakingMixin
 from .outlook import OutlookMixin
@@ -132,7 +133,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
-             SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin,
+             SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
              AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
@@ -174,7 +175,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
                       "talk": [], "subconscious": None,
                       # M31: what waits for the knowledge map; what it is looking at (for the dashboard)
-                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": []}
+                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": [], "watching": None}
         self._load()
         self.needs: dict = {}
         self.mood: dict = {}
@@ -425,6 +426,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         elif self.should_compose(away):
             if self.compose_something():
                 done.append("compose")
+        elif self.should_watch(away):  # M35, only with AETHER_VIDEO=1
+            if self.watch_something():
+                done.append("watch")
         elif self.should_read(away):
             if self.read_something():
                 done.append("reading")

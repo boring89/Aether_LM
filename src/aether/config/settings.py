@@ -80,6 +80,9 @@ WEATHER_PLACE = os.environ.get("AETHER_WEATHER_PLACE", "Taipei")
 WEATHER_LAT = float(os.environ.get("AETHER_WEATHER_LAT", "25.03"))
 WEATHER_LON = float(os.environ.get("AETHER_WEATHER_LON", "121.57"))
 WEB_DAILY = int(os.environ.get("AETHER_WEB_DAILY", "60"))  # M34: 60, with five more sources
+# M35: watching videos (the library is filled by scripts/fetch_videos.py) and lab experiments as films
+VIDEO = os.environ.get("AETHER_VIDEO", "0").lower() in ("1", "true", "yes")
+VIDEOS_DIR = Path(os.environ.get("AETHER_VIDEOS_DIR", DATA_DIR / "videos"))
 HEARING = os.environ.get("AETHER_HEARING", "0").lower() in ("1", "true", "yes")
 SOUNDS_DIR = Path(os.environ.get("AETHER_SOUNDS_DIR", DATA_DIR / "sounds"))
 HEARING_BIN = Path(os.environ.get("AETHER_HEARING_BIN", DATA_DIR / "bin" / "aether-hearing"))

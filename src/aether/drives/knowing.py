@@ -16,7 +16,8 @@ import re
 from aether.knowledge.store import MAP_PROMPT, key_of, parse_map
 
 KIND_WORD = {"read": "read", "looked": "looked at a picture", "drew": "drew", "made": "wrote a program",
-             "experiment": "did an experiment", "heard": "listened to a sound", "composed": "composed a tune"}
+             "experiment": "did an experiment", "heard": "listened to a sound", "composed": "composed a tune",
+             "watched": "watched a video"}
 
 
 class KnowingMixin:
