@@ -98,6 +98,8 @@ class PlayMixin:
     chess_moves = 8
     chess_max_plies = 300  # 12-11: the VM ends a game only on mate or stalemate; two weak sides could go on forever
     max_story_commands = 400
+    story_rotate = 5     # 12-11 (the user's choice): after 5 sessions a story is put on the shelf, not dropped, and
+                         # another game gets the turn; the shelved one is taken up again once every game has had one
     story_patience = 3   # sessions in a row with nothing new before a story is set aside (12-09: Colossal Cave
                          # held the turn for good, eight games on the shelf and one ever started)
 
@@ -198,8 +200,17 @@ class PlayMixin:
 
     def _new_story(self, play: dict) -> dict | None:
         games = self._story_call(action="games").get("games", [])
-        played = {s["game"] for s in play["stories"]}
-        fresh = [g for g in games if g not in played] or games
+        shelf = play.setdefault("shelf", {})
+        played = {s["game"] for s in play["stories"]} | set(shelf)
+        fresh = [g for g in games if g not in played]
+        if not fresh and shelf:  # every game has had a turn: take up the one shelved longest ago
+            game = min(shelf, key=lambda g: shelf[g].get("shelved", 0))
+            story = shelf.pop(game)
+            story.update(ended=False, paused=False, stale=0, since=story["sessions"])
+            self._resume_story(story)
+            play["story"] = story
+            return story
+        fresh = fresh or games
         if not fresh:
             return None
         game = "Advent.z5" if "Advent.z5" in fresh and not played else self.rng.choice(fresh)  # the classic first
@@ -221,7 +232,9 @@ class PlayMixin:
         play = self._play()
         story = play["story"]
         if story is None or story["ended"]:
-            if story is not None:
+            if story is not None and story.get("paused"):
+                play.setdefault("shelf", {})[story["game"]] = {**story, "transcript": [], "shelved": self.clock()}
+            elif story is not None:
                 play["stories"] = (play["stories"] + [{**{k: story[k] for k in ("game", "sessions", "score")},
                                                        "set_aside": story.get("set_aside", False)}])[-20:]
             story = self._new_story(play)
@@ -276,6 +289,8 @@ class PlayMixin:
         story["stale"] = 0 if progressed else story.get("stale", 0) + 1
         if not story["ended"] and story["stale"] >= self.story_patience:
             story["ended"] = story["set_aside"] = True  # stuck: put it down, another game gets the turn
+        elif not story["ended"] and story["sessions"] - story.get("since", 0) >= self.story_rotate:
+            story["ended"] = story["paused"] = True  # its turn is over for now: shelved, to come back to
         notes = self._clean(self.model.chat([
             {"role": "system", "content": STORY_NOTES_PROMPT.format(game=_title(story["game"]), notes=story["notes"],
                                                                     log="\n".join(log)[-4000:])},
@@ -284,6 +299,7 @@ class PlayMixin:
         story["notes"] = re.sub(r"FELT\s*[:：].*", "", notes).strip()[:900] or story["notes"]
         feeling = self._hant(felt.group(1).strip()) if felt else ""
         ending = ("，卡住好幾回了，先把它放下，下次換一個遊戲" if story.get("set_aside")
+                  else "，玩了好幾回，先收起來，下次換一個遊戲，之後再回來" if story.get("paused")
                   else "，遊戲結束了" if story["ended"] else "")
         return {"game": "story", "title": story["game"], "session": story["sessions"], "moves": len(log),
                 "score": story["score"], "ended": story["ended"], "good": None,

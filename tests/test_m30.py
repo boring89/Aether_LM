@@ -238,6 +238,32 @@ class PlayTest(Base):
         self.assertTrue(play["stories"][-1]["set_aside"])
         self.assertEqual(self.vm.starts[-1][0], "shade.z5")  # another game gets its turn
 
+    def test_a_story_is_shelved_after_five_sessions_and_taken_up_again(self):
+        """12-11 (the user's choice): Advent had held the turn for 9 sessions; every game gets one now."""
+        drives = self.drives
+        play = drives._play()
+        for session in range(drives.story_rotate):
+            drives._play()["turn"] = 1
+            drives.play_something()
+        story = play["story"]
+        self.assertTrue(story["paused"])
+        self.assertFalse(story.get("set_aside"))
+        self.assertIn("先收起來", self.memories("我玩了")[0])
+        advent = (story["seed"], list(story["commands"]))
+        drives._play()["turn"] = 1
+        drives.play_something()
+        self.assertIn("Advent.z5", play["shelf"])
+        self.assertEqual(play["stories"], [])  # shelved, not finished
+        self.assertEqual(self.vm.starts[-1][0], "shade.z5")
+        for session in range(drives.story_rotate):  # shade has its five sessions, then Advent comes back
+            drives._play()["turn"] = 1
+            drives.play_something()
+        self.assertEqual(play["story"]["game"], "Advent.z5")
+        self.assertEqual(self.vm.starts[-1], ("Advent.z5", advent[0]))  # replayed with its seed
+        self.assertEqual(play["story"]["commands"][:len(advent[1])], advent[1])
+        self.assertIn("shade.z5", play["shelf"])
+        self.assertFalse(play["story"]["ended"])
+
     def test_misunderstood_commands_are_not_progress(self):
         drives = self.drives
         self.vm.misunderstood = True

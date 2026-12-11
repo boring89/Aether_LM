@@ -52,7 +52,10 @@ config.bootLoader = loader
 config.platform = VZGenericPlatformConfiguration()
 
 do {
-    let disk = try VZDiskImageStorageDeviceAttachment(url: URL(fileURLWithPath: diskPath), readOnly: false)
+    // 12-11: with the default (automatic) caching, about one boot in three of a freshly cloned disk read zeros
+    // and the guest kernel panicked ("undefined instruction", code 00000000). Cached reads, full syncs.
+    let disk = try VZDiskImageStorageDeviceAttachment(url: URL(fileURLWithPath: diskPath), readOnly: false,
+                                                      cachingMode: .cached, synchronizationMode: .full)
     config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
 } catch { fail("disk: \(error)") }
 
