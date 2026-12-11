@@ -517,13 +517,39 @@ class OnDemandVMTest(unittest.TestCase):
         for _ in range(3):
             self.assertFalse(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
             self.assertFalse(vm.running)  # a half-booted VM is not left behind
-        self.assertEqual(vm.starts, 3)
+        self.assertEqual(vm.starts, 6)  # each request boots twice (12-11)
         self.assertFalse(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
-        self.assertEqual(vm.starts, 3)  # given up for now
+        self.assertEqual(vm.starts, 6)  # given up for now
         component._restarts = type(component._restarts)(t - 3601 for t in component._restarts)
         vm.fail = False
         self.assertTrue(component.on_request("VM.Run", {"name": "a.py", "code": ""}).ok)
-        self.assertEqual(vm.starts, 4)
+        self.assertEqual(vm.starts, 7)
+
+    def test_a_hung_boot_is_booted_again_and_its_console_kept(self):
+        """12-11: three boots never answered; a boot normally answers in 5 s, and each wasted 480 s."""
+        import tempfile
+        from pathlib import Path
+        from aether.vm.machine import VMError
+        vm, component = self.make()
+        component.boot_timeout = 480.0
+        vm.dir = Path(tempfile.mkdtemp())
+        vm.console = ["\x1b[0;1;31mFAILED\x1b[0m Failed to start aether-agent.service", "login:"]
+        waits = []
+
+        def wait_agent(timeout):
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise VMError("AGENT_TIMEOUT", "the guest agent did not answer")
+        vm.wait_agent = wait_agent
+        component.on_initialize()
+        with self.assertLogs("aether", "WARNING") as logs:
+            self.assertTrue(component.on_request("VM.Run", {"name": "a.py", "code": "print(1)"}).ok)
+        self.assertEqual(waits, [120.0, 360.0])  # within the same budget
+        self.assertEqual(vm.starts, 2)
+        kept = (vm.dir / "boot-failures.log").read_text()
+        self.assertIn("FAILED Failed to start aether-agent.service", kept)
+        self.assertNotIn("\x1b", kept)
+        self.assertTrue(any("booting it again" in line for line in logs.output))
 
 
 class DiskStallRetryTest(OnDemandVMTest):

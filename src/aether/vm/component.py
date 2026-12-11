@@ -15,6 +15,7 @@ import re
 import shutil
 import time
 from collections import deque
+from pathlib import Path
 
 from ..core import AbstractComponent, ComponentError, Result, Schema
 from ..security import Risk
@@ -94,19 +95,47 @@ class VMComponent(AbstractComponent):
                                      "last N positions of the game")),
             "Chess against Stockfish in the VM: the board, the legal moves, and the engine's reply", Risk.LOW)
 
+    boot_retry_after = 120.0  # a boot reaches the agent in about 5 s (12-11); one this late is hung
+
     def _boot(self) -> None:
-        if self.fresh_from is not None:
-            self.vm.stop()
-            self.vm.dir.mkdir(parents=True, exist_ok=True)
-            clone(self.fresh_from.disk, self.vm.disk)
-            shutil.copy(self.fresh_from.efi, self.vm.efi)
-            (self.vm.dir / "provisioned").write_text(f"a fresh clone of {self.fresh_from.disk}\n")
-        self.vm.start(network=False)  # never a network device after provisioning
-        self._up = True
-        self.vm.wait_agent(self.boot_timeout)
+        """Boot, and boot once more if the agent has not answered in ``boot_retry_after``: three times in two
+        days (12-10, 12-11) a boot never answered and the whole 480 s budget went on waiting. The console of a
+        failed boot is kept in boot-failures.log beside the disk, so the next one shows why."""
+        first = min(self.boot_retry_after, self.boot_timeout)
+        for attempt, wait in enumerate((first, self.boot_timeout - first)):
+            if self.fresh_from is not None:
+                self.vm.stop()
+                self.vm.dir.mkdir(parents=True, exist_ok=True)
+                clone(self.fresh_from.disk, self.vm.disk)
+                shutil.copy(self.fresh_from.efi, self.vm.efi)
+                (self.vm.dir / "provisioned").write_text(f"a fresh clone of {self.fresh_from.disk}\n")
+            self.vm.start(network=False)  # never a network device after provisioning
+            self._up = True
+            try:
+                self.vm.wait_agent(wait)
+                break
+            except VMError as exc:
+                self._keep_console(exc)
+                if attempt or wait <= 0 or exc.code != "AGENT_TIMEOUT":
+                    raise
+                self.log.warning("the VM's agent did not answer in %.0fs; booting it again", wait)
+                self.vm.stop()
         self.booted_at = time.time()
         self.boots += 1
         self._open_apps()
+
+    def _keep_console(self, exc: Exception) -> None:
+        lines = [re.sub(r"\x1b\[[0-9;?!]*[A-Za-z]|\x1b", "", str(l)).strip()
+                 for l in list(getattr(self.vm, "console", []) or [])[-150:]]
+        try:
+            path = Path(self.vm.dir) / "boot-failures.log"
+            old = path.read_text()[-150_000:] if path.exists() else ""
+            path.write_text(old + f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {exc}\n" + "\n".join(l for l in lines if l)
+                            + "\n")
+        except (OSError, TypeError, AttributeError):
+            pass
+        tail = " | ".join(l for l in lines if l)[-600:]
+        self.log.warning("VM boot failed (%s); console ends: %s", exc, tail or "(nothing)")
 
     def _open_apps(self) -> None:
         if not self.open_apps:
