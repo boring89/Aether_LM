@@ -95,7 +95,8 @@ class HearingComponent(AbstractComponent):
                 made = music.render(tune.events, base.with_suffix(".wav"), tempo=tune.tempo)
                 listen_to = base.with_suffix(".wav")
                 try:  # a small copy for keeping and for the dashboard; the WAV is only for listening
-                    subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "96000", str(listen_to),
+                    # 64 kbps: AAC refuses 96 kbps for a mono 22 kHz tune, and the tune stayed a WAV (12-11)
+                    subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "64000", str(listen_to),
                                     str(base.with_suffix(".m4a"))], capture_output=True, timeout=60, check=True)
                     kept = base.with_suffix(".m4a")
                 except (OSError, subprocess.SubprocessError):

@@ -104,7 +104,10 @@ class HearingDriveTest(unittest.TestCase):
         self.assertEqual((result["title"], result["key"], result["revised"]), ("冬夜", "A minor", False))
         music = self.tmp / "data" / "music"
         self.assertEqual(len(list(music.glob("*.abc"))), 1)
-        self.assertEqual(len(list(music.glob("*.m4a"))) + len(list(music.glob("*.wav"))), 1)
+        if shutil.which("afconvert"):  # kept small: a 96 kbps request failed on mono 22 kHz and left a WAV (12-11)
+            self.assertEqual((len(list(music.glob("*.m4a"))), len(list(music.glob("*.wav")))), (1, 0))
+        else:
+            self.assertEqual(len(list(music.glob("*.wav"))), 1)
         self.assertTrue(any("bird 90%" in p and "A minor" in p for p in self.model.prompts
                             if p.startswith("You meant")))  # it hears its own tune back, with its facts
         self.assertEqual(self.drives.inner["tunes"][-1]["title"], "冬夜")
