@@ -303,6 +303,14 @@ def _visitor(daemon):
     return found
 
 
+def _away(app, reason: str | None) -> None:
+    """Aether steps aside for the user's GPU (or comes back): its drives wait, and maintenance does not take the
+    stopped model for a fault."""
+    app.drives.held = reason
+    if getattr(app, "maintenance", None) is not None:
+        app.maintenance.model_away = reason
+
+
 def _yielder(app):
     """The watch that lets Aether step aside for other GPU work; None where it cannot work (no launchd
     agent for the model server, no GPU counter, no drives, or switched off with AETHER_YIELD=0)."""
@@ -317,8 +325,8 @@ def _yielder(app):
     return hosting.Yielder(
         # the GPU load is Aether's own while it is calling its model (Metal leaves the server's CPU low)
         sample=lambda: (hosting.gpu_busy_average(), 100.0 if METER.active() else hosting.server_cpu_percent()),
-        hold=lambda reason: setattr(app.drives, "held", reason),
-        release=lambda: setattr(app.drives, "held", None),
+        hold=lambda reason: _away(app, reason),
+        release=lambda: _away(app, None),
         stop_server=lambda: hosting.unload(hosting.SERVER),
         start_server=lambda: hosting.load(hosting.SERVER) and hosting.wait_for(hosting.model_ready, 240),
         record=(lambda kind, data: identity.log.append(kind, data)) if identity is not None else None,

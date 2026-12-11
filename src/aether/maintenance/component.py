@@ -87,8 +87,13 @@ class Maintenance(AbstractComponent):
             except Exception as exc:
                 self.log.warning("could not record %s: %s", kind, exc)
 
+    model_away: str | None = None  # set while Aether has stepped aside and stopped its model on purpose
+
     def _model_ok(self) -> bool | None:
-        if not self.model_url:
+        """None when there is no model to check, or when it is down on purpose (12-11: a step-aside for the
+        user's GPU counted twice as "the model server does not answer", and its mood said something inside
+        was not right while nothing was)."""
+        if not self.model_url or self.model_away:
             return None
         try:
             base = self.model_url.split("/v1/")[0]

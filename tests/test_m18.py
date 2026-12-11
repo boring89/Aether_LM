@@ -88,6 +88,26 @@ class LeakTrendTest(unittest.TestCase):
         self.assertIn("failed", done["bad"])
 
 
+    def test_a_model_stopped_on_purpose_is_not_a_problem(self):
+        """12-11: stepping aside for the user's GPU counted as "the model server does not answer", twice."""
+        from types import SimpleNamespace
+        from aether.daemon import _away
+        from aether.maintenance import Maintenance, StateKeeper
+        m = Maintenance(StateKeeper(Path(tempfile.mkdtemp())), model_url="http://127.0.0.1:9/v1/chat")
+        pushed = []
+        m.push = lambda name, value: pushed.append(value.get("kind"))
+        self.assertFalse(m._model_ok())  # nothing listens there: a fault
+        app = SimpleNamespace(drives=SimpleNamespace(held=None), maintenance=m)
+        _away(app, "the computer is busy (GPU 83%)")
+        self.assertEqual(app.drives.held, "the computer is busy (GPU 83%)")
+        m.check()
+        self.assertNotIn("model", pushed)
+        _away(app, None)
+        self.assertIsNone(app.drives.held)
+        m.check()
+        self.assertIn("model", pushed)
+
+
 class DaemonTest(unittest.TestCase):
 
     def test_socket_control(self):
