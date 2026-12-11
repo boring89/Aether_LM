@@ -4,8 +4,9 @@
     .venv/bin/python scripts/dashboard.py            # http://127.0.0.1:8765
 
 It reads Aether's state files (drives.json, garden.json, the life log, the image catalogue, its drawings) and
-never writes anything or talks to the daemon. It listens on 127.0.0.1 only. The page asks for new state every
-few seconds.
+asks the daemon for its status, as ``scripts/aether top`` does (``top.collect``): it never writes anything or
+changes Aether. It listens on 127.0.0.1 only. The page asks for new state every few seconds. Tabs: what it
+sees, its state (the CLI's overview), chess, programs, the text adventure.
 """
 
 from __future__ import annotations
@@ -123,6 +124,70 @@ def describe(entry: dict) -> str:
     return kind or ""
 
 
+_cli: dict = {"at": 0.0, "value": None}
+
+
+def cli() -> dict:
+    """What ``aether top`` shows, as compact data (asked at most every 3 s)."""
+    if _cli["value"] is not None and time.time() - _cli["at"] < 3:
+        return _cli["value"]
+    from aether import top
+    d = top.collect(DATA)
+    s, inner = d.get("status") or {}, d.get("inner") or {}
+    play = inner.get("play") or {}
+    makes, quiz = inner.get("makes") or [], inner.get("quiz") or {}
+    puzzle, record, story = play.get("puzzle") or {}, play.get("chess_record") or {}, play.get("story") or {}
+    game, live = play.get("chess"), True
+    if not game:
+        game, live = play.get("chess_last"), False
+    res, yielding, use = s.get("resources") or {}, s.get("yield") or {}, s.get("model_use") or {}
+    last = makes[-1] if makes else None
+    value = {
+        "down": d.get("down") if s == {} else None,
+        "up_hours": s.get("up_hours"), "inbox": s.get("inbox", 0), "paused": d.get("paused") or "",
+        "mood": s.get("mood") or {},
+        "unhealthy": [n for n, ok in (s.get("healthy") or {}).items() if not ok],
+        "quarantined": list(s.get("quarantined") or {}),
+        "machine": {"rss_mb": res.get("rss_mb"), "threads": res.get("threads"), "model_up": d.get("model_up"),
+                    "model_sleeping": d.get("model_sleeping"), "model_gb": d.get("model_gb"),
+                    "gpu": yielding.get("gpu"), "yielding": bool(yielding.get("yielding")),
+                    "swap_gb": d.get("swap_gb"), "vm_up": d.get("vm_up"), "leaks": len(s.get("leaks") or [])},
+        "model_use": {"busy": use.get("busy_share", 0), "hours": use.get("hours", 0), "calls": use.get("calls", 0),
+                      "by": {k: v.get("calls", 0) for k, v in (use.get("by") or {}).items()}},
+        "next": sorted(({"what": r.get("what"), "at": r.get("at"), "why": r.get("why")}
+                        for r in s.get("outlook") or []), key=lambda r: r["at"] or 9e18),
+        "goals": s.get("goals") or [],
+        "lately": [{"time": t, "text": w} for t, w in (inner.get("doings") or [])[-8:]][::-1],
+        "totals": {"programs": [sum(1 for m in makes if m.get("ok")), len(makes)],
+                   "puzzles": [puzzle.get("won", 0), puzzle.get("lost", 0), puzzle.get("level", 1)],
+                   "chess": [record.get("won", 0), record.get("lost", 0), record.get("drawn", 0), record.get("skill", 0)],
+                   "story": [story.get("game"), story.get("sessions", 0)],
+                   "quiz": [quiz.get("right", 0), quiz.get("asked", 0)],
+                   "readings_24h": len(inner.get("read_times") or []), "writings": len(inner.get("writings") or []),
+                   "shelves": len(inner.get("shelves") or {})},
+        "subconscious": s.get("subconscious") or {},
+        "talk": [{"who": role, "text": content[:1500]} for role, content in d.get("talk") or []],
+        "warnings": [line[11:19] + " " + line[24:].replace("WARNING ", "").replace("aether.", "")[:300]
+                     for line in d.get("warnings") or []][::-1],
+        "chess": None if not game else {
+            "live": live, "color": game.get("color"), "result": game.get("result"), "moves": game.get("moves") or [],
+            "board": game.get("board") or "", "second_thoughts": game.get("second_thoughts", 0),
+            "thoughts": (game.get("thoughts") or [])[-12:][::-1], "lessons": (play.get("chess_lessons") or [])[-3:]},
+        "program": None if not last else {
+            **{k: last.get(k) for k in ("file", "what", "reading", "ok", "tests", "note", "next", "kept")},
+            "code": last.get("code") or "", "output": last.get("output") or "", "time": last.get("time"),
+            "earlier": [{k: m.get(k) for k in ("file", "what", "ok")} for m in makes[-6:-1][::-1]]},
+        "story": {"game": story.get("game"), "sessions": story.get("sessions", 0), "score": story.get("score"),
+                  "ended": story.get("ended"), "set_aside": story.get("set_aside"), "paused": story.get("paused"),
+                  "notes": story.get("notes") or "", "transcript": story.get("transcript") or [],
+                  "before": [{k: x.get(k) for k in ("game", "sessions", "score", "set_aside")}
+                             for x in (play.get("stories") or [])[-6:]],
+                  "shelf": sorted((play.get("shelf") or {}).keys())},
+    }
+    _cli.update(at=time.time(), value=value)
+    return value
+
+
 def state() -> dict:
     drives = read_json(DRIVES) or {}
     garden = read_json(GARDEN) or {}
@@ -147,11 +212,12 @@ def state() -> dict:
                    "beds": [{k: b.get(k) for k in ("stage", "species", "water", "weeds", "health")}
                             for b in garden.get("beds") or []]},
         "life": life(),
+        "cli": cli(),
     }
 
 
-PAGE = """<!DOCTYPE html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><title>Aether 正在看什麼</title>
+PAGE = r"""<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>Aether</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { color-scheme: dark; --bg:#111417; --card:#1a1f24; --line:#2a3138; --text:#e6e9ec; --dim:#8b949e;
@@ -187,17 +253,61 @@ PAGE = """<!DOCTYPE html>
   li:first-child { border-top:0; }
   li time { color:var(--dim); font-variant-numeric:tabular-nums; margin-right:8px; }
   .empty { color:var(--dim); }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  nav { display:flex; gap:4px; padding:8px 22px 0; border-bottom:1px solid var(--line); }
+  nav a { color:var(--dim); text-decoration:none; padding:8px 14px; border-radius:8px 8px 0 0; font-size:14px; }
+  nav a.on { color:var(--text); background:var(--card); border:1px solid var(--line); border-bottom-color:var(--card); margin-bottom:-1px; }
+  .tab { display:none; } .tab.on { display:grid; }
+  .wide { grid-template-columns: 1fr 1fr; }
+  pre { margin:0; font:13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre-wrap; color:var(--text); }
+  pre.code { counter-reset: line; } pre.code span { display:block; } pre.code span::before { counter-increment: line; content: counter(line); display:inline-block; width:3em; color:var(--dim); text-align:right; margin-right:1em; }
+  pre.board { font-size:18px; line-height:1.25; letter-spacing:.15em; }
+  .kv { display:grid; grid-template-columns: max-content 1fr; gap:4px 14px; font-size:14px; }
+  .kv dt { color:var(--dim); } .kv dd { margin:0; }
+  .bar { display:inline-block; vertical-align:middle; width:140px; height:7px; background:var(--line); border-radius:4px; overflow:hidden; margin-left:8px; }
+  .bar i { display:block; height:100%; background:var(--accent); }
+  .warn { color:#f0883e; } .good { color:#56d364; } .dim { color:var(--dim); }
+  .talk p { margin:6px 0; } .talk b { color:var(--dim); font-weight:500; margin-right:6px; }
+  @media (max-width: 900px) { main, .wide { grid-template-columns: 1fr; } }
 </style></head>
 <body>
 <header><h1>Aether</h1><span class="mood" id="mood"></span><span class="doing" id="doing"></span></header>
-<main>
+<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a></nav>
+<main class="tab" id="tab-see">
   <section class="card" id="seeing"><h2>正在看</h2><div class="empty">還沒看過圖。</div></section>
   <div class="side">
     <section class="card"><h2>花園</h2><div id="garden-meta" class="credit"></div><div class="garden" id="garden"></div></section>
     <section class="card drawing"><h2>最近的畫</h2><div id="drawing" class="empty">還沒畫過。</div></section>
     <section class="card"><h2>最近做的事</h2><ol id="life"></ol></section>
   </div>
+</main>
+<main class="tab wide" id="tab-state">
+  <div class="side">
+    <section class="card"><h2>概況</h2><div id="overview"></div></section>
+    <section class="card"><h2>機器</h2><div id="machine"></div></section>
+    <section class="card"><h2>累計</h2><div id="totals"></div></section>
+  </div>
+  <div class="side">
+    <section class="card"><h2>接下來</h2><ol id="next"></ol><div id="goals" class="dim"></div></section>
+    <section class="card"><h2>它自己的紀錄</h2><ol id="lately"></ol></section>
+    <section class="card talk"><h2>最後的對話</h2><div id="talk" class="empty">還沒有。</div></section>
+    <section class="card"><h2>警告（daemon.log）</h2><ol id="warnings"></ol></section>
+  </div>
+</main>
+<main class="tab wide" id="tab-chess">
+  <section class="card"><h2 id="chess-title">西洋棋</h2><pre class="board" id="board"></pre><div id="chess-meta" class="credit"></div><pre id="moves" class="dim" style="margin-top:10px"></pre></section>
+  <div class="side"><section class="card"><h2>它每一步的想法</h2><ol id="thoughts"></ol></section>
+    <section class="card"><h2>學到的教訓</h2><ol id="lessons"></ol></section></div>
+</main>
+<main class="tab wide" id="tab-programs">
+  <section class="card"><h2 id="prog-title">程式</h2><pre class="code" id="code"></pre></section>
+  <div class="side"><section class="card"><h2>它說</h2><div id="prog-note"></div></section>
+    <section class="card"><h2>輸出</h2><pre id="output" class="dim"></pre></section>
+    <section class="card"><h2>之前寫的</h2><ol id="earlier"></ol></section></div>
+</main>
+<main class="tab wide" id="tab-story">
+  <section class="card"><h2 id="story-title">文字冒險</h2><div id="story-log"></div></section>
+  <div class="side"><section class="card"><h2>它的筆記</h2><pre id="story-notes"></pre></section>
+    <section class="card"><h2>玩過、收起來的</h2><div id="story-before" class="dim"></div></section></div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -206,6 +316,83 @@ const clock = t => { const d = new Date(t * 1000); return d.toLocaleString("zh-T
 const ago = (now, t) => { const m = Math.round((now - t) / 60); return m < 1 ? "剛剛" : m < 60 ? `${m} 分鐘前` : `${Math.round(m/60)} 小時前`; };
 const STAGE = {empty:"", seed:"種子", sprout:"發芽", flowering:"開花", seeding:"結籽", dead:"枯死"};
 let shown = "";
+const WHAT = {"reading":"讀書","making":"寫程式","muse":"沉思","look":"看圖","sleep":"睡覺","quiz":"自我測驗","tend":"照顧花園",
+              "draw":"畫畫","letter":"寫信","essay":"寫文章","play (story)":"玩文字冒險","play (chess)":"下西洋棋","play (puzzle)":"解謎"};
+const until = (now, t) => { if (!t) return "-"; const m = Math.round((t - now) / 60); return m <= 0 ? "現在" : m < 60 ? `${m} 分鐘後` : `${(m/60).toFixed(1)} 小時後`; };
+const bar = v => `<span class="bar"><i style="width:${Math.max(0, Math.min(1, v || 0)) * 100}%"></i></span>`;
+const list = (id, items) => { $(id).innerHTML = items.length ? items.join("") : '<li class="dim">（沒有）</li>'; };
+
+function showTab() {
+  const name = (location.hash || "#see").slice(1);
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.id === "tab-" + name));
+  document.querySelectorAll("#tabs a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === "#" + name));
+}
+window.addEventListener("hashchange", showTab); showTab();
+
+function renderCli(c, now) {
+  if (!c) return;
+  const m = c.machine, u = c.model_use, t = c.totals;
+  $("overview").innerHTML = `<dl class="kv">
+    <dt>狀態</dt><dd>${c.down ? `<span class="warn">沒有回應：${esc(c.down)}</span>` : c.paused ? "暫停：" + esc(c.paused) : "醒著"}，已執行 ${(c.up_hours || 0).toFixed(1)} 小時</dd>
+    <dt>心情</dt><dd>${esc(c.mood.label || "")}</dd>
+    <dt>愉快</dt><dd>${bar(((c.mood.valence || 0) + 1) / 2)}</dd>
+    <dt>激動</dt><dd>${bar(c.mood.arousal)}</dd>
+    <dt>待讀的信</dt><dd>${c.inbox}</dd>
+    <dt>元件</dt><dd>${c.unhealthy.length || c.quarantined.length ? `<span class="warn">不健康：${esc(c.unhealthy.join("、") || "-")}；隔離：${esc(c.quarantined.join("、") || "-")}</span>` : '<span class="good">全部健康</span>'}</dd></dl>`;
+  const model = !m.model_up ? '<span class="warn">連不上</span>' : m.model_sleeping ? "閒置卸載" : "已載入";
+  $("machine").innerHTML = `<dl class="kv">
+    <dt>daemon</dt><dd>${(m.rss_mb || 0).toFixed(0)} MB，${m.threads || 0} 個執行緒</dd>
+    <dt>模型伺服器</dt><dd>${model}，${(m.model_gb || 0).toFixed(2)} GB</dd>
+    <dt>GPU</dt><dd>${m.gpu == null ? "-" : Math.round(m.gpu) + "%"}${m.yielding ? '　<span class="warn">（讓出給你的 GPU）</span>' : ""}</dd>
+    <dt>swap</dt><dd class="${m.swap_gb > 6 ? "warn" : ""}">${m.swap_gb == null ? "?" : m.swap_gb.toFixed(1) + " GB"}</dd>
+    <dt>虛擬機</dt><dd>${m.vm_up ? "開著" : "休息中"}</dd>
+    <dt>洩漏</dt><dd>${m.leaks}</dd>
+    <dt>模型忙碌</dt><dd>${Math.round(u.busy * 100)}%（${u.hours.toFixed(1)} 小時內 ${u.calls} 次：${Object.entries(u.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${v}`).join("、") || "-"}）</dd></dl>`;
+  const sub = c.subconscious || {}, best = sub.best || {}, rnd = sub.random || {};
+  $("totals").innerHTML = `<dl class="kv">
+    <dt>程式</dt><dd>${t.programs[0]}/${t.programs[1]} 跑成功</dd>
+    <dt>解謎</dt><dd>${t.puzzles[0]} 對 ${t.puzzles[1]} 錯（難度 ${t.puzzles[2]}）</dd>
+    <dt>西洋棋</dt><dd>${t.chess[0]} 勝 ${t.chess[1]} 敗 ${t.chess[2]} 和（引擎等級 ${t.chess[3]}）</dd>
+    <dt>文字冒險</dt><dd>${esc(t.story[0] || "-")} 第 ${t.story[1]} 回</dd>
+    <dt>測驗</dt><dd>記得 ${t.quiz[0]}/${t.quiz[1]}</dd>
+    <dt>閱讀</dt><dd>24 小時內 ${t.readings_24h} 次，書架 ${t.shelves} 個</dd>
+    <dt>寫作</dt><dd>${t.writings} 篇</dd>
+    <dt>潛意識</dt><dd>${sub.incubating ?? 0} 對在醞釀，掃過 ${sub.scans ?? 0} 次；連結 ${best.fruitful ?? 0}/${best.mused ?? 0}（挑選）、${rnd.fruitful ?? 0}/${rnd.mused ?? 0}（隨機）</dd></dl>`;
+  list("next", c.next.map(r => `<li><time>${until(now, r.at)}</time>${esc(WHAT[r.what] || r.what)}${r.why ? ` <span class="dim">（${esc(r.why)}）</span>` : ""}</li>`));
+  $("goals").innerHTML = c.goals.map(g => `目標：${esc(g)}`).join("<br>");
+  list("lately", c.lately.map(e => `<li><time>${ago(now, e.time)}</time>${esc(e.text)}</li>`));
+  $("talk").innerHTML = c.talk.length ? c.talk.map(x => `<p><b>${x.who === "user" ? "你" : "Aether"}</b>${esc(x.text)}</p>`).join("") : "還沒有。";
+  list("warnings", c.warnings.map(w => `<li class="warn">${esc(w)}</li>`));
+
+  const g = c.chess;
+  if (g) {
+    $("chess-title").textContent = g.live ? `西洋棋：進行中，它執${g.color === "white" ? "白" : "黑"}` : `西洋棋：上一盤${{won: "贏了", lost: "輸了", drawn: "和棋"}[g.result] || ""}`;
+    $("board").textContent = g.board || "（下一步起會畫出棋盤）";
+    $("chess-meta").textContent = `${g.moves.length} 步（第 ${Math.floor(g.moves.length / 2) + 1} 回合）` + (g.second_thoughts ? `，改變主意 ${g.second_thoughts} 次` : "");
+    const pairs = []; for (let i = 0; i < g.moves.length; i += 2) pairs.push(`${i / 2 + 1}.${g.moves.slice(i, i + 2).join(" ")}`);
+    $("moves").textContent = pairs.join("  ");
+    list("thoughts", g.thoughts.map(x => `<li class="${x.drop >= 100 ? "warn" : ""}"><time>第 ${x.ply} 步</time><b>${esc(x.move)}</b>　${esc(x.think || "")}${x.warned ? "　⚠ 被提醒過" : ""}${x.drop >= 100 ? `　（送掉約 ${(x.drop / 100).toFixed(1)} 兵）` : ""}</li>`));
+    list("lessons", g.lessons.map(l => `<li>${esc(l)}</li>`));
+  }
+  const p = c.program;
+  if (p) {
+    $("prog-title").innerHTML = `${esc(p.file)}：${esc(p.what)} <span class="${p.ok ? "good" : "warn"}">${p.ok ? "跑成功" : "失敗"}</span>`;
+    $("code").innerHTML = (p.code || "（沒有保存程式碼）").split("\n").map(l => `<span>${esc(l) || " "}</span>`).join("");
+    $("prog-note").innerHTML = `<div class="dim">讀了《${esc(p.reading)}》之後寫的${p.tests ? `，自己的測試 ${p.tests[0]}/${p.tests[1]}` : ""}</div><p>${esc(p.note || "")}</p>${p.next ? `<p class="dim">下次想試：${esc(p.next)}</p>` : ""}`;
+    $("output").textContent = p.output || "（沒有輸出）";
+    list("earlier", p.earlier.map(e => `<li><b>${esc(e.file)}</b>　${esc(e.what)} <span class="${e.ok ? "good" : "warn"}">${e.ok ? "✓" : "✗"}</span></li>`));
+  }
+  const st = c.story;
+  if (st && st.game) {
+    const state = st.set_aside ? "（卡住，放下了）" : st.paused ? "（收起來了，之後再回來）" : st.ended ? "（結束了）" : "";
+    $("story-title").textContent = `${st.game.replace(/\.z\d$/, "")}：第 ${st.sessions} 回，分數 ${st.score ?? "-"} ${state}`;
+    $("story-log").innerHTML = st.transcript.length ? st.transcript.map(e => { const [cmd, ...rest] = e.split("\n");
+        return `<p><b class="good">${esc(cmd)}</b><br><span class="dim">${esc(rest.join(" "))}</span></p>`; }).join("") : '<span class="dim">（這一回還沒有記錄）</span>';
+    $("story-notes").textContent = st.notes || "（還沒有筆記）";
+    $("story-before").innerHTML = [...st.before.map(b => `${esc(b.game)} ×${b.sessions}${b.set_aside ? "（卡住放下）" : ""}`),
+                                    ...st.shelf.map(g => `${esc(g)}（收起來，會再回來）`)].join("<br>") || "（還沒有）";
+  }
+}
 
 function render(s) {
   $("mood").textContent = s.asleep ? "睡著了" : s.mood;
@@ -234,6 +421,7 @@ function render(s) {
       ${esc(STAGE[b.stage] ?? b.stage)}${b.species ? "<br>" + esc(b.species) : ""}<div class="water" style="width:${Math.round((b.water||0)*100)}%"></div></div>`).join("");
   if (s.drawing) $("drawing").innerHTML = `<img src="/drawing/${encodeURIComponent(s.drawing)}" alt="">`;
   $("life").innerHTML = s.life.map(e => `<li><time>${clock(e.time)}</time>${esc(e.text)}</li>`).join("");
+  renderCli(s.cli, s.now);
 }
 
 async function tick() {
