@@ -75,6 +75,10 @@ KNOWLEDGE = os.environ.get("AETHER_KNOWLEDGE", "1").lower() in ("1", "true", "ye
 # M31: hearing (a sound library, Apple's SoundAnalysis) and composing tunes. Off until the library is in.
 # M32: web reading from a short allowlist (Wikipedia, Wikibooks); off unless AETHER_WEB=1
 WEB = os.environ.get("AETHER_WEB", "0").lower() in ("1", "true", "yes")
+# M33: the real weather of one place (Open-Meteo) for the garden; Taipei unless set
+WEATHER_PLACE = os.environ.get("AETHER_WEATHER_PLACE", "Taipei")
+WEATHER_LAT = float(os.environ.get("AETHER_WEATHER_LAT", "25.03"))
+WEATHER_LON = float(os.environ.get("AETHER_WEATHER_LON", "121.57"))
 WEB_DAILY = int(os.environ.get("AETHER_WEB_DAILY", "30"))
 HEARING = os.environ.get("AETHER_HEARING", "0").lower() in ("1", "true", "yes")
 SOUNDS_DIR = Path(os.environ.get("AETHER_SOUNDS_DIR", DATA_DIR / "sounds"))

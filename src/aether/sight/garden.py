@@ -48,6 +48,20 @@ def daylight_at(t: float, latitude: float = LATITUDE) -> float:
 ACTIONS = ("plant", "water", "weed", "harvest")
 
 
+def garden_weather(day: dict) -> str:
+    """A real day's weather (Open-Meteo, M33) in the garden's words."""
+    code = int(day.get("code") or 0)
+    if (day.get("temp_min") is not None and day["temp_min"] <= 0) or code in (56, 57, 66, 67, 71, 73, 75, 77, 85, 86):
+        return "frost"
+    if (day.get("precip") or 0) >= 1.0 or code in (61, 63, 65, 80, 81, 82, 95, 96, 99):
+        return "rain"
+    if (day.get("wind") or 0) >= 35:
+        return "dry wind"
+    if code in (2, 3, 45, 48, 51, 53, 55):
+        return "cloudy"
+    return "sunny"
+
+
 def _empty_bed() -> dict:
     return {"stage": "empty", "species": "", "age": 0, "water": 0.5, "weeds": 0.0, "health": 1.0}
 
@@ -97,7 +111,8 @@ class Garden:
             self.state["season"] = season
         if step % 4 == 0:  # a new day's weather
             previous = self.state["weather"]
-            weather = previous if rng.random() < 0.55 and SEASON_WEATHER[season][WEATHER.index(previous)] else \
+            real = self.state.get("real", {}).get(time.strftime("%Y-%m-%d", time.localtime(when)))
+            weather = garden_weather(real) if real else previous if rng.random() < 0.55 and SEASON_WEATHER[season][WEATHER.index(previous)] else \
                 rng.choices(WEATHER, SEASON_WEATHER[season])[0]
             self.state["weather"] = weather
             if weather != previous:
@@ -145,6 +160,18 @@ class Garden:
                     bed["stage"] = "dead"
                     notes.append(f"bed {index}: the {bed['species']} withered, its season over")
         return notes
+
+    def set_real(self, place: dict, days: list[dict], now: dict | None = None) -> None:
+        """M33: the real weather of a place; the garden's days follow it where it is known."""
+        real = dict(self.state.get("real", {}))
+        for day in days:
+            if isinstance(day, dict) and isinstance(day.get("date"), str):
+                real[day["date"]] = {k: day.get(k) for k in ("code", "sky", "temp_min", "temp_max", "precip", "wind")}
+        self.state["real"] = dict(sorted(real.items())[-10:])
+        self.state["place"] = {"name": str(place.get("name", ""))[:60], "lat": float(place.get("lat", LATITUDE))}
+        if now:
+            self.state["outside"] = {k: now.get(k) for k in ("time", "temp", "sky", "precip", "wind", "day")}
+        self.save()
 
     @staticmethod
     def _neighbours(index: int) -> list[int]:
@@ -197,8 +224,11 @@ class Garden:
         needs = [i for i, b in enumerate(beds) if b["stage"] not in ("empty", "dead")
                  and (b["water"] < 0.25 or b["weeds"] > 0.5)]
         now = self.state["started"] + self.state["steps"] * STEP
+        place = self.state.get("place") or {}
+        outside = self.state.get("outside")
         return {"day": self.state["steps"] // 4, "weather": self.state["weather"], "season": season_at(now),
-                "daylight": daylight_at(now), "plants": counts,
+                "daylight": daylight_at(now, place.get("lat", LATITUDE)), "plants": counts,
+                "place": place.get("name", ""), "outside": outside,
                 "harvested": self.state["harvested"],
                 "beds": [{"bed": i, "stage": b["stage"], "species": b["species"], "water": round(b["water"], 2),
                           "weeds": round(b["weeds"], 2), "health": round(b["health"], 2)}

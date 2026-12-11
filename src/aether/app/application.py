@@ -203,6 +203,7 @@ def default_policy() -> Policy:
         # from the model: it sends a few search words and reads refs a search returned
         .allow("Drives", Operation.EXEC, "Web.Search")
         .allow("Drives", Operation.EXEC, "Web.Read")
+        .allow("Drives", Operation.EXEC, "Web.Weather")  # M33: a fixed place, no words from the model
         .allow("User", Operation.EXEC, "Web.*")
         .allow("User", Operation.EXEC, "Knowledge.*")
         .allow("AetherLM", Operation.EXEC, "Knowledge.About")
@@ -508,7 +509,8 @@ class Application:
         if web:
             from aether.web import WebComponent
             base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
-            self.web = WebComponent(base / "web" / "log.jsonl", daily=settings.WEB_DAILY)
+            self.web = WebComponent(base / "web" / "log.jsonl", daily=settings.WEB_DAILY,
+                                    place=(settings.WEATHER_PLACE, settings.WEATHER_LAT, settings.WEATHER_LON))
             components.append(self.web)
 
         self.knowledge = None

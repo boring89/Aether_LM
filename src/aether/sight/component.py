@@ -139,6 +139,8 @@ class GardenComponent(AbstractComponent):
             species=Schema(str, optional=True, description="To plant: " + ", ".join(SPECIES))),
             "Do one thing to one bed of the garden", Risk.LOW)
         dmz.capability("Garden.Drawing", None, "The garden as drawing commands", Risk.LOW)
+        dmz.capability("Garden.Weather", Schema.struct(place=dict, days=list, now=Schema(dict, optional=True)),
+                       "The real weather of a place (from Web.Weather); the garden's days follow it", Risk.LOW)
 
     def on_initialize(self):
         from .garden import Garden
@@ -157,6 +159,9 @@ class GardenComponent(AbstractComponent):
             except ValueError as exc:
                 return self.reject("INVALID_TYPE", str(exc))
             return Result.completed(source=self.name, value=done)
+        if name == "Garden.Weather":
+            self.garden.set_real(params["place"], params["days"], params.get("now"))
+            return Result.completed(source=self.name, value=True)
         if name == "Garden.Drawing":
             return Result.completed(source=self.name, value=self.garden.drawing())
         return super().on_request(name, params)

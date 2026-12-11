@@ -50,7 +50,7 @@ If what they saw is not what you meant, rewrite the commands so it reads better 
 commands, after "TITLE: ..."). If it already reads as you meant, answer exactly: KEEP"""
 
 TEND_PROMPT = """You are Aether, visiting the small garden you look after (24 beds, numbered 0 to 23).
-Today: day {day}, {season}, {weather}, {daylight} hours of daylight. Harvested so far: {harvested}.
+Today: day {day}, {season}, {weather}, {daylight} hours of daylight. Harvested so far: {harvested}.{outside}
 Since your last visit: {since}
 Beds (stage, plant, water 0..1, weeds 0..1, health 0..1): {beds}
 Beds that need care: {needs}
@@ -69,6 +69,16 @@ Then one line "NOTE: <one sentence in Traditional Chinese, first person, about t
 
 SEE_DRAWING = ("Ignore any written words. Judging only by the shapes and colours, what does this picture show? "
                "One sentence.")
+
+
+def _outside(garden: dict) -> str:
+    """M33: the real weather where the garden is, when it is known."""
+    now = garden.get("outside")
+    if not now:
+        return ""
+    return (f"\nOutside, for real, in {garden.get('place') or 'the garden\'s town'}: {now.get('temp')}°C, "
+            f"{now.get('sky')}, wind {now.get('wind')} km/h ({now.get('time', '')}). The garden's weather follows "
+            "the real days.")
 
 
 def _commands(text: str) -> str:
@@ -214,8 +224,22 @@ class SightMixin:
 
     # ------------------------------------------------------------------ the garden
 
+    weather_every = 6 * 3600.0
+
+    def _real_weather(self) -> None:
+        """M33: now and then, the real weather of the garden's place (Web.Weather) goes into the garden."""
+        if self.clock() - self.inner.get("weather_at", 0) < self.weather_every or not self._can("Web.Weather"):
+            return
+        self.inner["weather_at"] = self.clock()
+        weather = self._value("Web.Weather", None, 40)
+        if not weather:
+            return
+        self.request("Garden.Weather", {"place": {"name": weather["place"], "lat": weather["lat"]},
+                                        "days": weather["days"], "now": weather["now"]}).wait(30)
+
     def tend_garden(self) -> dict | None:
         self.inner["last_action"]["tend"] = self.clock()
+        self._real_weather()
         garden = self._value("Garden.Visit")
         if not garden:
             return None
@@ -225,6 +249,7 @@ class SightMixin:
         try:
             reply = self._ask(TEND_PROMPT.format(day=garden["day"], weather=garden["weather"],
                                                  season=garden.get("season", ""), daylight=garden.get("daylight", ""),
+                                                 outside=_outside(garden),
                                                  harvested=garden["harvested"], since=since, beds=beds[:2500],
                                                  needs=garden["needs_care"] or "none"), "What will you do?")
         except Exception:  # noqa: BLE001
