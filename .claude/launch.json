@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dashboard",
+      "runtimeExecutable": "/Users/user/Documents/Aether_LM/.venv/bin/python",
+      "runtimeArgs": ["scripts/dashboard.py", "--port", "8765"],
+      "port": 8765
+    }
+  ]
+}

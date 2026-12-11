@@ -124,9 +124,18 @@ class SightMixin:
         boxes = []
         if reflex.get("novelty", 1.0) >= self.look_closer_novelty or sure < self.look_unsure:
             boxes = (reflex.get("attention") or [])[:1] + (reflex.get("objects") or [])[:1]
+        # what it is looking at, for the dashboard (12-11): the picture, where the eye went, the quick labels
+        self.inner["seeing"] = {"time": self.clock(), "id": entry["id"], "title": entry["title"][:200],
+                                "boxes": [{k: round(float(b.get(k, 0)), 4) for k in ("x", "y", "w", "h")}
+                                          for b in boxes],
+                                "labels": [[l["label"], round(float(l.get("confidence", 0)), 2)] for l in labels[:5]],
+                                "novelty": reflex.get("novelty"), "faces": reflex.get("faces", 0), "looking": True}
         seen = self._value("Sight.See", {"id": entry["id"], "boxes": boxes}, 300)
         if not seen:
+            self.inner["seeing"]["looking"] = False
             return None
+        self.inner["seeing"].update(glance=str(seen.get("glance", ""))[:600],
+                                    closer=[str(c)[:300] for c in seen.get("closer") or []], looking=False)
         quick = ", ".join(l["label"] for l in labels[:4]) or "nothing sure"
         quick += f"; {reflex.get('faces', 0)} faces; text: {' '.join(reflex.get('text') or [])[:80] or 'none'}"
         looked = seen["glance"] + (" Closer: " + " ".join(seen["closer"]) if seen.get("closer") else "")
@@ -138,6 +147,7 @@ class SightMixin:
             return None
         if not note:
             return None
+        self.inner["seeing"]["note"] = note
         self.request("Memory.Store", {"text": f"我看了一張圖《{entry['title'][:80]}》：{note}", "kind": "note",
                                       "importance": 0.4}).wait(30)
         result = {"id": entry["id"], "title": entry["title"], "novelty": reflex.get("novelty"),

@@ -178,6 +178,11 @@ class SightTest(unittest.TestCase):
         self.assertEqual(len(self.eyes.asked), 3)
         self.assertTrue(self.memories("我看了一張圖《Bald eagle》"))
         self.assertIsNotNone(self.app.sight.library.get(1)["looked"])
+        seeing = self.drives.inner["seeing"]  # for the dashboard (12-11)
+        self.assertEqual((seeing["id"], seeing["title"], len(seeing["boxes"]), seeing["looking"]),
+                         (1, "Bald eagle", 2, False))
+        self.assertTrue(seeing["glance"] and seeing["note"])
+        self.assertEqual(set(seeing["boxes"][0]), {"x", "y", "w", "h"})
         self.assertIsNone(self.drives.look_at_something())  # nothing new left to look at
 
     def test_it_draws_looks_and_redraws(self):
