@@ -71,9 +71,12 @@ sudo -u "$OWNER" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$OWNER")
   gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true
 
 step "6/8 battery charges to 80 % at most"
-echo 'ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="BAT0", ATTR{charge_control_end_threshold}="80"' \
+# the G16 calls its battery BAT1, others BAT0
+echo 'ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="BAT[0-9]", ATTR{charge_control_end_threshold}="80"' \
   > /etc/udev/rules.d/90-battery-limit.rules
-echo 80 > /sys/class/power_supply/BAT0/charge_control_end_threshold || echo "(could not set it now; the rule applies at boot)"
+for battery in /sys/class/power_supply/BAT*; do
+  echo 80 > "$battery/charge_control_end_threshold" || echo "(could not set it now; the rule applies at boot)"
+done
 
 step "7/8 Wi-Fi power saving off (now and after reboots)"
 printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/99-aether-wifi-powersave.conf
@@ -83,5 +86,5 @@ step "8/8 security updates install themselves but never reboot"
 echo 'Unattended-Upgrade::Automatic-Reboot "false";' > /etc/apt/apt.conf.d/52aether-no-reboot
 
 printf '\nDone. CUDA: '; /usr/local/cuda/bin/nvcc --version | tail -1
-echo "Battery limit: $(cat /sys/class/power_supply/BAT0/charge_control_end_threshold)"
+echo "Battery limit: $(cat /sys/class/power_supply/BAT*/charge_control_end_threshold)"
 echo "Tell Claude it is done; it builds llama.cpp and starts the service from the Mac."
