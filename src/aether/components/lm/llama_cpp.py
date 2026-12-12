@@ -16,9 +16,14 @@ from .base import ModelError, ModelReply, ToolCall
 
 class LlamaCppModel:
 
-    def __init__(self, url: str, timeout: float = 300.0, **options: Any):
+    def __init__(self, url: str, timeout: float = 300.0, api_key: str | None = None, connect_timeout: float = 5.0,
+                 **options: Any):
         self.url = url
         self.timeout = timeout
+        # M37: a model on another machine answers only with its key; an unreachable one fails in seconds, not
+        # after the whole read timeout, so the next model can take over
+        self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self.connect_timeout = connect_timeout
         #: extra request fields, e.g. temperature=0.7
         self.options = options
 
@@ -28,7 +33,8 @@ class LlamaCppModel:
             body["tools"] = tools
 
         try:
-            response = requests.post(self.url, json=body, timeout=self.timeout)
+            response = requests.post(self.url, json=body, headers=self._headers,
+                                     timeout=(self.connect_timeout, self.timeout))
         except requests.RequestException as exc:
             raise ModelError(f"cannot reach llama-server at {self.url} ({type(exc).__name__})") from exc
 
@@ -37,6 +43,8 @@ class LlamaCppModel:
         except ValueError as exc:
             raise ModelError(f"llama-server returned HTTP {response.status_code}") from exc
 
+        if response.status_code == 401:
+            raise ModelError(f"llama-server at {self.url} refused the key (HTTP 401)")
         if "error" in data:
             raise ModelError(str(data["error"]))
 

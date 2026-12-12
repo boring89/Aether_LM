@@ -239,3 +239,88 @@ class Yielder:
 
     def status(self) -> dict:
         return {"yielding": self.yielding, "since": self.since, **self.last}
+
+
+# ----------------------------------------------------------------------
+# M37: the model on another machine
+# ----------------------------------------------------------------------
+
+def remote_ready(url: str, key: str | None, timeout: float = 4.0) -> bool:
+    """True if the llama-server behind ``url`` (a chat-completions URL) answers /health with its key."""
+    base = url.split("/v1/")[0]
+    request = urllib.request.Request(f"{base}/health")
+    if key:
+        request.add_header("Authorization", f"Bearer {key}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return json.loads(reply.read() or b"{}").get("status") == "ok"
+    except (OSError, ValueError):
+        return False
+
+
+class Standby:
+    """While the model runs on another machine, this computer's own model server is only a stand-in.
+
+    Once a minute: when the other machine has answered ``up_samples`` times in a row, the local server is
+    stopped (its memory and GPU go back to the user); when it has failed ``down_samples`` times in a row (the
+    lid shut, the Wi-Fi gone), the local server is started, unless something else is using this GPU, and then
+    the drives wait instead. Requests themselves switch at once (``FallbackModel``); this only decides whether
+    the stand-in is running. Everything is passed in, so the rule is tested without launchd or a network.
+    """
+
+    up_samples = 2
+    down_samples = 2
+
+    def __init__(self, remote_up, local_loaded, start_local, stop_local, gpu_busy, hold, release, record=None):
+        self.remote_up, self.local_loaded = remote_up, local_loaded
+        self.start_local, self.stop_local, self.gpu_busy = start_local, stop_local, gpu_busy
+        self.hold, self.release, self.record = hold, release, record
+        self.up = self.down = 0
+        self.held = False
+        self.where: str | None = None  # "remote" or "local", once known
+
+    def step(self) -> str | None:
+        """One sample. Returns "remote", "local" or "held" when the state changed."""
+        if self.remote_up():
+            self.up, self.down = self.up + 1, 0
+        else:
+            self.up, self.down = 0, self.down + 1
+        if self.up >= self.up_samples:
+            changed = None
+            if self.local_loaded():
+                self.stop_local()
+            if self.held:
+                self.held = False
+                self.release()
+            if self.where != "remote":
+                changed = self._moved("remote")
+            return changed
+        if self.down >= self.down_samples:
+            if self.local_loaded():
+                if self.held:
+                    self.held = False
+                    self.release()
+                return self._moved("local") if self.where != "local" else None
+            if self.gpu_busy():
+                if not self.held:
+                    self.held = True
+                    self.hold("the model machine is away and this computer's GPU is busy")
+                    if self.record:
+                        self.record("model_away", {})
+                    return "held"
+                return None
+            if self.start_local():
+                if self.held:
+                    self.held = False
+                    self.release()
+                return self._moved("local")
+        return None
+
+    def _moved(self, where: str) -> str:
+        self.where = where
+        if self.record:
+            self.record("model_moved", {"to": where})
+        return where
+
+    def status(self) -> dict:
+        return {"model_at": self.where, "held": self.held, "remote_up_in_row": self.up, "remote_down_in_row": self.down}

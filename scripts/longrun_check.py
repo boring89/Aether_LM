@@ -54,6 +54,13 @@ def main() -> int:
         lines.append(f"- mood: {(status.get('mood') or {}).get('label')}; asleep: {status.get('asleep')}; "
                      f"goals: {status.get('goals') or 'none'}; inbox: {status.get('inbox')}")
         stepped = status.get("yield") or {}
+        where = status.get("model") or {}  # M37: with the model on another machine
+        if where:
+            lines.append(f"- model: answered last by {where.get('current') or '-'}; "
+                         + ", ".join(f"{m['model'].split('/v1/')[0]} {'up' if m['up'] else 'DOWN'}"
+                                     for m in where.get("models") or [])
+                         + (f"; stand-in {stepped.get('model_at')}, held {stepped.get('held')}"
+                            if "model_at" in stepped else ""))
         if stepped.get("yielding"):
             lines.append(f"- STEPPED ASIDE since {time.strftime('%m-%d %H:%M', time.localtime(stepped['since']))}: "
                          f"something else is using the GPU ({stepped.get('gpu')}%); the model server is stopped "

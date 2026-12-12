@@ -20,6 +20,25 @@ MODEL_URL = os.environ.get(
 # M20: more models to fall back on, in order, separated by spaces (e.g. a small local model, another machine).
 MODEL_FALLBACK_URLS = os.environ.get("AETHER_MODEL_FALLBACK_URLS", "").split()
 
+# M37: the model may run on another machine (the G16). Its llama-server is started with --api-key; the same
+# key is kept here in a file only the user can read, and sent only to models that are not on this computer.
+MODEL_KEY_FILE = Path(os.environ.get("AETHER_MODEL_KEY_FILE", str(Path.home() / ".config" / "aether" / "model_api_key")))
+
+
+def model_key() -> str | None:
+    """The key for a model on another machine, or None (never logged, never sent to this computer's server)."""
+    try:
+        key = MODEL_KEY_FILE.read_text().strip()
+    except OSError:
+        return None
+    return key or None
+
+
+def is_local_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
 # Reasoning ("thinking") mode multiplies reply latency (146 s vs 4 s for a short
 # answer with Qwen3.5-9B on an M2 Pro), so Aether turns it off unless asked.
 MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "true", "yes")

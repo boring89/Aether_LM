@@ -153,6 +153,7 @@ class Daemon:
                     "outlook": self._outlook(), "model_use": _model_use(),
                     "subconscious": self.app.drives.subconscious_report() if self.app.drives is not None else None,
                     "yield": self.yielder.status() if self.yielder is not None else None,
+                    "model": _model_where(self.app),
                     "visitor": self.visitor.status() if self.visitor is not None else None}
         if op == "wake":  # come back now from stepping aside; the model server takes a minute or two
             if self.yielder is None or not self.yielder.yielding:
@@ -256,7 +257,7 @@ def run() -> int:
         from aether.drives.component import apply_pace
         apply_pace(app.drives, settings.DRIVES_PACE)
     daemon = Daemon(app)
-    daemon.yielder = _yielder(app)
+    daemon.yielder = _standby(app) if not settings.is_local_url(settings.MODEL_URL) else _yielder(app)
     daemon.visitor = _visitor(daemon)
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)
@@ -310,6 +311,35 @@ def _away(app, reason: str | None) -> None:
     app.drives.held = reason
     if getattr(app, "maintenance", None) is not None:
         app.maintenance.model_away = reason
+
+
+def _model_where(app) -> dict | None:
+    """M37: which model answered last and which are up (only with more than one model)."""
+    model = getattr(app.lm, "model", None)
+    model = getattr(model, "backend", model)
+    if not hasattr(model, "status"):
+        return None
+    return {"current": getattr(model, "current", None), "models": model.status()}
+
+
+def _standby(app):
+    """M37: the model runs on another machine and this computer's server is its stand-in (aether.hosting)."""
+    from aether import hosting
+
+    identity = getattr(app, "identity", None)
+    standby = hosting.Standby(
+        remote_up=lambda: hosting.remote_ready(settings.MODEL_URL, settings.model_key()),
+        local_loaded=lambda: hosting.loaded(hosting.SERVER),
+        start_local=lambda: hosting.load(hosting.SERVER) and hosting.wait_for(hosting.model_ready, 240),
+        stop_local=lambda: hosting.unload(hosting.SERVER),
+        gpu_busy=lambda: (hosting.gpu_busy_average() or 0.0) >= hosting.Yielder.busy_gpu,
+        hold=lambda reason: _away(app, reason),
+        release=lambda: _away(app, None),
+        record=(lambda kind, data: identity.log.append(kind, data)) if identity is not None else None)
+    # it answers the daemon's yield loop and the status op like the Yielder does
+    standby.yielding = False
+    standby.resume = lambda: None
+    return standby
 
 
 def _yielder(app):

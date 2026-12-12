@@ -287,7 +287,10 @@ def model_name(model: ModelBackend) -> str:
         import urllib.request
         try:
             base = url.split("/v1/")[0]
-            with urllib.request.urlopen(f"{base}/v1/models", timeout=2) as response:
+            request = urllib.request.Request(f"{base}/v1/models")
+            if not settings.is_local_url(url) and settings.model_key():
+                request.add_header("Authorization", f"Bearer {settings.model_key()}")
+            with urllib.request.urlopen(request, timeout=2) as response:
                 name = json.load(response)["data"][0]["id"]
                 return Path(name).name.removesuffix(".gguf")
         except Exception:
@@ -298,7 +301,8 @@ def model_name(model: ModelBackend) -> str:
 def default_model() -> ModelBackend:
     def backend(url):
         return LlamaCppModel(url, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING},
-                             max_tokens=settings.MODEL_MAX_TOKENS)
+                             max_tokens=settings.MODEL_MAX_TOKENS,
+                             api_key=None if settings.is_local_url(url) else settings.model_key())
     from aether.components.lm.meter import Metered  # M30: every call is counted, by who made it
     if not settings.MODEL_FALLBACK_URLS:
         return Metered(backend(settings.MODEL_URL))
