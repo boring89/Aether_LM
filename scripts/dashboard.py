@@ -139,6 +139,29 @@ def describe(entry: dict) -> str:
 _cli: dict = {"at": 0.0, "value": None}
 
 
+def _remote_model(status: dict) -> dict:
+    """M37: the model on another machine, if Aether uses one: where, whether it answers our key, and whether
+    the model is loaded (the key stays in this process)."""
+    urls = [m.get("model", "") for m in (status.get("model") or {}).get("models") or []]
+    remote = next((u for u in urls if not settings.is_local_url(u)), None)
+    if not remote:
+        return {}
+    import urllib.request
+    base = remote.split("/v1/")[0]
+    request = urllib.request.Request(base + "/props")
+    if settings.model_key():
+        request.add_header("Authorization", f"Bearer {settings.model_key()}")
+    try:
+        with urllib.request.urlopen(request, timeout=2) as reply:
+            props = json.loads(reply.read() or b"{}")
+        up, sleeping = True, props.get("is_sleeping")
+    except (OSError, ValueError):
+        up, sleeping = False, None
+    current = (status.get("model") or {}).get("current") or ""
+    return {"remote": base.split("//")[-1], "remote_up": up, "remote_sleeping": sleeping,
+            "answering": "remote" if current == remote else "local" if current else ""}
+
+
 def cli() -> dict:
     """What ``aether top`` shows, as compact data (asked at most every 3 s)."""
     if _cli["value"] is not None and time.time() - _cli["at"] < 3:
@@ -163,7 +186,8 @@ def cli() -> dict:
         "machine": {"rss_mb": res.get("rss_mb"), "threads": res.get("threads"), "model_up": d.get("model_up"),
                     "model_sleeping": d.get("model_sleeping"), "model_gb": d.get("model_gb"),
                     "gpu": yielding.get("gpu"), "yielding": bool(yielding.get("yielding")),
-                    "swap_gb": d.get("swap_gb"), "vm_up": d.get("vm_up"), "leaks": len(s.get("leaks") or [])},
+                    "swap_gb": d.get("swap_gb"), "vm_up": d.get("vm_up"), "leaks": len(s.get("leaks") or []),
+                    **_remote_model(s)},
         "model_use": {"busy": use.get("busy_share", 0), "hours": use.get("hours", 0), "calls": use.get("calls", 0),
                       "by": {k: v.get("calls", 0) for k, v in (use.get("by") or {}).items()}},
         "next": sorted(({"what": r.get("what"), "at": r.get("at"), "why": r.get("why")}
@@ -483,10 +507,13 @@ function renderCli(c, now) {
     <dt>激動</dt><dd>${bar(c.mood.arousal)}</dd>
     <dt>待讀的信</dt><dd>${c.inbox}</dd>
     <dt>元件</dt><dd>${c.unhealthy.length || c.quarantined.length ? `<span class="warn">不健康：${esc(c.unhealthy.join("、") || "-")}；隔離：${esc(c.quarantined.join("、") || "-")}</span>` : '<span class="good">全部健康</span>'}</dd></dl>`;
-  const model = !m.model_up ? '<span class="warn">連不上</span>' : m.model_sleeping ? "閒置卸載" : "已載入";
+  const local = !m.model_up ? (m.remote ? "停用中" : '<span class="warn">連不上</span>') : m.model_sleeping ? "閒置卸載" : "已載入";
+  const model = !m.remote ? `${local}，${(m.model_gb || 0).toFixed(2)} GB`
+    : `G16（${esc(m.remote)}）${!m.remote_up ? '<span class="warn">連不上</span>' : m.remote_sleeping ? "閒置卸載" : "已載入"}`
+      + `${m.answering === "local" ? '，<span class="warn">目前由 Mac 回答</span>' : ""}；Mac 備援${local}${m.model_up ? `，${(m.model_gb || 0).toFixed(2)} GB` : ""}`;
   $("machine").innerHTML = `<dl class="kv">
     <dt>daemon</dt><dd>${(m.rss_mb || 0).toFixed(0)} MB，${m.threads || 0} 個執行緒</dd>
-    <dt>模型伺服器</dt><dd>${model}，${(m.model_gb || 0).toFixed(2)} GB</dd>
+    <dt>模型伺服器</dt><dd>${model}</dd>
     <dt>GPU</dt><dd>${m.gpu == null ? "-" : Math.round(m.gpu) + "%"}${m.yielding ? '　<span class="warn">（讓出給你的 GPU）</span>' : ""}</dd>
     <dt>swap</dt><dd class="${m.swap_gb > 6 ? "warn" : ""}">${m.swap_gb == null ? "?" : m.swap_gb.toFixed(1) + " GB"}</dd>
     <dt>虛擬機</dt><dd>${m.vm_up ? "開著" : "休息中"}</dd>
