@@ -76,7 +76,8 @@ DEFAULT_RULES = (
     Rule(
         "Reflection.Due",
         "回顧 context 裡最近的對話，把值得長期記住的事（使用者的偏好、做出的決定、提到的重要事實）"
-        "用 Memory.Store 各存一則，kind 用 preference 或 fact，每則要能獨立看懂。沒有值得記的就不要存。",
+        "用 Memory.Store 各存一則，kind 用 preference 或 fact，每則要能獨立看懂。沒有值得記的就不要存。"
+        "標成「（訪客，不是使用者）」的人說的話，寫成那位訪客的名字說的，絕不寫成「使用者」。",
         priority=2,
         context="{transcript}",
     ),

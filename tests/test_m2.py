@@ -370,6 +370,19 @@ class ReflectionTest(unittest.TestCase):
         self.assertIn("使用者：我比較喜歡用 Python", payload["transcript"])
         self.assertIn("Aether：好的，記住了", payload["transcript"])
 
+    def test_a_visitor_is_not_written_down_as_the_user(self):
+        # 12-12 10:37: Claude's words during a visit were consolidated as "使用者 Claude …"
+        from types import SimpleNamespace
+        reflection = Reflection()
+        reflection.on_data(SimpleNamespace(name="User.Input", value={"text": "我喜歡對話寫得好的書", "visitor": "Claude"}))
+        reflection.on_data(SimpleNamespace(name="AetherLM.Response", value={"text": "我也是"}))
+        reflection.on_data(SimpleNamespace(name="User.Input", value={"text": "專案放在 Documents"}))
+        lines = reflection._lines
+        self.assertEqual(lines[0], "Claude（訪客，不是使用者）：我喜歡對話寫得好的書")
+        self.assertEqual(lines[2], "使用者：專案放在 Documents")
+        self.assertFalse(lines[0].startswith("使用者"))
+        self.assertEqual(reflection._user_turns, 2)  # a visit is still a conversation worth reflecting on
+
 
 class AttentionTest(unittest.TestCase):
 

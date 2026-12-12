@@ -42,7 +42,11 @@ class Reflection(AbstractComponent):
             return
 
         if handle.name == self.user_input:
-            self._lines.append(f"使用者：{text.strip()}")
+            # A visitor (Claude, 12-10) is not the user: written as "使用者" its words became facts about the user
+            # (12-12 10:37 "使用者 Claude …"; 13 of 17 facts from the visits).
+            visitor = value.get("visitor") if hasattr(value, "get") else None
+            who = f"{str(visitor).strip()[:40]}（訪客，不是使用者）" if visitor and str(visitor).strip() else "使用者"
+            self._lines.append(f"{who}：{text.strip()}")
             self._user_turns += 1
         elif handle.name == self.response:
             self._lines.append(f"Aether：{text.strip()}")
