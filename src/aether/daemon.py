@@ -26,6 +26,7 @@ that it slept, and the stores are closed.
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import logging
 import os
@@ -367,11 +368,21 @@ def call(request: dict, path: Path = SOCKET, timeout: float = 30) -> dict:
     return json.loads(data)
 
 
+def listen_for_stack_dump() -> bool:
+    """`kill -USR1 <pid>` writes every thread's Python stack to stderr (data/daemon.log under launchd).
+    12-12: AetherLM stopped beating for half an hour with the model idle and no way to see where it was."""
+    if not hasattr(signal, "SIGUSR1"):
+        return False
+    faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True, chain=False)
+    return True
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0
     if argv[0] == "run":
+        listen_for_stack_dump()
         return run()
     if argv[0] == "top":  # a live view in the terminal, like htop
         from aether.top import main as top
