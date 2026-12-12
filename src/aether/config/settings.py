@@ -54,8 +54,11 @@ VISITOR_PER_DAY = int(os.environ.get("AETHER_VISITOR_PER_DAY", "2"))
 VISITOR_TURNS = int(os.environ.get("AETHER_VISITOR_TURNS", "12"))  # longer talks, as the user asked
 VISITOR_DAILY_USD = float(os.environ.get("AETHER_VISITOR_DAILY_USD", "1.0"))
 VISITOR_TOTAL_USD = float(os.environ.get("AETHER_VISITOR_TOTAL_USD", "30.0"))
-# the model server's context (llama-server -c); prompts are fitted into it, leaving room for the reply
-MODEL_CONTEXT = int(os.environ.get("AETHER_MODEL_CONTEXT", "8192"))
+# How many tokens one prompt may fill, reply included (12-13). The servers (G16 and the Mac stand-in) run
+# -c 32768 with an 8-bit cache: the model is a hybrid, only 8 of its 32 layers attend, so that costs ~0.6 GB.
+# The 4 slots share one cache, so a prompt gets 24576 and 8192 stays for whatever else runs at that moment.
+# It was 8192 from 12-09 for the Mac's memory; trimming then cost Aether its own recent words (12-10 22:53).
+MODEL_CONTEXT = int(os.environ.get("AETHER_MODEL_CONTEXT", "24576"))
 
 # Run the workspace inside the sandboxed Habitat (M4). On by default where sandbox-exec exists.
 HABITAT = os.environ.get("AETHER_HABITAT", "1").lower() in ("1", "true", "yes")
