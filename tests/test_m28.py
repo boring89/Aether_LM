@@ -231,10 +231,11 @@ class SightTest(unittest.TestCase):
         sight = self.app.sight
         refused = sight.request("Sight.Look", {"drawing": "../../etc/passwd"}).wait(10)
         self.assertFalse(refused.ok)
-        made = sight.request("Sight.Render", {"commands": "@bg #ffffff\nrm -rf /", "name": "../x"}).wait(10)
+        made = sight.request("Sight.Render", {"commands": "@bg #ffffff\nrm -rf /\n@circle 1 2 3 #000000",
+                                              "name": "../x"}).wait(10)
         self.assertTrue(made.ok)
         self.assertNotIn("/", made.value["drawing"])
-        self.assertEqual(self.vision.rendered[-1], "@bg #ffffff")
+        self.assertEqual(self.vision.rendered[-1], "@bg #ffffff\n@circle 1 2 3 #000000")
 
 
 class LibraryTest(unittest.TestCase):

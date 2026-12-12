@@ -24,6 +24,66 @@ from .library import ImageLibrary
 
 BOX = Schema.struct(x=float, y=float, w=float, h=float)
 
+# 12-12: what vision.swift draws, and how many numbers each shape needs before its colour
+SHAPES = {"@rect": 4, "@circle": 3, "@ellipse": 4, "@ring": 4, "@line": 5, "@poly": 6}
+NAMED = {"white": "ffffff", "black": "000000", "red": "ff0000", "green": "008000", "blue": "0000ff",
+         "yellow": "ffff00", "orange": "ffa500", "purple": "800080", "pink": "ffc0cb", "brown": "8b4513",
+         "gray": "808080", "grey": "808080", "cyan": "00ffff", "magenta": "ff00ff", "gold": "ffd700",
+         "navy": "000080", "silver": "c0c0c0"}
+
+
+def _hex(token: str) -> str | None:
+    """``#rrggbb`` from the colours a model writes: #rgb, #rrggbb, #rrggbbaa, 0x..., or a common name."""
+    token = token.strip().strip("`'\";").lower()
+    if token in NAMED:
+        return "#" + NAMED[token]
+    digits = token[2:] if token.startswith("0x") else token.lstrip("#")
+    if not digits or any(c not in "0123456789abcdef" for c in digits):
+        return None
+    if len(digits) == 3:
+        digits = "".join(c * 2 for c in digits)
+    elif len(digits) == 8:
+        digits = digits[:6]
+    return "#" + digits if len(digits) == 6 else None
+
+
+def tidy_drawing(text: str) -> tuple[str, int]:
+    """Drawing commands as vision.swift reads them, and how many draw something besides the background.
+
+    The renderer splits on single spaces and skips a line it cannot read, so a reply with commas between the
+    numbers, a "#fff" or a "white" drew nothing but the background: on 12-12 a whole picture came out black.
+    Bullets, backticks, commas, tabs and those colours are mended here; a line still unreadable is dropped.
+    """
+    lines, drawn = [], 0
+    for raw in str(text).splitlines()[:3000]:
+        line = raw.strip().lstrip("-*•`>").strip()
+        while line[:1].isdigit() and "." in line[:4]:  # "1. @rect ..."
+            line = line.split(".", 1)[1].strip()
+        line = line.rstrip("`").strip()
+        if not line.startswith("@"):
+            continue
+        parts = line.replace(",", " ").replace("\t", " ").replace("(", " ").replace(")", " ").split()
+        head = parts[0].lower()
+        if head == "@text":
+            if len(parts) >= 6 and _hex(parts[4]):
+                lines.append(" ".join([head, *parts[1:4], _hex(parts[4]), *parts[5:]]))
+                drawn += 1
+            continue
+        colour = _hex(parts[-1]) if len(parts) > 1 else None
+        numbers = parts[1:-1]
+        try:
+            [float(n) for n in numbers]
+        except ValueError:
+            continue
+        if colour is None:
+            continue
+        if head == "@bg":
+            lines.append(f"@bg {colour}")
+        elif head in SHAPES and len(numbers) >= SHAPES[head]:
+            lines.append(" ".join([head, *numbers, colour]))
+            drawn += 1
+    return "\n".join(lines), drawn
+
 
 class SightComponent(AbstractComponent):
     name = "Sight"
@@ -107,13 +167,14 @@ class SightComponent(AbstractComponent):
         if name == "Sight.Stats":
             return Result.completed(source=self.name, value=self.library.stats())
         if name == "Sight.Render":
-            commands = "\n".join(line for line in str(params["commands"]).splitlines()[:3000] if line.startswith("@"))
-            if not commands:
-                return self.reject("INVALID_TYPE", "no drawing commands (lines starting with @)")
+            commands, drawn = tidy_drawing(params["commands"])
+            if not drawn:
+                return self.reject("INVALID_TYPE", "no shape that can be drawn (lines like '@circle 300 200 50 #ffcc00')")
             stem = "".join(c for c in str(params.get("name") or "") if c.isalnum() or c in "-_")[:40] or "drawing"
             out = self.drawings / f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}.png"
             self.vision.render(commands, out, 600, 400, 14)
-            return Result.completed(source=self.name, value={"drawing": out.name})
+            out.with_suffix(".txt").write_text(commands)  # what was drawn, to tell a bad picture from bad commands
+            return Result.completed(source=self.name, value={"drawing": out.name, "shapes": drawn})
         try:
             path, entry = self._path(params)
         except LookupError as exc:
