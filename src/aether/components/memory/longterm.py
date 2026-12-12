@@ -358,20 +358,24 @@ class MemoryStore:
             alive = sorted((r for r in self._records.values() if not r.archived and r.kind in kinds),
                            key=lambda r: r.created)[-pool:]
             fresh = [r for r in alive if now - r.created < recent_hours * 3600]
+            fresh_ids = {r.id for r in fresh}
             words = {r.id: set(self._tokens[r.id]) for r in alive}
             vectors = {space: {r.id: list(v[r.id]) for r in alive if r.id in v} for space, v in self._vectors.items()}
         for space, table in vectors.items():
             if len(table) >= 3:
-                size = len(next(iter(table.values())))
-                mean = [sum(vec[i] for vec in table.values()) / len(table) for i in range(size)]
+                mean = [sum(column) / len(table) for column in zip(*table.values())]
                 for record_id, vec in table.items():
                     centred = [x - m for x, m in zip(vec, mean)]
                     norm = math.sqrt(sum(x * x for x in centred)) or 1.0
                     table[record_id] = [x / norm for x in centred]
+        # 12-13: "b in fresh" compared whole records (dataclass __eq__, 12 million calls, two thirds of the
+        # time); with launchd's Background process type the scan passed 30 s and held Memory and Drives up
+        # every 10 minutes from 03:42. Ids in a set, and titles found once per record.
+        titles = {r.id: _titles(r.text) for r in alive}
         pairs: dict[str, dict] = {}
         for a in fresh:
             for b in alive:
-                if a.id == b.id or (b in fresh and b.id < a.id):
+                if a.id == b.id or (b.id in fresh_ids and b.id < a.id):
                     continue
                 key = f"{min(a.id, b.id)}-{max(a.id, b.id)}"
                 if key in exclude or key in pairs:
@@ -386,7 +390,7 @@ class MemoryStore:
                 shared = len(words[a.id] & words[b.id]) / len(union) if union else 1.0
                 if shared > 0.5:  # the same thing told twice is not an association
                     continue
-                if _titles(a.text) & _titles(b.text):  # two parts of one book go together anyway
+                if titles[a.id] & titles[b.id]:  # two parts of one book go together anyway
                     continue
                 first, second = sorted((a, b), key=lambda r: r.created)
                 pairs[key] = {"key": key, "meaning": round(meaning, 3), "shared": round(shared, 3),

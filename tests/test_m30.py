@@ -1161,6 +1161,28 @@ class AssociationsTest(unittest.TestCase):
         self.assertNotIn(pairs[0]["key"], [p["key"] for p in store.associations(exclude={pairs[0]["key"]})])
         self.assertEqual(MemoryStore(":memory:").associations(), [])  # no vectors, no associations
 
+    def test_the_scan_never_compares_whole_records(self):
+        # 12-13: "b in fresh" ran the dataclass __eq__ 12 million times; in the background the scan passed
+        # 30 s and held Memory and Drives up every 10 minutes
+        from aether.components.memory import longterm
+        now = [1000.0 * 86400]
+        store = longterm.MemoryStore(":memory:", embedder=FakeEmbedder(), clock=lambda: now[0])
+        for i in range(30):
+            store.store(f"The moon pulls tide {i}." if i % 2 else f"An apple falls, note {i}.", kind="note")
+            now[0] += 3600
+        record_type = type(next(iter(store._records.values())))
+        original = record_type.__eq__
+        def refuse(self, other):
+            raise AssertionError("the association scan compared whole records")
+        record_type.__eq__ = refuse
+        try:
+            pairs = store.associations(recent_hours=48, limit=50)
+        finally:
+            record_type.__eq__ = original
+        self.assertTrue(pairs)
+        keys = [p["key"] for p in pairs]
+        self.assertEqual(len(keys), len(set(keys)))  # each pair once, though both ends are fresh
+
 
 class SubconsciousTest(Base):
     """Underneath, pairs are found and judged without the model; awake, the model thinks one over and
