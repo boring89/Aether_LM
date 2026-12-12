@@ -1168,7 +1168,8 @@ class AssociationsTest(unittest.TestCase):
         now = [1000.0 * 86400]
         store = longterm.MemoryStore(":memory:", embedder=FakeEmbedder(), clock=lambda: now[0])
         for i in range(30):
-            store.store(f"The moon pulls tide {i}." if i % 2 else f"An apple falls, note {i}.", kind="note")
+            store.store(("moon tides n{}", "apple falls ground k{}", "tea cup kettle t{}", "knight bishop pawn c{}")[i % 4]
+                        .format(i), kind="note")
             now[0] += 3600
         record_type = type(next(iter(store._records.values())))
         original = record_type.__eq__
