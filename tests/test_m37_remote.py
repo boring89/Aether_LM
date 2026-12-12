@@ -17,6 +17,10 @@ class Reply:
     def json(self):
         return self._data
 
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
 
 class RemoteModelTest(unittest.TestCase):
     def test_the_key_goes_with_every_request_and_connecting_fails_fast(self):
@@ -108,3 +112,77 @@ class StandbyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EyesFollowTheModelTest(unittest.TestCase):
+    """12-12: the eyes went to MODEL_URL with no key and no fallback, so on the G16 they would be refused."""
+
+    def setUp(self):
+        from aether.perception.vlm import VisionModel
+        self.tmp = tempfile.TemporaryDirectory()
+        key = Path(self.tmp.name) / "key"
+        key.write_text("s3cret")
+        self.patches = [mock.patch.object(settings, "MODEL_KEY_FILE", key),
+                        mock.patch.object(settings, "MODEL_URL", "http://192.168.1.20:8080/v1/chat/completions"),
+                        mock.patch.object(settings, "MODEL_FALLBACK_URLS", ["http://localhost:8080/v1/chat/completions"])]
+        for p in self.patches:
+            p.start()
+        self.now = 0.0
+        self.eyes = VisionModel(clock=lambda: self.now)
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def test_the_key_goes_to_the_remote_and_a_failure_moves_to_the_local_server(self):
+        import requests
+        calls = []
+
+        def post(url, json, headers, timeout):
+            calls.append((url, headers))
+            if "192.168" in url:
+                raise requests.ConnectionError("lid shut")
+            return Reply()
+
+        with mock.patch("aether.perception.vlm.requests.post", side_effect=post), \
+                mock.patch.object(self.eyes, "available", return_value=True):
+            picture = Path(self.tmp.name) / "p.png"
+            picture.write_bytes(b"png")
+            self.assertEqual(self.eyes.describe(picture), "hi")
+        self.assertEqual(calls[0], ("http://192.168.1.20:8080/v1/chat/completions", {"Authorization": "Bearer s3cret"}))
+        self.assertEqual(calls[1], ("http://localhost:8080/v1/chat/completions", {}))
+
+    def test_no_eyes_is_asked_again_after_a_minute(self):
+        import requests
+        answers = [requests.ConnectionError("down"), requests.ConnectionError("down")]
+
+        def get(url, headers, timeout):
+            if answers:
+                raise answers.pop()
+            return mock.Mock(json=lambda: {"modalities": {"vision": True}})
+
+        with mock.patch("aether.perception.vlm.requests.get", side_effect=get):
+            self.assertFalse(self.eyes.available())
+            self.now = 30.0
+            self.assertFalse(self.eyes.available())  # not asked again yet
+            self.now = 61.0
+            self.assertTrue(self.eyes.available())
+
+
+class RemoteReadyTest(unittest.TestCase):
+    def test_a_refused_key_is_not_ready(self):
+        import io
+        import urllib.error
+        from aether.hosting import remote_ready
+
+        def urlopen(request, timeout):
+            if request.get_header("Authorization") != "Bearer right":
+                raise urllib.error.HTTPError(request.full_url, 401, "Invalid API Key", {}, io.BytesIO(b""))
+            self.assertTrue(request.full_url.endswith("/v1/models"))
+            return io.BytesIO(b'{"data": [{"id": "qwen"}]}')
+
+        with mock.patch("aether.hosting.urllib.request.urlopen", side_effect=urlopen):
+            self.assertTrue(remote_ready("http://g16:8080/v1/chat/completions", "right"))
+            self.assertFalse(remote_ready("http://g16:8080/v1/chat/completions", "wrong"))
+            self.assertFalse(remote_ready("http://g16:8080/v1/chat/completions", None))

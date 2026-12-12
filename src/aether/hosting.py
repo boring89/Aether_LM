@@ -246,14 +246,17 @@ class Yielder:
 # ----------------------------------------------------------------------
 
 def remote_ready(url: str, key: str | None, timeout: float = 4.0) -> bool:
-    """True if the llama-server behind ``url`` (a chat-completions URL) answers /health with its key."""
+    """True if the llama-server behind ``url`` (a chat-completions URL) lists its model for our key.
+
+    Not /health: it answers anyone (12-12, the G16 said "ok" to a wrong key), and a server that refuses the
+    key must count as away, or the stand-in would be stopped while every request is refused."""
     base = url.split("/v1/")[0]
-    request = urllib.request.Request(f"{base}/health")
+    request = urllib.request.Request(f"{base}/v1/models")
     if key:
         request.add_header("Authorization", f"Bearer {key}")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as reply:
-            return json.loads(reply.read() or b"{}").get("status") == "ok"
+            return bool(json.loads(reply.read() or b"{}").get("data"))
     except (OSError, ValueError):
         return False
 

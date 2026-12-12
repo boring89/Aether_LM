@@ -124,7 +124,16 @@ def main() -> int:
         found = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", run("footprint", "-p", server[0][0]))
         if found:
             own = f", own memory {float(found.group(1)) * {'KB': 1e-6, 'MB': 1e-3, 'GB': 1.0}[found.group(2)]:.2f} GB"
-    lines.append(f"- model server: {model or 'not reachable'}"
+    # M37: with the model on another machine the Mac's server is only a stand-in, stopped while that one answers
+    remote = run("plutil", "-extract", "EnvironmentVariables.AETHER_MODEL_URL", "raw",
+                 str(Path.home() / "Library/LaunchAgents/com.aether.daemon.plist")).strip()
+    if remote and "localhost" not in remote and "127.0.0.1" not in remote:
+        from aether.hosting import remote_ready  # the key stays in this process, never on a command line
+        from aether.config import settings
+        answer = '{"status":"ok"}' if remote_ready(remote, settings.model_key()) else ""
+        lines.append(f"- remote model server {remote.split('/v1/')[0]}: {answer or 'NOT REACHABLE'}")
+    lines.append(f"- {'local stand-in' if remote and 'localhost' not in remote else 'model server'}: "
+                 f"{model or ('stopped' if remote and 'localhost' not in remote else 'not reachable')}"
                  + (" (model unloaded while idle)" if sleeping else "")
                  + (f"; {sum(int(row[1]) for row in server) / 1e6:.2f} GB resident{own}" if server else ""))
     try:  # M29/M30: what it makes, plays, remembers and writes
