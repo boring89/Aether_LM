@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 
+from aether.textutil import squeeze
+
 try:
     from aether.library.hant import available, to_hant
 except ImportError:  # pragma: no cover
@@ -171,7 +173,7 @@ class MakingMixin:
                 except Exception:  # noqa: BLE001
                     break
         ok = ran.get("code") == 0 and bool(ran.get("stdout", "").strip())
-        output = (ran.get("stdout", "") + ("\n" + ran["stderr"] if ran.get("stderr") else ""))[-2000:]
+        output = squeeze(ran.get("stdout", "") + ("\n" + ran["stderr"] if ran.get("stderr") else ""), 900, 900)
         try:
             look = self._clean(self.model.chat([
                 {"role": "system", "content": LOOK_PROMPT.format(title=reading["title"], what=what,
@@ -191,12 +193,15 @@ class MakingMixin:
         note = note or ("它跑出了結果。" if ok else "它沒能跑起來。")
         entry["code"] = program[:6000]  # for `aether top` (12-09): the VM forgets it at the next boot
         entry.update(ok=ok, note=note[:300], next=nxt[:200], file=name, lines=program.count("\n") + 1,
-                     output=output[-600:])
+                     output=squeeze(output, 500, 500))
         self.inner["makes"] = (self.inner.get("makes", []) + [entry])[-20:]
-        self.request("Memory.Store", {"text": f"我寫了一個小程式〈{what}〉（因為讀了《{reading['title']}》）"
+        self.request("Memory.Store", {"origin": "did", "text": f"我寫了一個小程式〈{what}〉（因為讀了《{reading['title']}》）"
                                               f"，{'它跑起來了' if ok else '它沒有跑成功'}：{note}"
                                               + (f" 下次想試：{nxt}" if nxt else ""),
                                       "kind": "note", "importance": 0.5}).wait(30)
+        if output.strip():  # M36: what it really printed, as something seen, apart from what it thought of it
+            self.request("Memory.Store", {"origin": "saw", "text": f"我的程式〈{what}〉實際印出的是：{squeeze(output, 150, 150)}",
+                                          "kind": "note", "importance": 0.4}).wait(30)
         self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.5] if ok else [0.0, 0.5]])[-30:]
         if self.record:
             self.record("made", {"what": what, "reading": reading["title"][:120], "ok": ok, "tries": entry["tries"],
@@ -274,7 +279,7 @@ class MakingMixin:
             keep = self.request("Toolbox.Keep", {"name": module, "code": program, "title": what,
                                                  "tests": total}).wait(30)
             kept_it = keep.value if keep.ok else None
-        output = (ran.get("stdout", "") + ("\n" + ran["stderr"] if ran.get("stderr") else ""))[-2000:]
+        output = squeeze(ran.get("stdout", "") + ("\n" + ran["stderr"] if ran.get("stderr") else ""), 900, 900)
         try:
             look = self._clean(self.model.chat([
                 {"role": "system", "content": LOOK_PROMPT.format(title=reading["title"], what=what,
@@ -291,9 +296,9 @@ class MakingMixin:
         note = note or ("它跑出了結果。" if ok else "它沒能通過自己的測試。")
         entry["code"] = program[:6000]  # for `aether top` (12-09): the VM forgets it at the next boot
         entry.update(ok=ok, note=note[:300], file=f"{module}.py", lines=program.count("\n") + 1, tests=[passed, total],
-                     kept=bool(kept_it), improved=improving and bool(kept_it), output=output[-600:])
+                     kept=bool(kept_it), improved=improving and bool(kept_it), output=squeeze(output, 500, 500))
         self.inner["makes"] = (self.inner.get("makes", []) + [entry])[-20:]
-        self.request("Memory.Store", {"text": f"我寫了一個模組〈{what}〉（因為讀了《{reading['title']}》），{tests}{shelf}"
+        self.request("Memory.Store", {"origin": "did", "text": f"我寫了一個模組〈{what}〉（因為讀了《{reading['title']}》），{tests}{shelf}"
                                               f"：{note}", "kind": "note", "importance": 0.5}).wait(30)
         self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.5] if ok else [0.0, 0.5]])[-30:]
         if self.record:

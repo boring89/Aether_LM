@@ -43,6 +43,7 @@ from typing import Callable
 
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
+from .exam import ExamMixin
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .knowing import KnowingMixin
 from .lab import LabMixin
@@ -134,7 +135,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
              SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
-             AbstractComponent):
+             ExamMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -435,6 +436,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         elif self.should_play(away):
             if self.play_something():
                 done.append("play")
+        elif self.should_exam(away):  # M36: the same paper every day
+            self.sit_exam()
+            done.append("exam")
         elif self.should_experiment(away):  # M31: when nothing else is due
             if self.experiment():
                 done.append("experiment")
@@ -460,7 +464,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             except Exception:  # noqa: BLE001 - no model now: keep the surprises for later
                 return []
         for lesson in lessons:
-            stored = self.request("Memory.Store", {"text": f"Lesson I learned: {lesson}", "kind": "note",
+            stored = self.request("Memory.Store", {"origin": "thought", "text": f"Lesson I learned: {lesson}", "kind": "note",
                                                    "importance": 0.7}).wait(30)
             if stored.ok:
                 self._emit(LESSON, {"text": lesson[:300]})
@@ -594,7 +598,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         if not hits(best):
             best = makes[-1]
         return {"what": best.get("what", ""), "file": best.get("file", ""), "reading": best.get("reading", ""),
-                "ok": bool(best.get("ok")), "code": best["code"][:2500], "output": str(best.get("output", ""))[-500:]}
+                "ok": bool(best.get("ok")), "code": best["code"][:2500], "output": str(best.get("output", ""))[-1500:]}
 
     def _emit(self, name: str, value: dict) -> None:
         try:

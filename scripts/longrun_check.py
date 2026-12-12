@@ -133,6 +133,12 @@ def main() -> int:
             f"story {story.get('game', '-')} x{story.get('sessions', 0)}; "
             f"quiz {quiz.get('right', 0)}/{quiz.get('asked', 0)} remembered; "
             f"writings {len(inner.get('writings') or [])}; shelves {len(inner.get('shelves') or {})}")
+        exams = inner.get("exams") or []  # M36: the same paper every day
+        if exams:
+            last = exams[-1]
+            lines.append(f"- daily exam: {' → '.join(e['score'] for e in exams[-7:])}; last by kind "
+                         + ", ".join(f"{k} {v}" for k, v in last["by_kind"].items())
+                         + f"; kept solvers: {', '.join(sorted(puzzle.get('solvers') or {})) or 'none'}")
     except (OSError, ValueError) as exc:
         lines.append(f"- activity: unknown ({exc})")
     report = "\n".join(lines)

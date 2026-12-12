@@ -208,7 +208,7 @@ class GoalsMixin:
     def _close(self, goal: dict, status: str, result: str) -> None:
         goal.update(status=status, result=result, closed=self.clock())
         if status == "reached":
-            self.request("Memory.Store", {"text": f"I set myself a goal and reached it: {goal['text']} "
+            self.request("Memory.Store", {"origin": "did", "text": f"I set myself a goal and reached it: {goal['text']} "
                                                   f"What came of it: {result}", "kind": "note",
                                           "importance": 0.7}).wait(30)
             self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.3]])[-30:]  # it went better than feared

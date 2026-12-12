@@ -22,6 +22,9 @@ SEARCH = "Memory.Search"
 STORED = "Memory.Stored"
 
 KINDS = ("note", "fact", "summary", "preference", "event", "perception", "episode")
+# M36: how Aether knows a memory. 12-12: asked what its program printed, it showed lines it had imagined as the
+# program's output; a memory marked "thought" is its own idea, never evidence of what happened.
+ORIGINS = ("saw", "read", "told", "did", "thought")
 TIMELINE = "Memory.Timeline"
 STATS = "Memory.Stats"
 CONSOLIDATE = "Memory.Consolidate"
@@ -84,6 +87,10 @@ class Memory(AbstractComponent):
                 text=Schema(str, description="What to remember, self-contained"),
                 kind=Schema(str, choices=KINDS, optional=True, description="Kind of memory"),
                 importance=Schema(float, minimum=0, maximum=1, optional=True, description="0 to 1, default 0.5"),
+                origin=Schema(str, choices=ORIGINS, optional=True,
+                              description="How you know it: saw (really observed: a program's output, a measurement, "
+                                          "a picture), read, told (someone said it), did, thought (your own idea "
+                                          "or imagining)"),
             ),
             "Store something in Aether's long-term memory",
             Risk.MEDIUM,
@@ -139,6 +146,7 @@ class Memory(AbstractComponent):
                 kind=params.get("kind", "note"),
                 source=self.requester or "",
                 importance=float(params.get("importance", 0.5)),
+                origin=str(params.get("origin") or ""),
             )
             self.push(STORED, {"id": record.id, "kind": record.kind, "source": record.source})
             return Result.completed(source=self.name, value={"id": record.id})
@@ -199,12 +207,14 @@ class Memory(AbstractComponent):
             heard, self._pending_input = self._pending_input, None
             who = f"{self._pending_from} (visitor)" if self._pending_from else "User"
             text = f"{who}: {heard} → Aether: {reply[:400]}"
-            self.store.store(text, kind="episode", source="conversation", importance=self.importance(heard))
+            self.store.store(text, kind="episode", source="conversation", importance=self.importance(heard),
+                             origin="told")
         elif handle.name in ("Tasks.Completed", "Tasks.Failed"):
             outcome = "done" if handle.name.endswith("Completed") else "failed"
             who = get("executor") or "Cognition"
             text = f"Task #{get('id')} ({who}, from {get('source')}) {outcome}: {get('goal')} → {str(get('result') or '')[:300]}"
-            self.store.store(text, kind="episode", source=handle.name, importance=0.5 if outcome == "done" else 0.6)
+            self.store.store(text, kind="episode", source=handle.name, importance=0.5 if outcome == "done" else 0.6,
+                             origin="did")
 
     def importance(self, text: str) -> float:
         rule = salience(text)

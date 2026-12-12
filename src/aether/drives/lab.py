@@ -110,7 +110,7 @@ class LabMixin:
         lab["found"] = (lab["found"] + [entry])[-self.lab_notebook:]
         if error is not None:
             lab["error"] = (lab.get("error", []) + [round(error, 3)])[-30:]
-        self.request("Memory.Store", {"text": f"我做了一個實驗（{setup}）：{why} 結果：{measured[:160]}。"
+        self.request("Memory.Store", {"origin": "saw", "text": f"我做了一個實驗（{setup}）：{why} 結果：{measured[:160]}。"
                                               + (f"{lesson}" if lesson else ""),
                                       "kind": "note", "importance": 0.45}).wait(30)
         if self.record:

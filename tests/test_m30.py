@@ -108,7 +108,7 @@ class Player:
     def chat(self, messages, tools=None):
         system, user = messages[0]["content"], messages[-1]["content"]
         self.seen.setdefault(system[:40], []).append(user)
-        if system == PUZZLE_PROMPT:
+        if system.startswith(PUZZLE_PROMPT.split("{")[0]):
             return ModelReply(self.puzzle_reply)
         if system.startswith(STORY_PROMPT.split("{")[0]):
             return ModelReply("THINK: go on\nCOMMAND: north")
@@ -1177,6 +1177,7 @@ class SubconsciousTest(Base):
         store.store("我解了一題數論謎題（難度 1），用推理，答對了。 knight bishop", kind="note")
         drives = self.drives
         drives.reading_every = drives.play_cooldown = drives.making_cooldown = 10 ** 9
+        drives.exam_every = drives.exam_first_after = 10 ** 9  # M36: no exam in the middle of this day
         drives.letter_every = drives.essay_every = drives.first_essay_after = 10 ** 9
         drives.experiment_every = 10 ** 9  # M31
 

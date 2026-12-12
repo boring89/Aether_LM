@@ -167,7 +167,7 @@ class WritingMixin:
             path.write_text(f"# {title}\n\n{text}\n", encoding="utf-8")
             file = path.name
         what = "週記" if kind == "essay" else "一封信給你"
-        self.request("Memory.Store", {"text": f"我寫了{what}〈{title[:40]}〉：{text[:300]}", "kind": "note",
+        self.request("Memory.Store", {"origin": "did", "text": f"我寫了{what}〈{title[:40]}〉：{text[:300]}", "kind": "note",
                                       "importance": importance}).wait(30)
         entry = {"time": self.clock(), "kind": kind, "title": title[:80], "chars": len(text), "file": file}
         self.inner["writings"] = (self.inner.get("writings", []) + [entry])[-30:]

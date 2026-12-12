@@ -106,7 +106,7 @@ class MemoirMixin:
                 if path.stat().st_size == 0:
                     fh.write("# 我的故事\n\n")
                 fh.write(f"## 第 {number} 章　{title}（{day}）\n\n{chapter}\n\n")
-        self.request("Memory.Store", {"text": f"我的故事寫到第 {number} 章〈{title}〉。到目前為止：{precis or chapter[:200]}",
+        self.request("Memory.Store", {"origin": "did", "text": f"我的故事寫到第 {number} 章〈{title}〉。到目前為止：{precis or chapter[:200]}",
                                       "kind": "note", "importance": 0.7}).wait(30)
         entry = {"number": number, "title": title, "chars": len(chapter)}
         if self.record:

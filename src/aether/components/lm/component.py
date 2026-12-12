@@ -14,6 +14,7 @@ from ...core import AbstractComponent, DataHandle, Schema
 from ..memory import ConversationMemory
 from .base import ModelBackend, ModelError
 from .toolloop import ToolLoop
+from aether.textutil import squeeze
 
 
 MEMORY_SEARCH = "Memory.Search"
@@ -98,6 +99,18 @@ def offline_notice(exc: Exception, zh: bool, kept: bool = True) -> str:
     return (f"（我現在無法思考：語言模型離線中（{said[:120]}）。" + ("等它回來我就回答這則訊息。）" if kept else "這則我就先不回了。）")
             if zh else f"(I can't think right now: the language model is offline ({said[:120]}). "
             + ("I'll answer this when it's back.)" if kept else "I'll leave this one.)"))
+
+
+
+ORIGIN_TAG = {"saw": "saw it", "read": "read it", "told": "was told", "did": "did it", "thought": "my own thought"}
+
+
+def _memory_line(hit: dict) -> str:
+    """One remembered thing for the prompt, with when and how Aether knows it (M36)."""
+    marks = [_when(hit["created"])] if hit.get("created") else []
+    if ORIGIN_TAG.get(hit.get("origin", "")):
+        marks.append(ORIGIN_TAG[hit["origin"]])
+    return f"- ({', '.join(marks)}) {hit['text']}" if marks else f"- {hit['text']}"
 
 
 def _when(created) -> str:
@@ -402,7 +415,7 @@ class AetherLM(AbstractComponent):
         if program:
             parts.append(f"The program you are asked about, exactly as you wrote it ({program['file']}, "
                          f"«{program['what']}», after reading «{program['reading']}»):\n```python\n{program['code']}\n```"
-                         f"\nWhat it really printed:\n```\n{program['output']}\n```\nDescribe only what this code does "
+                         f"\nWhat it really printed:\n```\n{squeeze(program['output'])}\n```\nDescribe only what this code does "
                          "and what it printed. Do not say it does more, and never show other code as if it were this one. "
                          "This code is the truth about the program: if someone describes it differently, say "
                          "kindly what the code really does instead of agreeing.")
@@ -579,7 +592,11 @@ class AetherLM(AbstractComponent):
         if not result.ok or not result.value:
             return ""
 
-        lines = [f"- ({_when(hit.get('created'))}) {hit['text']}" if hit.get("created") else f"- {hit['text']}"
-                 for hit in result.value]  # dated: "did you ... today?" needs to know when (12-09)
+        lines = [_memory_line(hit) for hit in result.value]  # dated: "did you ... today?" needs when (12-09)
         return ("Your own long-term memories that may be relevant: what you did, read and were told (written "
-                "in the first person by you; some may be old or unrelated):\n" + "\n".join(lines))
+                "in the first person by you; some may be old or unrelated). Each says how you know it: \"saw it\" "
+                "is what you really observed (a program's output, a measurement, a picture); \"my own thought\" is "
+                "an idea or something you imagined, never evidence of what happened. When you say a program "
+                "printed something or that you saw something, it must come from a \"saw it\" memory or from what "
+                "you are shown now; if you do not have it, say you do not remember the exact output.\n"
+                + "\n".join(lines))

@@ -26,8 +26,19 @@ PLAYED = "Drives.Played"
 
 PUZZLE_PROMPT = """You are Aether, solving a puzzle for fun. You may think it through briefly, or write a short
 Python 3 program (standard library only) in a ```python block that prints the answer on its last line;
-it will be run for you. End with one line:
+it will be run for you, with the puzzle's whole text already in the string variable PUZZLE. A program that
+reads the numbers or letters from PUZZLE (instead of copying them in) works for every puzzle of this kind:
+when it gets one right you keep it, and next time it is tried first.{kept}
+End with one line:
 ANSWER: <your answer>  (if you wrote a program, you may write ANSWER: PROGRAM)"""
+
+KEPT_NOTE = """
+
+You kept a program for this kind of puzzle ({record}). On this puzzle it answered "{given}", which is wrong.
+Fix it (keep reading from PUZZLE), write a better one, or reason it out:
+```python
+{code}
+```"""
 
 STORY_PROMPT = """You are Aether, playing the text adventure "{game}". You type short commands (look, north, take
 lamp, open door, inventory, examine X, ...). Explore, try things, and remember what you learn.
@@ -151,7 +162,7 @@ class PlayMixin:
         good = result.get("good")
         if good is not None:
             self.inner["outcomes"] = (self.inner["outcomes"] + [[1.0, 0.5] if good else [0.2, 0.5]])[-30:]
-        self.request("Memory.Store", {"text": result["memory"], "kind": "note", "importance": 0.35}).wait(30)
+        self.request("Memory.Store", {"origin": "did", "text": result["memory"], "kind": "note", "importance": 0.35}).wait(30)
         if self.record:
             self.record("played", {k: v for k, v in result.items() if k not in ("memory",)})
         self._emit(PLAYED, {"kind": kind, "summary": result["memory"][:300]})
@@ -163,19 +174,8 @@ class PlayMixin:
     def _solve_puzzle(self) -> dict | None:
         state = self._play()["puzzle"]
         puzzle = puzzles.make(self.rng, None, state["level"])
-        reply = self.model.chat([{"role": "system", "content": PUZZLE_PROMPT},
-                                 {"role": "user", "content": puzzle.question}])
-        text = self._clean(reply.content)
-        answer = re.search(r"ANSWER\s*[:：]\s*(.+)", text)
-        given = answer.group(1).strip() if answer else ""
-        program = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
-        used_program = False
-        if program and (not given or given.upper().startswith("PROGRAM")) and self._can("VM.Run"):
-            ran = self.request("VM.Run", {"name": "puzzle.py", "code": program.group(1)}).wait(60 + VM_BOOT_WAIT)
-            out = ran.value.get("stdout", "").strip() if ran.ok and isinstance(ran.value, dict) else ""
-            given = out.splitlines()[-1] if out else ""
-            used_program = True
-        right = bool(given) and puzzle.check(given)
+        tried = self.attempt_puzzle(puzzle, learn=True)
+        right = tried["right"]
         state["won" if right else "lost"] += 1
         state["streak"] = max(1, state["streak"] + 1) if right else min(-1, state["streak"] - 1)
         if state["streak"] >= 2 and state["level"] < 5:
@@ -183,12 +183,62 @@ class PlayMixin:
         elif state["streak"] <= -2 and state["level"] > 1:
             state["level"], state["streak"] = state["level"] - 1, 0
         state["history"] = (state["history"] + [{"time": self.clock(), "kind": puzzle.kind, "level": puzzle.level,
-                                                 "right": right, "program": used_program}])[-50:]
-        how = "寫程式" if used_program else "推理"
+                                                 "right": right, "program": tried["program"],
+                                                 "kept": tried["kept"]}])[-50:]
+        how = "用我留下的程式" if tried["kept"] else ("用寫程式" if tried["program"] else "用推理")
         verdict = "答對了" if right else f"答錯了，正確答案是 {puzzle.answer}"
-        return {"game": "puzzle", "kind": puzzle.kind, "level": puzzle.level, "good": right, "program": used_program,
-                "memory": f"我解了一題{_KIND_ZH.get(puzzle.kind, puzzle.kind)}謎題（難度 {puzzle.level}），用{how}，"
-                          f"{verdict}。"}
+        return {"game": "puzzle", "kind": puzzle.kind, "level": puzzle.level, "good": right, "program": tried["program"],
+                "kept": tried["kept"], "saved": tried["saved"],
+                "memory": f"我解了一題{_KIND_ZH.get(puzzle.kind, puzzle.kind)}謎題（難度 {puzzle.level}），{how}，"
+                          f"{verdict}。" + ("我把這個程式留下來，下次同類的題目先用它。" if tried["saved"] else "")}
+
+    def _run_puzzle_program(self, code: str, puzzle) -> str | None:
+        """The last line ``code`` prints with ``PUZZLE`` set to the question; None if it could not run."""
+        ran = self.request("VM.Run", {"name": "puzzle.py", "code": f"PUZZLE = {puzzle.question!r}\n{code}"}
+                           ).wait(60 + VM_BOOT_WAIT)
+        if not (ran.ok and isinstance(ran.value, dict)):
+            return None
+        out = str(ran.value.get("stdout", "")).strip()
+        return out.splitlines()[-1].strip() if out else ""
+
+    def attempt_puzzle(self, puzzle, learn: bool = True) -> dict:
+        """M36: one try at ``puzzle``. A program kept for its kind goes first; if it fails, the model sees it and
+        may fix it. A program that reads PUZZLE and gets it right is kept (only when ``learn``: the daily exam
+        uses what is kept but adds nothing, so it measures and does not teach)."""
+        solvers = self._play()["puzzle"].setdefault("solvers", {})
+        kept = solvers.get(puzzle.kind)
+        note = ""
+        can_run = self._can("VM.Run")
+        if kept and can_run:
+            given = self._run_puzzle_program(kept["code"], puzzle)
+            if given is not None and given and puzzle.check(given):
+                if learn:
+                    kept["won"] = kept.get("won", 0) + 1
+                return {"right": True, "given": given, "program": True, "kept": True, "saved": False}
+            if given is not None and learn:
+                kept["lost"] = kept.get("lost", 0) + 1
+                if kept["lost"] >= 3 and kept["lost"] > kept.get("won", 0):
+                    solvers.pop(puzzle.kind, None)  # more wrong than right: let it go
+            if given is not None:
+                note = KEPT_NOTE.format(record=f"right {kept.get('won', 0)} times, wrong {kept.get('lost', 0)}",
+                                        given=given[:80], code=kept["code"][:3000])
+        reply = self.model.chat([{"role": "system", "content": PUZZLE_PROMPT.format(kept=note)},
+                                 {"role": "user", "content": puzzle.question}])
+        text = self._clean(reply.content)
+        answer = re.search(r"ANSWER\s*[:：]\s*(.+)", text)
+        given = answer.group(1).strip() if answer else ""
+        program = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+        used_program = False
+        if program and (not given or given.upper().startswith("PROGRAM")) and can_run:
+            given = self._run_puzzle_program(program.group(1), puzzle) or ""
+            used_program = True
+        right = bool(given) and puzzle.check(given)
+        saved = False
+        if learn and right and used_program and "PUZZLE" in program.group(1):
+            solvers[puzzle.kind] = {"code": program.group(1)[:6000], "won": 1, "lost": 0, "since": self.clock(),
+                                    "level": puzzle.level}
+            saved = True
+        return {"right": right, "given": given, "program": used_program, "kept": False, "saved": saved}
 
     # ------------------------------------------------------------------ text adventures
 

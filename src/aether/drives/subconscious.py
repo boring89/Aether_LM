@@ -182,7 +182,7 @@ class SubconsciousMixin:
                  "promise": pair.get("promise"), "fruitful": fruitful, "insight": insight[:200]}
         state["results"] = (state["results"] + [entry])[-200:]
         if fruitful:
-            self.request("Memory.Store", {"text": f"我把兩件事連在一起想：{insight}", "kind": "note",
+            self.request("Memory.Store", {"origin": "thought", "text": f"我把兩件事連在一起想：{insight}", "kind": "note",
                                           "importance": 0.5}).wait(30)
         if self.record:
             self.record("mused", {"fruitful": fruitful, "picked": entry["picked"], "promise": pair.get("promise"),

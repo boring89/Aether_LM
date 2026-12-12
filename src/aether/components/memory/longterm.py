@@ -88,6 +88,7 @@ class MemoryRecord:
     archived: bool = False
     summary_of: list[int] = field(default_factory=list)
     keys: str = ""          # index terms added by elaborative encoding (M12)
+    origin: str = ""        # how Aether knows it (M36): saw, read, told, did, thought ("" = not said)
 
     def retention(self, now: float | None = None) -> float:
         """How alive this memory is (1 fresh .. 0 forgotten): exponential decay, spaced repetition."""
@@ -106,11 +107,13 @@ class MemoryRecord:
             del data["summary_of"]
         if not data["keys"]:
             del data["keys"]
+        if not data["origin"]:
+            del data["origin"]
         return data
 
 
 _COLUMNS = ("id, text, kind, source, importance, created, access_count, tier, last_access, archived, summary_of, "
-            "keys")
+            "keys, origin")
 
 
 class MemoryStore:
@@ -145,7 +148,7 @@ class MemoryStore:
         columns = {row[1] for row in self.conn.execute("PRAGMA table_info(memories)")}
         for name, ddl in (("tier", "TEXT NOT NULL DEFAULT 'episodic'"), ("last_access", "REAL NOT NULL DEFAULT 0"),
                           ("archived", "INTEGER NOT NULL DEFAULT 0"), ("summary_of", "TEXT NOT NULL DEFAULT '[]'"),
-                          ("keys", "TEXT NOT NULL DEFAULT ''")):
+                          ("keys", "TEXT NOT NULL DEFAULT ''"), ("origin", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:  # M2 databases are upgraded in place
                 self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {ddl}")
                 if name == "tier":
@@ -166,9 +169,9 @@ class MemoryStore:
 
     @staticmethod
     def _row(row) -> MemoryRecord:
-        *head, archived, summary_of, keys = row
+        *head, archived, summary_of, keys, origin = row
         return MemoryRecord(*head[:7], tier=head[7], last_access=head[8], archived=bool(archived),
-                            summary_of=json.loads(summary_of or "[]"), keys=keys or "")
+                            summary_of=json.loads(summary_of or "[]"), keys=keys or "", origin=origin or "")
 
     def _index(self, record: MemoryRecord) -> None:
         if record.id in self._tokens:
@@ -202,7 +205,7 @@ class MemoryStore:
     # ------------------------------------------------------------------
 
     def store(self, text: str, kind: str = "note", source: str = "", importance: float = 0.5,
-              created: float | None = None, summary_of: list[int] | None = None) -> MemoryRecord:
+              created: float | None = None, summary_of: list[int] | None = None, origin: str = "") -> MemoryRecord:
         with self._lock:
             if kind in ("fact", "preference"):
                 known = self._same_fact(text)
@@ -211,12 +214,12 @@ class MemoryStore:
             created = self.clock() if created is None else created
             tier = tier_of(kind)
             cursor = self.conn.execute(
-                "INSERT INTO memories (text, kind, source, importance, created, tier, summary_of) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (text, kind, source, importance, created, tier, json.dumps(summary_of or [])),
+                "INSERT INTO memories (text, kind, source, importance, created, tier, summary_of, origin) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (text, kind, source, importance, created, tier, json.dumps(summary_of or []), origin),
             )
             record = MemoryRecord(cursor.lastrowid, text, kind, source, importance, created, tier=tier,
-                                  summary_of=list(summary_of or []))
+                                  summary_of=list(summary_of or []), origin=origin)
             self._index(record)
             self._embed(record)
             self.conn.commit()

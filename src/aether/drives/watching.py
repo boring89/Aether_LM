@@ -87,7 +87,7 @@ class WatchingMixin:
         self.request("Video.Done", {"id": entry["id"], "note": note,
                                     "labels": [l["label"] for l in seen.get("labels", [])[:5]]}).wait(30)
         self._met("watched", entry["title"], note)
-        self.request("Memory.Store", {"text": f"我看了一段影片《{entry['title'][:80]}》：{note}", "kind": "note",
+        self.request("Memory.Store", {"origin": "saw", "text": f"我看了一段影片《{entry['title'][:80]}》：{note}", "kind": "note",
                                       "importance": 0.4}).wait(30)
         result = {"id": entry["id"], "title": entry["title"], "note": note, "cuts": len(seen.get("cuts", [])),
                   "eyes": (eyes or {}).get("mode")}

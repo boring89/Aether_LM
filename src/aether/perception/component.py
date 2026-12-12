@@ -99,7 +99,7 @@ class Perception(AbstractComponent):
             extra = f"（{percept.detail.get('language', '')}，{percept.detail.get('seconds', 0):.0f} 秒）" \
                 if percept.kind == "audio" else ""
             text = f"{label} {path}{extra}：{percept.text}"[:1500]
-            ticket = self.request("Memory.Store", {"text": text, "kind": "perception"})
+            ticket = self.request("Memory.Store", {"text": text, "kind": "perception", "origin": "saw"})
             stored = ticket.wait(5) if ticket.ok else ticket.result
             if not stored.ok:
                 self.log.warning("could not store perception of %s: %s", path, stored.message)

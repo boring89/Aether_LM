@@ -126,7 +126,7 @@ class SleepMixin:
         if dream["insight"].strip(" .").upper() == "NONE":
             dream["insight"] = ""
         if dream["insight"] and all(d["insight"] != dream["insight"] for d in self.inner["dreams"]):
-            self.request("Memory.Store", {"text": DREAM_MARK + dream["insight"], "kind": "note",
+            self.request("Memory.Store", {"origin": "thought", "text": DREAM_MARK + dream["insight"], "kind": "note",
                                           "importance": 0.3}).wait(30)
         self.inner["dreams"] = (self.inner["dreams"] + [dream])[-10:]
         self._emit(DREAM, {"text": dream["dream"], "insight": dream["insight"]})

@@ -107,7 +107,7 @@ class QuizMixin:
                                                  "found": len(memories)}])[-60:]
         if not right:
             self.inner["reread"] = (self.inner.get("reread", []) + [reading["title"]])[-10:]
-        self.request("Memory.Store", {
+        self.request("Memory.Store", {"origin": "did", 
             "text": f"我考自己：關於《{reading['title']}》，「{question}」"
                     + ("我記得，答對了。" if right else f"我答「{given}」，答錯了，應該是「{expected}」。我要再讀一次。"),
             "kind": "note", "importance": 0.3 if right else 0.45}).wait(30)

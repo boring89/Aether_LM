@@ -100,7 +100,7 @@ class HearingMixin:
         if not note:
             return None
         self.inner["hearing"]["note"] = note
-        self.request("Memory.Store", {"text": f"我聽了一段聲音《{entry['title'][:80]}》：{note}", "kind": "note",
+        self.request("Memory.Store", {"origin": "saw", "text": f"我聽了一段聲音《{entry['title'][:80]}》：{note}", "kind": "note",
                                       "importance": 0.4}).wait(30)
         result = {"id": entry["id"], "title": entry["title"], "novelty": heard.get("novelty"), "note": note}
         if self.record:
@@ -156,7 +156,7 @@ class HearingMixin:
                                                     "key": made.get("key"), "seconds": made.get("seconds"),
                                                     "revised": revised}]
         self.inner["tunes"] = tunes[-20:]
-        self.request("Memory.Store", {"text": f"我寫了一首曲子《{title}》（{subject[:80]}）"
+        self.request("Memory.Store", {"origin": "did", "text": f"我寫了一首曲子《{title}》（{subject[:80]}）"
                                               + ("，聽了一遍後改寫了一次" if revised else "") + f"。{facts[:200]}",
                                       "kind": "note", "importance": 0.4}).wait(30)
         result = {"tune": made["tune"], "title": title, "revised": revised, "key": made.get("key"),

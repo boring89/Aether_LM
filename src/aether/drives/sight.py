@@ -172,7 +172,7 @@ class SightMixin:
             return None
         self.inner["seeing"]["note"] = note
         self._met("looked", entry["title"], note)
-        self.request("Memory.Store", {"text": f"我看了一張圖《{entry['title'][:80]}》：{note}", "kind": "note",
+        self.request("Memory.Store", {"origin": "saw", "text": f"我看了一張圖《{entry['title'][:80]}》：{note}", "kind": "note",
                                       "importance": 0.4}).wait(30)
         result = {"id": entry["id"], "title": entry["title"], "novelty": reflex.get("novelty"),
                   "closer": len(boxes), "note": note}
@@ -223,7 +223,7 @@ class SightMixin:
                     seen = self._value("Sight.See", {"drawing": drawing,
                                                      "question": SEE_DRAWING}, 300) or seen
         eyes = self._hant(seen["glance"])[:200] if seen else ""
-        self.request("Memory.Store", {"text": f"我畫了一幅畫《{self._hant(title)}》（{subject[:80]}）"
+        self.request("Memory.Store", {"origin": "did", "text": f"我畫了一幅畫《{self._hant(title)}》（{subject[:80]}）"
                                               + ("，看了一眼後重畫了一次" if revised else "")
                                               + (f"。看起來像：{eyes}" if eyes else ""),
                                       "kind": "note", "importance": 0.4}).wait(30)
@@ -281,7 +281,7 @@ class SightMixin:
                 + ("、".join(done) or "只看了看"))
         if garden["since_last_visit"]:
             text += f"。上次之後：{since[:200]}"
-        self.request("Memory.Store", {"text": text + (f"。{note}" if note else ""), "kind": "note",
+        self.request("Memory.Store", {"origin": "did", "text": text + (f"。{note}" if note else ""), "kind": "note",
                                       "importance": 0.3}).wait(30)
         if self.record:
             self.record("tended", {"day": garden["day"], "done": done, "since": garden["since_last_visit"][-6:]})

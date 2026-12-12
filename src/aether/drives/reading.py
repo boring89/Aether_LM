@@ -306,7 +306,7 @@ class ReadingMixin:
         if to_hant is not None and available():  # the 9B model sometimes slips into Simplified
             note, connection, question, surprise = to_hant([note, connection, question, surprise])
         where = f"《{text['title']}》" + (f"第 {text['part']} 段（共 {text['parts']} 段）" if text["parts"] > 1 else "")
-        self.request("Memory.Store", {"text": f"我讀了{where}（{text['source']}）：{note}"
+        self.request("Memory.Store", {"origin": "read", "text": f"我讀了{where}（{text['source']}）：{note}"
                                               + (f" 這讓我想到：{connection}" if connection else ""),
                                       "kind": "note", "importance": 0.4}).wait(30)
         self._shelve(field("TOPIC"), text["title"], where, text["source"], note)  # M30: its notebook
