@@ -22,8 +22,9 @@ Your ears (a sound classifier) heard: {heard}
 Your eyes, looking at the keyframes in order, saw: {seen}
 
 Write two or three sentences in Traditional Chinese, in the first person, about what happened in it: what
-changed or moved, and anything that surprised you or where your senses and the title disagree. Do not invent
-anything your senses did not report."""
+changed or moved, and how what you saw and what you heard fit together. The title is only a label someone
+else wrote: mention it only if your senses plainly contradict it. Do not look for a contrast, and do not guess
+what a word in the title means. Do not invent anything your senses did not report."""
 
 
 def _when(seconds) -> str:

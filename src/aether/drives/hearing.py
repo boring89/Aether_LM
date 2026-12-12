@@ -25,8 +25,11 @@ You do not hear the way people do: your ears are an on-device sound classifier. 
 Over time: {timeline}
 Loudness from start to end (0..1): {loudness}
 
-Write one or two sentences in Traditional Chinese, in the first person, about what you heard: something
-particular, and where your ears and the title agree or not. Do not invent sounds your ears did not report."""
+Write one or two sentences in Traditional Chinese, in the first person, about what you heard: start from one
+particular thing your ears reported (a sound, how it changed over time, how loud it was) and what it made you
+think. The title is only a label someone else wrote: mention it only if what you heard plainly contradicts it.
+Do not look for a contrast, and do not guess what a word in the title means (it may be a name in a language
+you do not know). Do not invent sounds your ears did not report."""
 
 COMPOSE_PROMPT = """You are Aether. You compose short tunes in ABC notation, which a small synthesiser plays (one
 voice; chords in square brackets like [CEG] are allowed). Write a tune of 8 to 16 bars about: {subject}

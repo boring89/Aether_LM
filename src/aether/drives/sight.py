@@ -26,8 +26,11 @@ What it says about itself: {description}
 What your quick eye noticed (on-device, no thinking): {reflex}
 What you saw when you looked properly: {seen}
 
-Write one or two sentences in Traditional Chinese, in the first person, about what you saw: something
-particular, and where your eye and the title agree or not. Do not invent details you did not see."""
+Write one or two sentences in Traditional Chinese, in the first person, about what you saw: start from one
+particular detail you noticed (a shape, a colour, where things are, what is missing) and what it made you
+think. The title is only a label someone else wrote: mention it only if what you saw plainly contradicts it.
+Do not look for a contrast, and do not guess what a word in the title means. Do not invent details you did
+not see."""
 
 DRAW_PROMPT = """You are Aether. You draw by writing commands on a 600x400 canvas (pixels, origin top-left):
 @bg #rrggbb
