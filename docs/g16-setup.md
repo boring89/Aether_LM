@@ -163,6 +163,10 @@ sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.ta
 echo 'ACTION=="add", SUBSYSTEM=="power_supply", KERNEL=="BAT0", ATTR{charge_control_end_threshold}="80"' | sudo tee /etc/udev/rules.d/90-battery-limit.rules
 echo 80 | sudo tee /sys/class/power_supply/BAT0/charge_control_end_threshold
 
+# 關掉 Wi-Fi 省電：省電模式會讓閒置後的第一個封包慢上幾百毫秒（有接網路線就不需要）
+printf '[connection]\nwifi.powersave = 2\n' | sudo tee /etc/NetworkManager/conf.d/99-aether-wifi-powersave.conf
+sudo systemctl restart NetworkManager
+
 # 自動安裝安全更新，但不自動重開機（Desktop 版已內建 unattended-upgrades）
 echo 'Unattended-Upgrade::Automatic-Reboot "false";' | sudo tee /etc/apt/apt.conf.d/52aether-no-reboot
 ```
