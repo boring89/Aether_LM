@@ -75,8 +75,14 @@ def squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# 12-13: words that turn the label after them into its opposite ("Don't Save"; "Dont" as OCR may drop the
+# apostrophe): a click on "Save" never lands there, however OCR split the line
+NEGATIONS = ("n't ", "dont ")
+
+
 def _matches(line: str, needle: str, rank: int) -> list[float]:
-    """Where ``needle`` is in ``line`` at this rank, as the fraction of the line at the match's centre."""
+    """Where ``needle`` is in ``line`` at this rank, as the fraction of the line at the match's centre. Below a
+    whole line, a place right after a negation is not a match unless the needle starts with one too."""
     if rank == 0:
         return [0.5] if squash(line) == squash(needle) else []
     if rank == 3:
@@ -92,15 +98,22 @@ def _matches(line: str, needle: str, rank: int) -> list[float]:
         while start != -1:
             spans.append((start, start + len(pin)))
             start = hay.find(pin, start + 1)
+    negations = NEGATIONS + tuple(n.rstrip() for n in NEGATIONS)  # OCR may also join the two words
+    if not pin.startswith(negations):
+        spans = [(a, b) for a, b in spans if not hay[:a].endswith(negations)]
     return [(a + b) / 2 / max(1, len(hay)) for a, b in spans]
 
 
 def find_text(lines: list, text: str, occurrence: int = 1) -> tuple[int, int]:
     """The pixel centre of the ``occurrence``-th place ``text`` is shown, best kind of match first.
 
-    Ranks: a whole line; a whole word or phrase (so "Save" is the button, not the end of "Don't Save", which
-    comes first in reading order in Mousepad's quit dialog); a part of a word; the same ignoring spaces. Places
-    are counted only within the best rank found. x is estimated within the line, as ``hal.locate`` does."""
+    Ranks: a whole line; a whole word or phrase; a part of a word; the same ignoring spaces. Places are counted
+    only within the best rank found. x is estimated within the line, as ``hal.locate`` does.
+
+    In Mousepad's quit dialog "Don't Save" comes before "Save" in reading order. When OCR reads the buttons as
+    separate lines, the whole-line rank finds the button. 12-13: when it merges the row into one line ("Don't
+    Save   Cancel   Save"), the word boundary alone would still find the end of "Don't Save" first, so below a
+    whole line no place right after a negation counts (``NEGATIONS``); "Save" is then the last word."""
     if not str(text).strip():
         raise VMError("INVALID_TEXT", "the text to click is empty")
     for rank in range(4):
@@ -120,9 +133,12 @@ def find_text(lines: list, text: str, occurrence: int = 1) -> tuple[int, int]:
 COMMANDS = frozenset({"echo", "printf", "cat", "ls", "wc", "sort", "uniq", "head", "tail", "grep", "tr", "cut",
                       "mkdir", "touch", "cp", "mv", "pwd", "cd", "clear"})
 READERS = frozenset({"cat", "sort", "uniq", "head", "tail", "grep", "wc", "tr", "cut"})  # read stdin with no file
-FORBIDDEN = set("$!\\~{}();&`<\t")
-# short options that take the next word as their value (so it is not a file)
-OPTION_VALUES = {"head": "nc", "tail": "nc", "cut": "dfcb", "sort": "ktSo", "grep": "emABC", "uniq": "fsw"}
+# 12-13: "#" too (shlex would read the rest of a word as a comment where bash does not), and the glob
+# characters "[" and "?" (an older bash expands ".?" or ".[.]" to "..")
+FORBIDDEN = set("$!\\~{}();&`<\t#[?")
+# short options that take a value, the rest of their word or else the next word (so it is not a file)
+OPTION_VALUES = {"head": "nc", "tail": "nc", "cut": "dfcb", "sort": "ktSo", "grep": "efmABC", "uniq": "fsw"}
+PATTERN_OPTIONS = "ef"  # grep's options that give the pattern, so its first word is a file
 
 
 def shell_partial_problem(line: str) -> str | None:
@@ -150,6 +166,7 @@ def shell_problem(line: str) -> str | None:
     try:
         lexer = shlex.shlex(line, posix=True, punctuation_chars="|>")
         lexer.whitespace_split = True
+        lexer.commenters = ""  # 12-13: bash starts a comment only at a word's start; "#" is refused anyway
         tokens = list(lexer)
     except ValueError as exc:
         return f"cannot read the line: {exc}"
@@ -170,6 +187,14 @@ def shell_problem(line: str) -> str | None:
         if problem:
             return problem
     return None
+
+
+def _option_value(command: str, token: str) -> int | None:
+    """Where in a short-option word the first option that takes a value is, as getopt reads it, or None. 12-13:
+    in ``-ce`` the ``e`` takes the next word (grep -c -e apple), so that word is no file; in ``-eapple`` it
+    takes the rest of its own word."""
+    takes = OPTION_VALUES.get(command, "")
+    return next((i for i, c in enumerate(token) if i and c in takes), None)
 
 
 def _command_problem(part: list[str], first: bool) -> str | None:
@@ -198,10 +223,16 @@ def _command_problem(part: list[str], first: bool) -> str | None:
                 return "tail -f waits for ever"
             if command == "cd":
                 return "cd: only into a folder"
-            if len(token) == 2 and token[1] in OPTION_VALUES.get(command, ""):
-                skip = True
-            pattern = pattern or command == "grep" and "e" in token
+            if command == "printf":
+                # 12-13: bash's printf -v sets a variable (PROMPT_COMMAND runs before every prompt)
+                return "printf: no options in the terminal"
+            value = _option_value(command, token)
+            if value is not None:
+                skip = value == len(token) - 1
+                pattern = pattern or command == "grep" and token[value] in PATTERN_OPTIONS
             continue
+        if "*" in token and re.search(r"(^|/)\.[^/]*\*", token):
+            return f"{token}: no wildcards on names starting with . (stay in the world's folder)"
         files.append(token)
     if redirect:
         return "> needs a file name"

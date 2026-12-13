@@ -39,7 +39,12 @@ GIVE UP           you cannot do it
 
 Keyboard first: type and use keys, and click only on text you can see. In Mousepad, Ctrl+A selects all the text,
 typing replaces what is selected, Ctrl+S saves. In a terminal, type a whole command with \\n at its end.
-Reply with one line THINK: <a few words>, then your commands."""
+Reply with one line THINK: <a few words>, then your commands, written in capitals as above and with no colon.
+For example:
+THINK: select all, type the total, save
+KEY Ctrl+A
+TYPE 279
+KEY Ctrl+S"""
 
 WORDS = ("apple", "river", "stone", "cloud", "tiger", "maple", "bread", "chair", "lemon", "ocean", "piano",
          "robot", "sugar", "train", "wheat", "zebra", "eagle", "flame", "grape", "honey", "ivory", "jelly",
@@ -158,7 +163,12 @@ class Action:
 KEY_ALIASES = {"enter": "Enter", "return": "Enter", "backspace": "Backspace", "tab": "Tab", "esc": "Escape",
                "escape": "Escape", **{f"ctrl+{c}": f"Ctrl+{c.upper()}" for c in "anqs"}}
 MAX_ACTIONS = 3
-_VERB = re.compile(r"(KEY|TYPE|CLICK|DONE|GIVE\s*UP)\b\s*(.*)", re.I)
+MAX_CLICK = 100  # characters of a click's text, as VM.Desktop takes (vm/desktop.py MAX_LINE)
+# 12-13: in capitals only, as the prompt writes them, so a line of prose ("Type the total then save.") is passed
+# over, not typed; a colon after the verb ("TYPE: 279", as THINK: has one) is dropped
+_VERBS = r"(KEY|TYPE|CLICK|DONE|GIVE\s*UP)"
+_VERB = re.compile(_VERBS + r"\b\s*[:：]?\s*(.*)")
+_EMPHASIS = re.compile(r"^[*_]{1,2}" + _VERBS + r"(\s*[:：]?)[*_]{1,2}")  # **TYPE** or __KEY:__
 
 
 def _key(raw: str) -> str | None:
@@ -185,6 +195,7 @@ def parse_actions(text: str) -> tuple[list[Action], str | None]:
         line = raw.strip().strip("`").strip()
         line = re.sub(r"^(?:[-*•]\s*|\d+[.)]\s*)", "", line)
         line = re.sub(r"^ACTION\s*[:：]\s*", "", line, flags=re.I)
+        line = _EMPHASIS.sub(r"\1\2", line)
         match = _VERB.match(line)
         if not match:
             continue
@@ -206,14 +217,17 @@ def parse_actions(text: str) -> tuple[list[Action], str | None]:
         elif verb == "CLICK":
             line_no = re.fullmatch(r"#\s*(\d{1,3})", rest)
             quoted = re.fullmatch(r"([\"'])(.+?)\1\s*(\d)?", rest)
+            # 12-13: what VM.Desktop would reject (no text, too long, the 0th place) is told to the model here,
+            # as a reply that could not be read, never sent: a rejected request would end the session unjudged
+            click = quoted.group(2) if quoted else rest
             if line_no:
                 actions.append(Action("LINE", n=int(line_no.group(1))))
-            elif quoted:
-                actions.append(Action("CLICK", quoted.group(2), int(quoted.group(3) or 1)))
-            elif rest:
-                actions.append(Action("CLICK", rest[:100]))
-            else:
+            elif not click.strip():
                 return [], 'CLICK needs the text to click, as CLICK "Save", or a line, as CLICK #3'
+            elif len(click) > MAX_CLICK:
+                return [], f"CLICK text is at most {MAX_CLICK} characters: name a short piece of what the screen shows"
+            else:
+                actions.append(Action("CLICK", click, max(1, int(quoted.group(3) or 1) if quoted else 1)))
         else:
             actions.append(Action(verb))
         if actions[-1].verb in ("DONE", "GIVE UP") or len(actions) >= MAX_ACTIONS:
@@ -229,6 +243,18 @@ class _Interrupted(Exception):
     """The session could not go on, and not by its own doing (the VM, the desktop, OCR)."""
 
 
+class _Rejected(_Interrupted):
+    """VM.Desktop rejected a request (``code``): for parameters the model chose, a step not done, not the end."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
+
+
+# 12-13: the codes of a request whose parameters were wrong; nothing reached the guest
+PARAM_CODES = ("INVALID_PARAMS", "INVALID_RANGE", "INVALID_TYPE")
+
+
 class _SteppedAside(Exception):
     """Someone came (the user, a visitor) or the computer is wanted: the session ends without a verdict."""
 
@@ -237,7 +263,7 @@ class DesktopMixin:
     """Needs ``self.inner``, ``self.clock``, ``self.request``, ``self.model``, ``self.record``, ``self._did``, ``self.rng``."""
 
     desktop_on = False            # settings.DESKTOP, set in the daemon only (as the lanes are)
-    desktop_every = 4 * 3600.0    # "steady" pace 2 makes it 2 h, as play
+    desktop_every = 4 * 3600.0    # "steady": 2 h live (play 1 h), 4 h while the model is on the Mac
     desktop_steps = 12            # model calls a session, at most
     desktop_retries = 2
     desktop_retry_after = 20 * 60.0
@@ -300,8 +326,10 @@ class DesktopMixin:
 
     def _desk_call(self, params: dict, wait: float = 120.0) -> dict:
         result = self.request("VM.Desktop", {k: v for k, v in params.items() if v is not None}).wait(wait)
-        if not result.ok or not isinstance(result.value, dict):
-            raise _Interrupted(f"VM.Desktop {params.get('action')}: {result.code} {result.message}")
+        if not result.ok:
+            raise _Rejected(f"VM.Desktop {params.get('action')}: {result.code} {result.message}", str(result.code))
+        if not isinstance(result.value, dict):
+            raise _Interrupted(f"VM.Desktop {params.get('action')}: no value")
         return result.value
 
     def _desktop_session(self, task: Task) -> dict:
@@ -358,15 +386,24 @@ class DesktopMixin:
                 continue
             unread = 0
             ended = None
+            shown = screen  # 12-13: CLICK #n means line n of the screen the model was shown, not a later one
             for action in actions:
                 if action.verb in ("DONE", "GIVE UP"):
                     ended = action.verb
                     break
-                params = self._desk_params(action, screen)
+                params = self._desk_params(action, shown)
                 if isinstance(params, str):
                     done.append(f"{action.describe()} -> not done: {params}")
                     break
-                value = act(params)
+                try:
+                    value = act(params)
+                except _Rejected as exc:
+                    if exc.code not in PARAM_CODES:
+                        raise
+                    # 12-13: parameters the model chose that VM.Desktop takes otherwise than the parser does:
+                    # one step lost, as an unknown key is, not the session
+                    done.append(f"{action.describe()} -> not done: {str(exc).split(': ', 1)[-1]}")
+                    break
                 screen = value.get("screen") or screen
                 if value.get("error"):
                     done.append(f"{action.describe()} -> not done: {value.get('message') or value['error']}")
@@ -397,7 +434,7 @@ class DesktopMixin:
         if action.verb == "TYPE":
             return {"action": "type", "text": action.arg}
         if action.verb == "CLICK":
-            return {"action": "click", "text": action.arg, "occurrence": min(9, action.n)}
+            return {"action": "click", "text": action.arg[:MAX_CLICK], "occurrence": max(1, min(9, action.n))}
         lines = screen.get("lines") or []
         if not 1 <= action.n <= len(lines):
             return f"there is no line #{action.n} on the screen"

@@ -211,6 +211,10 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       # M39: using the computer (its ladder, and what it is doing now, for the dashboard)
                       "desktop": None}
         self._load()
+        if isinstance(self.inner.get("desktop"), dict):
+            # 12-13: a session is saved mid-way (every tick, and at a stop, while the lane waits on the model);
+            # one cut off by a stop or a crash is not under way after a restart
+            self.inner["desktop"]["now"] = None
         self.needs: dict = {}
         self.mood: dict = {}
         self.notes: deque = deque(maxlen=20)

@@ -103,6 +103,11 @@ class VMComponent(AbstractComponent):
             "Chess against Stockfish in the VM: the board, the legal moves, and the engine's reply", Risk.LOW)
         # M39 (12-13): MEDIUM like VM.Run and the HAL's input capabilities: it changes things in the VM, which a
         # fresh boot undoes. There is no x or y: a click names text that OCR finds on the screen.
+        # 12-13: offered only by the fresh, on-demand workshop. On the Operator's body VM (AETHER_BODY=vm) it
+        # would type into the user's world and quit its notes.txt on close, and that disk is not fresh, so the
+        # terminal guard's premise (nothing earlier in the boot wrote a ~/.bashrc) would not hold there.
+        if not self.desk_offered():
+            return
         dmz.capability("VM.Desktop", Schema.struct(
             action=Schema(str, choices=DESK_ACTIONS, description="open, look, key, type, click, read or close"),
             app=Schema(str, choices=DESK_APPS, optional=True, description="open: mousepad or xterm"),
@@ -363,10 +368,16 @@ class VMComponent(AbstractComponent):
         value = self.vm.call("py.run", path=f"{WORKSHOP}/{name}")
         return Result.completed(source=self.name, message=f"ran {name}: exit {value.get('code')}", value=value)
 
+    def desk_offered(self) -> bool:
+        """VM.Desktop is for the workshop only: booted on demand from a fresh disk (12-13)."""
+        return self.on_demand and self.fresh_from is not None
+
     def _desktop(self, params) -> Result:
         """M39: one action on the desktop (``vm/desktop.py``). Only ``open`` boots the VM: the workshop's disk is
         fresh at every boot, so any other action on a VM that has stopped meanwhile would act on, or read from,
         a desktop that is gone (``DESKTOP_GONE``); booting for it would only hold up play and making."""
+        if not self.desk_offered():  # 12-13: never registered there; this only backs that up
+            return self.reject("NOT_ALLOWED", "the desktop is only the workshop's, booted fresh on demand")
         action = params["action"]
         try:
             if action == "open":

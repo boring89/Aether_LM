@@ -15,6 +15,7 @@ from unittest import mock
 from aether.app.application import Application
 from aether.components.lm.base import ModelReply
 from aether.core import AbstractComponent, Result, Schema
+from aether.core.component.dmz import DMZ
 from aether.drives import desktop as desktop_module
 from aether.drives.component import Drives
 from aether.drives.desktop import (DESK_PROMPT, WORDS, Action, DesktopMixin, Task, climb, make_task, norm,
@@ -35,7 +36,7 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual([(a.verb, a.arg, a.n) for a in actions],
                          [("KEY", "Ctrl+S", 1), ("TYPE", "hello world", 1), ("CLICK", "Save", 2)])
-        actions, _ = parse_actions("click #3\ndone")
+        actions, _ = parse_actions("CLICK #3\nDONE")
         self.assertEqual([(a.verb, a.n) for a in actions], [("LINE", 3), ("DONE", 1)])
         actions, _ = parse_actions("1. GIVE UP")
         self.assertEqual(actions[0].verb, "GIVE UP")
@@ -76,6 +77,47 @@ class ParseTest(unittest.TestCase):
         actions, error = parse_actions(drives._clean("<think>KEY Escape</think>\nKEY Enter"))
         self.assertEqual([a.arg for a in actions], ["Enter"])
 
+    def test_prose_is_passed_over_only_capitals_are_commands(self):
+        # 12-13 (review): "Type the total then save." was typed, and pushed the real Ctrl+S past the third action
+        actions, error = parse_actions("THINK: sum it\nType the total then save.\nKEY Ctrl+A\nTYPE 245\nKEY Ctrl+S")
+        self.assertIsNone(error)
+        self.assertEqual([(a.verb, a.arg) for a in actions], [("KEY", "Ctrl+A"), ("TYPE", "245"), ("KEY", "Ctrl+S")])
+        actions, error = parse_actions("Key idea: replace all\nDone with typing, now save:\nKEY Ctrl+S")
+        self.assertIsNone(error)
+        self.assertEqual([(a.verb, a.arg) for a in actions], [("KEY", "Ctrl+S")])
+        self.assertIn("no command", parse_actions("Click on the File menu")[1])
+        self.assertIn("no command", parse_actions("click #3\ndone")[1])
+
+    def test_a_colon_or_bold_around_the_verb(self):
+        for reply, (verb, arg) in (("TYPE: apple river", ("TYPE", "apple river")), ("KEY: Ctrl+S", ("KEY", "Ctrl+S")),
+                                   ('CLICK: "Save"', ("CLICK", "Save")), ("**TYPE** apple", ("TYPE", "apple")),
+                                   ("- **KEY:** Ctrl+S", ("KEY", "Ctrl+S")), ("__DONE__", ("DONE", "")),
+                                   ("TYPE： 279", ("TYPE", "279")), ("TYPE __init__", ("TYPE", "__init__"))):
+            actions, error = parse_actions(reply)
+            self.assertIsNone(error, reply)
+            self.assertEqual((actions[0].verb, actions[0].arg), (verb, arg), reply)
+
+    def test_the_prompt_shows_a_reply_that_parses(self):
+        example = DESK_PROMPT.split("For example:\n", 1)[1]
+        actions, error = parse_actions(example)
+        self.assertIsNone(error)
+        self.assertEqual([a.describe() for a in actions], ["KEY Ctrl+A", "TYPE '279'", "KEY Ctrl+S"])
+
+    def test_click_arguments_are_what_vm_desktop_takes(self):
+        # 12-13 (review): a 0th place or a long text was rejected by VM.Desktop, which ended the session unjudged
+        actions, error = parse_actions('CLICK "Save" 0')
+        self.assertIsNone(error)
+        self.assertEqual((actions[0].arg, actions[0].n), ("Save", 1))
+        for reply in ('CLICK "' + "a" * 101 + '"', "CLICK " + "a" * 101):
+            actions, error = parse_actions(reply)
+            self.assertEqual(actions, [])
+            self.assertIn("at most 100 characters", error)
+        self.assertIn("needs the text", parse_actions('CLICK " "')[1])
+        self.assertIsNone(parse_actions('CLICK "' + "a" * 100 + '"')[1])
+        self.assertEqual(DesktopMixin._desk_params(Action("CLICK", "x" * 150, 0), {}),
+                         {"action": "click", "text": "x" * 100, "occurrence": 1})
+        self.assertEqual(DesktopMixin._desk_params(Action("CLICK", "x", 12), {})["occurrence"], 9)
+
     def test_click_on_a_line_names_its_text_counted_among_the_same(self):
         screen = {"lines": [{"text": "Save"}, {"text": "Cancel"}, {"text": "save"}, {"text": "Don't Save"}]}
         self.assertEqual(DesktopMixin._desk_params(Action("LINE", n=3), screen),
@@ -92,6 +134,16 @@ class FindTextTest(unittest.TestCase):
         self.assertEqual(find_text(self.LINES, "Save"), (520, 300))  # the button, not "Don't Save"
         self.assertEqual(find_text(self.LINES, "save"), (520, 300))
         self.assertEqual(find_text(self.LINES, "Don't Save"), (150, 300))  # a straight apostrophe finds the curly one
+
+    def test_a_merged_button_row_still_clicks_the_button_named(self):
+        # 12-13 (review): OCR may read the quit dialog's buttons as one line; "Save" is then its last word
+        row = [("Don’t Save   Cancel   Save", 100, 500, 300)]
+        self.assertGreaterEqual(find_text(row, "Save")[0], 350)
+        self.assertLess(find_text(row, "Don't Save")[0], 200)
+        self.assertGreaterEqual(find_text([("Dont Save Cancel Save", 100, 500, 300)], "save")[0], 350)
+        self.assertGreaterEqual(find_text([("Don'tSave Cancel Save", 100, 500, 300)], "Save")[0], 350)
+        with self.assertRaises(VMError):  # only "Don't Save" is shown: "Save" is not
+            find_text([("Don't Save", 100, 300, 100), ("Cancel", 300, 300, 60)], "Save")
 
     def test_words_then_parts_then_without_spaces(self):
         lines = [("Search View", 0, 10, 110), ("Searching", 0, 40, 90), ("note s.txt", 0, 70, 100)]
@@ -120,7 +172,9 @@ class ShellGuardTest(unittest.TestCase):
     def test_plain_file_commands_pass(self):
         for line in ("grep -c river desk/list-123.txt > desk/count-456.txt", "cat desk/a.txt | sort | uniq -c",
                      "echo 'two words' >> desk/b.txt", "ls", "pwd", "cd desk", "wc -l desk/a.txt",
-                     "head -n 3 desk/a.txt", "cat desk/a.txt | tr a-z A-Z", "grep -e x desk/a.txt", "", "clear"):
+                     "head -n 3 desk/a.txt", "cat desk/a.txt | tr a-z A-Z", "grep -e x desk/a.txt", "", "clear",
+                     "grep -ce apple desk/x.txt", "grep -eapple desk/x.txt", "grep -c -e apple desk/x.txt",
+                     "grep -f desk/p.txt desk/x.txt", "printf hi > desk/a.txt", "cat desk/*.txt", "head -n3 desk/a.txt"):
             self.assertIsNone(shell_problem(line), line)
 
     def test_what_could_run_anything_or_hang_is_refused(self):
@@ -128,7 +182,14 @@ class ShellGuardTest(unittest.TestCase):
                      "printf 'x' | sh", "while true", "yes", "cat ../etc/passwd", "cd /", "cd", "cd ..",
                      "cat /etc/passwd", "cat ~/.bashrc", "echo hi || ls", "cat", "cat -", "grep river", "tr a b",
                      "sort > out.txt", "head -n 3", "tail -f desk/a.txt", "echo ${HOME}", "echo !!",
-                     "echo \\e]0;x", "wc --files0-from=f", "python3 x.py", "X=1 ls", "echo 'open", "ls >"):
+                     "echo \\e]0;x", "wc --files0-from=f", "python3 x.py", "X=1 ls", "echo 'open", "ls >",
+                     # 12-13 (review): printf -v sets PROMPT_COMMAND; shlex took a mid-word # for a comment
+                     "printf -v PROMPT_COMMAND x", "printf -v PROMPT_COMMAND 'sh desk/a.txt'", "printf -v PATH x",
+                     "printf '-v' BASH_ENV x", "cat a#b | sh", "echo x#y | sh", "echo rm -rf x#y | sh", "echo hi > x#y",
+                     # globs that an older bash expands to ..
+                     "cd .[.]", "cd .?", "cat .[.]/.bashrc", "cd .*", "cat desk/.*",
+                     # -e folded into a flag takes the next word: no file is left, so grep would read the keyboard
+                     "grep -ce apple", "grep -ve apple", "grep -c -e apple", "grep -f desk/p.txt"):
             self.assertIsNotNone(shell_problem(line), line)
 
     def test_a_partial_line_is_checked_for_characters(self):
@@ -405,13 +466,24 @@ class VMDesktopComponentTest(unittest.TestCase):
         self.terminal()
         self.assertEqual(self.guest.starts, 4)
 
-    def test_a_vm_not_booted_fresh_refuses_a_second_desktop(self):
-        self.vm = self.component(fresh=False)
-        self.open_mousepad()
-        self.guest.titles = ["xterm"]
-        result = self.desk(action="open", app="xterm")
-        self.assertEqual((result.ok, result.code), (False, "NOT_ALLOWED"))
-        self.assertEqual(self.guest.sent("app.launch")[-1][1]["app"], "mousepad")
+    def test_only_the_fresh_on_demand_workshop_offers_a_desktop(self):
+        # 12-13 (review): on the Operator's body VM (AETHER_BODY=vm) it would type into the user's world, and quit
+        # its notes.txt on close
+        def offered(component):
+            dmz = DMZ("VM")
+            component.define(dmz)
+            return "VM.Desktop" in dmz.capabilities
+        self.assertTrue(offered(self.vm))
+        self.assertFalse(offered(VMComponent(self.guest)))  # as application.py builds the body VM
+        self.assertFalse(offered(self.component(fresh=False)))
+        self.assertFalse(offered(VMComponent(self.guest, fresh_from=object())))  # fresh, but not on demand
+        for vm in (VMComponent(self.guest), self.component(fresh=False)):
+            vm.push = lambda *a, **k: None
+            for params in ({"action": "open", "app": "mousepad", "file": "desk/a.txt"}, {"action": "close"}):
+                result = vm.on_request("VM.Desktop", params)
+                self.assertEqual((result.ok, result.code), (False, "NOT_ALLOWED"), params)
+        self.assertEqual(self.guest.sent("app.launch", "hid.key", "hid.type", "hid.click"), [])
+        self.assertEqual(self.guest.starts, 0)
 
     def test_only_open_boots_the_vm(self):
         self.open_mousepad()
@@ -480,7 +552,7 @@ class FakeDesk(AbstractComponent):
         super().__init__()
         self.files: dict[str, str] = {}
         self.boots, self.requests = 1, []
-        self.refuse_open, self.reset_after = False, None
+        self.refuse_open, self.reset_after, self.reject_click = False, None, False
         self.doc, self.buffer, self.selected, self.dialog, self.name_typed = None, "", False, False, ""
 
     def define(self, dmz):
@@ -541,6 +613,8 @@ class FakeDesk(AbstractComponent):
             else:
                 self.buffer += text
         elif action == "click":
+            if self.reject_click:
+                return self.reject("INVALID_PARAMS", "click names the text to click (what the screen shows)")
             if not any(params["text"] in l["text"] for l in self.screen()["lines"]):
                 return Result.completed(source=self.name, value={"screen": self.screen(), "error": "NOT_ON_SCREEN",
                                                                  "boots": self.boots})
@@ -724,6 +798,34 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(clicks[0], {"action": "click", "text": "File Edit Search View Document Help", "occurrence": 1})
         self.assertIn('CLICK "Nowhere" -> not done', self.model.prompts[1][1]["content"])
 
+    def test_click_by_line_number_means_the_screen_it_was_shown(self):
+        # 12-13 (review): after a TYPE in the same reply the lines had moved, and #2 named another line
+        task = Task(1, "type-line", "mousepad", "desk/apple-100.txt", {"desk/apple-100.txt": "first\nsecond"},
+                    "desk/apple-100.txt", "Swap the lines.", "打一行字並存檔", "second\nfirst")
+        with mock.patch.object(desktop_module, "make_task", lambda rng, level: task):
+            self.model.replies = ["KEY Ctrl+A\nTYPE second\\nfirst\nCLICK #2", "KEY Ctrl+S"]
+            self.assertTrue(self.drives.use_the_computer()["good"])
+        self.assertIn("[2] first", self.model.prompts[0][1]["content"])  # what it was shown
+        clicks = [r for r in self.vm.requests if r["action"] == "click"]
+        self.assertEqual(clicks, [{"action": "click", "text": "first", "occurrence": 1}])  # not "second"
+
+    def test_a_click_vm_desktop_rejects_is_a_step_not_done(self):
+        # 12-13 (review): a rejected parameter ended the session with no verdict
+        self.vm.reject_click = True
+        self.model.replies = ['CLICK "Save"', "TYPE hello brave world\nKEY Ctrl+S"]
+        result = self.drives.use_the_computer()
+        self.assertTrue(result["good"])
+        self.assertIn('CLICK "Save" -> not done: INVALID_PARAMS', self.model.prompts[1][1]["content"])
+        self.assertEqual(self.drives.inner["desktop"]["failed"], 0)
+
+    def test_two_failures_lower_the_level(self):
+        self.drives._desk()["level"] = 2
+        for _ in range(2):
+            self.model.replies = ["GIVE UP"]
+            self.assertFalse(self.drives.use_the_computer()["good"])
+        desk = self.drives.inner["desktop"]
+        self.assertEqual((desk["level"], desk["streak"], desk["lost"]), (1, 0, 2))
+
     def test_two_successes_raise_the_level(self):
         for _ in range(2):
             self.model.replies = ["TYPE hello brave world\nKEY Ctrl+S"]
@@ -764,6 +866,183 @@ class SessionTest(unittest.TestCase):
         self.drives.desktop_on = True
         with mock.patch.object(self.drives, "_can", lambda capability: False):
             self.assertEqual(row()["why"], "no workshop")
+
+
+class RestartTest(unittest.TestCase):
+    def test_a_session_cut_off_is_not_under_way_after_a_restart(self):
+        # 12-13 (review): drives.json is saved mid-session; a stop or a crash left "now" set for hours
+        import json
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = tmp / "drives.json"
+        desk = {"level": 3, "streak": 1, "won": 4, "lost": 2, "tries": 6, "failed": 0, "history": [],
+                "now": {"goal": "把字照字母排好", "level": 3, "kind": "sort", "step": 4, "at": 5.0}}
+        path.write_text(json.dumps({"desktop": desk}))
+        drives = Drives(clock=lambda: 10.0, path=path)
+        self.assertIsNone(drives.inner["desktop"]["now"])
+        self.assertEqual((drives.inner["desktop"]["level"], drives.inner["desktop"]["won"]), (3, 4))
+        self.assertIsNone(Drives(clock=lambda: 10.0, path=tmp / "none.json").inner["desktop"])
+
+
+# --------------------------------------------------------------------------- whole sessions, the real VM.Desktop
+
+class WorkshopGuest(FakeGuest):
+    """FakeGuest with a pretend Mousepad and a pretend bash behind the deployed ops, so that whole sessions run
+    through the real VMComponent and Desk: its schema, its rules and the terminal's guard."""
+
+    def __init__(self, directory: Path):
+        super().__init__(directory)
+        self.start_fresh()
+
+    def start_fresh(self):
+        self.app, self.doc, self.buffer, self.selected, self.line = None, None, "", False, ""
+        self.shell: list[str] = []  # the lines bash ran
+        self.draw()
+
+    def start(self, network=False):
+        super().start(network)
+        self.start_fresh()
+
+    def draw(self):
+        if self.app == "mousepad":
+            saved = self.files.get(self.doc, b"").decode()
+            self.focus = f"{'*' if saved != self.buffer else ''}{self.doc.rsplit('/', 1)[-1]} - Mousepad"
+            texts = ["File Edit Search View Document Help"] + self.buffer.split("\n")
+        elif self.app == "xterm":
+            self.focus, texts = "aether@debian: /srv/world", [f"aether@debian:/srv/world$ {self.line}"]
+        else:
+            self.focus, texts = "", []
+        self.lines = [(t, 0, 10 + 20 * i, 8 * len(t)) for i, t in enumerate(texts) if t.strip()]
+
+    def put(self, text):
+        self.buffer = text if self.selected else self.buffer + text
+        self.selected = False
+
+    def run(self, command):
+        self.shell.append(command)
+        grep = re.fullmatch(r"grep -c (\w+) (desk/\S+) > (desk/\S+)", command.strip())
+        if grep:
+            lines = self.files[grep.group(2)].decode().split("\n")
+            self.files[grep.group(3)] = f"{sum(grep.group(1) in l for l in lines)}\n".encode()
+
+    def call(self, op, **params):
+        value = super().call(op, **params)
+        if op == "app.launch":
+            self.app, self.doc = params["app"], params.get("file")
+            self.buffer = self.files.get(self.doc, b"").decode() if self.doc else ""
+        elif op == "hid.key" and self.app == "mousepad":
+            key = params["key"]
+            if key == "Ctrl+A":
+                self.selected = True
+            elif key == "Ctrl+S":
+                self.files[self.doc] = self.buffer.encode()
+            elif key == "Ctrl+Q":
+                self.app = None
+            elif len(key) == 1 or key == "Enter":
+                self.put("\n" if key == "Enter" else key)
+        elif op == "hid.type" and self.app == "mousepad":
+            self.put(params["text"])
+        elif op == "hid.type" and self.app == "xterm":
+            *whole, self.line = (self.line + params["text"]).split("\n")
+            for command in whole:
+                self.run(command)
+        self.draw()
+        return value
+
+
+class Golden:
+    def provisioned(self): return True
+
+
+class RealDeskSessionTest(unittest.TestCase):
+    """12-13 (review): sessions from Drives through the real VM.Desktop, one task kind per level."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "ws").mkdir()
+        self.model = Typist()
+        self.app = Application(self.model, workspace=self.tmp / "ws", data_dir=self.tmp / "data", body=None,
+                               vectors=False, budgets=Budgets(()), perception=False, library=False)
+        self.guest = WorkshopGuest(self.tmp)
+        self.vm = VMComponent(self.guest, open_apps=(), fresh_from=Golden(), on_demand=True,
+                              reader=lambda png, w, h: list(self.guest.lines))
+        self.vm.desk.sleep = lambda s: None
+        self.app.core.register(self.vm)
+        self.clock = Clock()
+        drives = self.drives = self.app.drives
+        drives.tick_interval = 3600
+        drives.clock = self.clock
+        drives.rng = random.Random(5)
+        drives.desktop_on = True
+        drives.inner.update(last_user=self.clock.t, curiosity_at=self.clock.t, integrity_at=self.clock.t,
+                            awake_since=self.clock.t)
+        drives.should_sleep = lambda away: False
+        self.tasks: list[Task] = []
+        self.script = lambda task: []
+        real = desktop_module.make_task
+
+        def making(rng, level):
+            task = real(rng, level)
+            self.tasks.append(task)
+            self.model.replies = self.script(task)
+            return task
+        self.patch = mock.patch.object(desktop_module, "make_task", making)
+        self.patch.start()
+        self.app.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.app.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def at_level(self, level):
+        self.drives._desk()["level"] = level
+
+    def test_a_sum_through_the_real_component(self):
+        self.at_level(2)
+        self.script = lambda task: [f"THINK: add\nKEY Ctrl+A\nTYPE {task.expected}\nKEY Ctrl+S"]
+        result = self.drives.use_the_computer()
+        self.assertTrue(result["good"], result)
+        self.assertEqual((self.tasks[-1].kind, result["calls"]), ("sum", 1))
+        self.assertIn("[1] File Edit Search View Document Help", self.model.prompts[0][1]["content"])
+        self.assertLessEqual({op for op, _ in self.guest.ops}, DEPLOYED_OPS)
+
+    def test_a_sort_with_a_bad_click_first(self):
+        # a 0th place and a long click are told to the model, and the session goes on to its verdict
+        self.at_level(3)
+        self.script = lambda task: ['CLICK "Nowhere" 0', 'CLICK "' + "a" * 150 + '"',
+                                    "KEY Ctrl+A\nTYPE " + task.expected.replace("\n", "\\n") + "\nKEY Ctrl+S"]
+        result = self.drives.use_the_computer()
+        self.assertTrue(result["good"], result)
+        self.assertEqual((self.tasks[-1].kind, result["calls"]), ("sort", 3))
+        self.assertIn('CLICK "Nowhere" -> not done', self.model.prompts[1][1]["content"])
+        self.assertIn("at most 100 characters", self.model.prompts[2][1]["content"])
+        self.assertEqual(self.drives.inner["desktop"]["failed"], 0)
+
+    def test_a_terminal_task_the_guard_refuses_first(self):
+        self.at_level(5)
+
+        def script(task):
+            listed = next(iter(task.seed))
+            word = re.search(r"contain the word (\w+)", task.goal).group(1)
+            return [f"TYPE cat {listed} | sh\\n", f"TYPE grep -c {word} {listed} > {task.path}\\n"]
+        self.script = script
+        result = self.drives.use_the_computer()
+        self.assertTrue(result["good"], result)
+        self.assertEqual((self.tasks[-1].kind, result["calls"]), ("terminal", 2))
+        self.assertIn("-> not done: sh: not a command the terminal allows", self.model.prompts[1][1]["content"])
+        self.assertEqual(len(self.guest.shell), 2)  # the refused line never reached bash
+        self.assertTrue(self.guest.shell[0].startswith("grep -c "))
+        self.assertEqual(self.guest.shell[1], "exit")  # the close
+        self.assertEqual(self.guest.sent("app.launch")[-1][1], {"app": "xterm"})
+
+    def test_two_failures_at_level_two_bring_it_back_to_one(self):
+        self.at_level(2)
+        self.script = lambda task: ["GIVE UP"]
+        for _ in range(2):
+            self.assertFalse(self.drives.use_the_computer()["good"])
+        self.assertEqual(self.drives.inner["desktop"]["level"], 1)
+        self.assertEqual([t.kind for t in self.tasks], ["sum", "sum"])
 
 
 class SettingsTest(unittest.TestCase):
