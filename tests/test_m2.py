@@ -383,6 +383,21 @@ class ReflectionTest(unittest.TestCase):
         self.assertFalse(lines[0].startswith("使用者"))
         self.assertEqual(reflection._user_turns, 2)  # a visit is still a conversation worth reflecting on
 
+    def test_a_visit_alone_says_there_is_no_user_to_learn_about(self):
+        # 12-13 10:07: only Claude spoke, yet a "使用者傾向於…" preference was filed (it was Aether's own habit)
+        from types import SimpleNamespace
+        for lines, expect_note in (([("Claude", "你剛才是順著補的嗎？")] * 2, True),
+                                   ([("Claude", "嗨"), (None, "我回來了")], False)):
+            reflection, sent = Reflection(min_turns=2, idle_seconds=0.0), []
+            reflection.push = lambda name, value: sent.append(value)
+            for visitor, text in lines:
+                value = {"text": text, **({"visitor": visitor} if visitor else {})}
+                reflection.on_data(SimpleNamespace(name="User.Input", value=value))
+            reflection.tick()
+            self.assertEqual(len(sent), 1)
+            self.assertEqual("沒有使用者的偏好可記" in sent[0]["transcript"], expect_note)
+            self.assertEqual(reflection._visitor_turns, 0)  # counted afresh for the next conversation
+
 
 class AttentionTest(unittest.TestCase):
 

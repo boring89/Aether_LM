@@ -29,6 +29,7 @@ class Reflection(AbstractComponent):
         self.response = response
         self._lines: list[str] = []
         self._user_turns = 0
+        self._visitor_turns = 0
         self._last_activity = time.monotonic()
 
     def define(self, dmz):
@@ -48,6 +49,7 @@ class Reflection(AbstractComponent):
             who = f"{str(visitor).strip()[:40]}（訪客，不是使用者）" if visitor and str(visitor).strip() else "使用者"
             self._lines.append(f"{who}：{text.strip()}")
             self._user_turns += 1
+            self._visitor_turns += who != "使用者"
         elif handle.name == self.response:
             self._lines.append(f"Aether：{text.strip()}")
         self._last_activity = time.monotonic()
@@ -61,6 +63,11 @@ class Reflection(AbstractComponent):
         transcript = "\n".join(self._lines)
         if len(transcript) > self.max_chars:
             transcript = "…" + transcript[-self.max_chars:]
+        if self._visitor_turns == self._user_turns:
+            # 12-13 10:07: with only Claude speaking, the model still filed a "使用者傾向於…" preference, and
+            # what it described was Aether's own habit (filling in details), which Claude had pointed out
+            transcript = "（這段對話只有訪客，使用者沒有說話：沒有使用者的偏好可記。）\n" + transcript
         self.push(DUE, {"turns": self._user_turns, "transcript": transcript})
         self._lines.clear()
         self._user_turns = 0
+        self._visitor_turns = 0
