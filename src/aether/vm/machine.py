@@ -76,6 +76,22 @@ def clone(source: Path, target: Path) -> None:
         shutil.copyfile(source, target)  # not APFS: a plain copy still works
 
 
+class ConsoleMatch:
+    """A match in the console text with absolute positions (counted from the start of the boot)."""
+
+    def __init__(self, match: re.Match, base: int):
+        self._match, self._base = match, base
+
+    def start(self, group: int = 0) -> int:
+        return self._base + self._match.start(group)
+
+    def end(self, group: int = 0) -> int:
+        return self._base + self._match.end(group)
+
+    def group(self, *groups):
+        return self._match.group(*groups)
+
+
 class VirtualMachine:
     host = "local"  # 12-13: the VM on this Mac (a RemoteVirtualMachine names the G16; see backend.VMBackend)
 
@@ -90,6 +106,7 @@ class VirtualMachine:
         self.process: subprocess.Popen | None = None
         self.console: deque[str] = deque(maxlen=2000)
         self._console_text = ""
+        self._console_dropped = 0  # characters cut from the front of _console_text (offsets stay absolute)
         self._console_lock = threading.Condition()
         self._conn: socket.socket | None = None
         self._stream = None
@@ -150,12 +167,22 @@ class VirtualMachine:
 
     def _read_console(self, pipe, prefix: str = "") -> None:
         for raw in iter(lambda: pipe.read(4096), b""):
-            text = raw.decode("utf-8", "replace")
-            with self._console_lock:
-                self._console_text = (self._console_text + (prefix + text if prefix else text))[-200_000:]
-                for line in text.splitlines():
-                    self.console.append(prefix + line)
-                self._console_lock.notify_all()
+            self._append_console(raw.decode("utf-8", "replace"), prefix)
+
+    CONSOLE_KEEP = 200_000
+
+    def _append_console(self, text: str, prefix: str = "") -> None:
+        """12-13 (review): the text keeps its newest CONSOLE_KEEP characters, but positions (mark, expect,
+        run) count from the start of the boot, so a long session (the G16 copies 2.9 MB of story files
+        over the console) does not lose its place once the front is cut."""
+        with self._console_lock:
+            whole = self._console_text + (prefix + text if prefix else text)
+            cut = max(0, len(whole) - self.CONSOLE_KEEP)
+            self._console_dropped += cut
+            self._console_text = whole[cut:]
+            for line in text.splitlines():
+                self.console.append(prefix + line)
+            self._console_lock.notify_all()
 
     def wait_agent(self, timeout: float = 180.0) -> dict:
         deadline = time.monotonic() + timeout
@@ -227,14 +254,15 @@ class VirtualMachine:
         self.process.stdin.write(text.encode())
         self.process.stdin.flush()
 
-    def expect(self, pattern: str, timeout: float = 60.0, since: int = 0) -> re.Match:
+    def expect(self, pattern: str, timeout: float = 60.0, since: int = 0) -> "ConsoleMatch":
+        """The first match at or after the absolute position ``since``; its start() and end() are absolute."""
         regex = re.compile(pattern)
         deadline = time.monotonic() + timeout
         with self._console_lock:
             while True:
-                match = regex.search(self._console_text, since)
+                match = regex.search(self._console_text, max(0, since - self._console_dropped))
                 if match:
-                    return match
+                    return ConsoleMatch(match, self._console_dropped)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not self.alive():
                     tail = self._console_text[-600:]
@@ -243,7 +271,7 @@ class VirtualMachine:
 
     def mark(self) -> int:
         with self._console_lock:
-            return len(self._console_text)
+            return self._console_dropped + len(self._console_text)
 
     def run(self, command: str, timeout: float = 120.0) -> tuple[int, str]:
         """Run a shell command on the console (as root during provisioning); (status, output)."""
@@ -252,7 +280,8 @@ class VirtualMachine:
         self.send(f"{command}; echo {token}$?{token}\n")
         match = self.expect(rf"{token}(\d+){token}", timeout, start)
         with self._console_lock:
-            output = self._console_text[start:match.start()]
+            base = self._console_dropped
+            output = self._console_text[max(0, start - base):max(0, match.start() - base)]
         return int(match.group(1)), output
 
     # ------------------------------------------------------------------

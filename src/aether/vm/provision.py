@@ -300,6 +300,12 @@ def firstboot_and_login(vm: VirtualMachine, timeout: float = 240) -> None:
 
 
 GUEST_PATH = re.compile(r"/[A-Za-z0-9._/-]+")
+STORY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def stories(games: Path) -> list[Path]:
+    """The story files that go into /srv/world/games: plain names only (no dot files, no spaces)."""
+    return [p for p in sorted(games.iterdir()) if p.is_file() and STORY_NAME.fullmatch(p.name)]
 PACKAGE_LINE = re.compile(r"[a-z0-9][a-z0-9.+-]*(:[a-z0-9]+)? [0-9][A-Za-z0-9.+:~-]*")  # "name version", installed
 
 
@@ -425,7 +431,7 @@ def make_golden(vm: VirtualMachine, directory: Path, entry: dict, games: Path | 
         "golden_sha256": file_sha256(golden),
         "agent_sha256": hashlib.sha256(AGENT.read_bytes()).hexdigest(),
         "units_sha256": {name: hashlib.sha256(text.encode()).hexdigest() for name, text in UNITS.items()},
-        "games": {p.name: file_sha256(p) for p in sorted(games.iterdir()) if p.is_file()} if games else {},
+        "games": {p.name: file_sha256(p) for p in stories(games)} if games else {},
         "packages": packages.read_text().splitlines() if packages.exists() else [],
         "qemu": run_tool(["qemu-system-x86_64", "--version"]).splitlines()[0],
         "ovmf": run_tool(["dpkg-query", "-W", "-f=${Version}", "ovmf"]).strip(),
@@ -487,7 +493,7 @@ def main_qemu(args) -> int:
         return 1
     if args.dry_run:
         return dry_run(vm)
-    if not games.is_dir() or not any(games.iterdir()):
+    if not games.is_dir() or not stories(games):
         say(f"no story files in {games}: copy data/games there first")
         return 1
     code = finish(vm, directory, args.max_mb, packages=PACKAGES + GAME_PACKAGES, games=games, agent_on_vsock=False)
@@ -670,10 +676,11 @@ def finish(vm: VirtualMachine, directory: Path, max_mb: float, packages: tuple[s
             put_file(vm, f"/etc/systemd/system/{name}", unit)
         if games is not None:
             check(vm, "mkdir -p /srv/world/games")
-            for story in sorted(games.iterdir()):
-                if story.is_file() and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", story.name):
-                    put_bytes(vm, f"/srv/world/games/{story.name}", story.read_bytes())
-                    say(f"  game {story.name}")
+            for skipped in sorted(set(games.iterdir()) - set(stories(games))):
+                say(f"  skipped (not a story file name): {skipped.name}")
+            for story in stories(games):
+                put_bytes(vm, f"/srv/world/games/{story.name}", story.read_bytes())
+                say(f"  game {story.name}")
             check(vm, "chown -R aether:aether /srv/world/games")
         check(vm, "systemctl daemon-reload && systemctl enable -q " + " ".join(UNITS))
         check(vm, "systemctl disable -q --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer "
@@ -685,9 +692,11 @@ def finish(vm: VirtualMachine, directory: Path, max_mb: float, packages: tuple[s
             check(vm, "systemctl start " + " ".join(screen) + " && sleep 4 && systemctl is-active " + " ".join(screen))
             check(vm, "systemctl is-enabled -q aether-agent.service && "
                       "python3 -c \"import ast; ast.parse(open('/opt/aether/agent.py').read())\"")
-        listing = check(vm, "dpkg-query -W -f='${Package} ${Version}\\n'")
-        (directory / "packages.txt").write_text(
-            "".join(line.strip() + "\n" for line in listing.splitlines() if PACKAGE_LINE.fullmatch(line.strip())))
+        # 12-13 (review): each line tagged, so a prompt or kernel message glued to one cannot hide a package
+        listing = check(vm, "dpkg-query -W -f='PKG ${Package} ${Version}\\n'")
+        kept = [m.group(1) for m in (re.search(r"PKG (\S+ \S+)\s*$", line) for line in listing.splitlines())
+                if m and PACKAGE_LINE.fullmatch(m.group(1))]
+        (directory / "packages.txt").write_text("".join(name + "\n" for name in kept))
         check(vm, "apt-get clean && passwd -l root >/dev/null")
         say("root locked again; powering off")
         vm.send("poweroff\n")

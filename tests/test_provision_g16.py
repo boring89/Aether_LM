@@ -39,8 +39,9 @@ class ConsoleVM:
 
     def run(self, command, timeout=120):
         self.commands.append(command)
-        if command.startswith("dpkg-query"):
-            return 0, "dpkg-query ...\r\nfrotz 2.54+dfsg-1\r\nstockfish 17-1\r\n"
+        if command.startswith("dpkg-query"):  # a late prompt glued to the first line, a kernel line between
+            return 0, ("root@aether-world:~# PKG adduser 3.152\r\nPKG frotz 2.54+dfsg-1\r\n"
+                       "[  12.3] random: crng init done\r\nPKG stockfish 17-1\r\nPKG half-removed \r\n")
         return 0, ""
 
 
@@ -183,7 +184,7 @@ class FinishOnTheG16Test(unittest.TestCase):
             self.assertTrue(any("/srv/world/games/Advent.z5" in c for c in vm.commands))
             self.assertFalse(any("bad name" in c for c in vm.commands))
             self.assertTrue(any("chown -R aether:aether /srv/world/games" in c for c in vm.commands))
-            self.assertEqual((tmp / "packages.txt").read_text(), "frotz 2.54+dfsg-1\nstockfish 17-1\n")
+            self.assertEqual((tmp / "packages.txt").read_text(), "adduser 3.152\nfrotz 2.54+dfsg-1\nstockfish 17-1\n")
             self.assertIn("passwd -l root", vm.commands[-1])
             self.assertTrue((tmp / "provisioned").exists())
 
@@ -197,6 +198,49 @@ class FinishOnTheG16Test(unittest.TestCase):
             self.assertIn("aether-agent.service", started)
             install = next(c for c in vm.commands if c.startswith("apt-get install -y"))
             self.assertNotIn("frotz", install)
+
+
+class LongConsoleTest(unittest.TestCase):
+    """12-13 (review): copying 2.9 MB of story files is ~5,700 commands; the console text is cut to its newest
+    part, and run() must keep finding its token after that."""
+
+    def make(self, keep):
+        from aether.vm.machine import VirtualMachine
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        vm = VirtualMachine(Path(tmp.name))
+        vm.CONSOLE_KEEP = keep
+
+        class Shell:  # a guest shell with echo off: the status line, then the next prompt
+            def write(self, data):
+                command = data.decode()
+                token = command.rsplit("echo ", 1)[1].split("$?")[0]
+                out = "PKG frotz 2.54\r\n" if command.startswith("dpkg-query") else ""
+                vm._append_console(f"{out}{token}0{token}\r\nroot@aether-world:~# ")
+
+            def flush(self):
+                pass
+
+        vm.process = SimpleNamespace(poll=lambda: None, stdin=Shell())
+        return vm
+
+    def test_thousands_of_commands_past_the_cap(self):
+        vm = self.make(keep=2000)
+        vm._append_console("x" * 1990)  # a boot log that nearly fills it
+        for i in range(4500):
+            self.assertEqual(vm.run(f"printf '%s' 'chunk{i}' >> /tmp/aether.b64", timeout=2)[0], 0)
+        self.assertEqual(vm.run("dpkg-query -W", timeout=2), (0, "PKG frotz 2.54\r\n"))
+        self.assertLessEqual(len(vm._console_text), 2000)
+        self.assertGreater(vm._console_dropped, 100_000)
+        self.assertEqual(vm.mark(), vm._console_dropped + len(vm._console_text))
+
+    def test_a_match_reports_absolute_positions(self):
+        vm = self.make(keep=50)
+        vm._append_console("a" * 120 + "login: ")
+        match = vm.expect("login: ", timeout=1, since=100)
+        self.assertEqual((match.start(), match.end()), (120, 127))
+        with self.assertRaises(VMError):  # nothing new after it
+            vm.expect("login: ", timeout=0.2, since=match.end())
 
 
 class MainQemuTest(unittest.TestCase):
@@ -213,6 +257,8 @@ class MainQemuTest(unittest.TestCase):
             games = tmp / "games"
             games.mkdir()
             (games / "Advent.z5").write_bytes(b"zcode")
+            (games / "bad name.z5").write_bytes(b"never copied")
+            (games / ".DS_Store").write_bytes(b"mac")
             (tmp / "packages.txt").write_text("frotz 2.54\n")
             vm = ConsoleVM(tmp)
 
