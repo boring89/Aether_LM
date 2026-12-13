@@ -73,6 +73,8 @@ def clone(source: Path, target: Path) -> None:
 
 
 class VirtualMachine:
+    host = "local"  # 12-13: the VM on this Mac (a RemoteVirtualMachine names the G16; see backend.VMBackend)
+
     def __init__(self, directory: Path | None = None, *, cpus: int = 2, memory_mb: int = 2048,
                  call_timeout: float = 30.0):
         self.dir = Path(directory or vm_dir())
@@ -100,6 +102,18 @@ class VirtualMachine:
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
+
+    def renew(self, golden: "VirtualMachine") -> None:
+        """Replace this VM's disk with a new APFS clone of ``golden``'s (M30: the workshop boots fresh each time).
+        12-13: moved here from VMComponent, so the component asks its backend for a fresh boot instead of
+        touching files on this Mac (a VM on the G16 makes its own fresh overlay)."""
+        if not golden.provisioned():
+            raise VMError("NOT_PROVISIONED", f"{golden.disk} is not provisioned; run aether.vm.provision first")
+        self.stop()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        clone(golden.disk, self.disk)
+        shutil.copy(golden.efi, self.efi)
+        (self.dir / "provisioned").write_text(f"a fresh clone of {golden.disk}\n")
 
     def start(self, network: bool = False) -> None:
         if self.alive():

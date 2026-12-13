@@ -43,7 +43,7 @@ The user asked whether the VM can move to the G16 step by step, with a higher sp
 | # | Step | Needs |
 |---|---|---|
 | 1 | Write the remote backend, the G16 control script, image verification, the Linux boot-disk path, the `pgrep` replacements, and tests with a fake transport, on a separate branch (`vm-g16`), not in the long run's checkout. | Nothing: no install, no download |
-| 2 | Create user `aethervm` (no password, not in sudo/lxd/adm) and `/srv/aether-vm`; suggested: remove `ych` from `lxd`. | **The user runs sudo** |
+| 2 | Create user `aethervm` (no password, not in sudo/lxd/adm) and `/srv/aether-vm`, owned by root together with `images/`, `aether-vmctl` and later `golden.qcow2` (aether-vmctl refuses to run otherwise, 12-13), with `run/`, `work/` and `snapshots/` (0700) owned by `aethervm`; suggested: remove `ych` from `lxd`. | **The user runs sudo** |
 | 3 | `sudo apt install --no-install-recommends qemu-system-x86 qemu-utils ovmf mtools` (25 packages, ~26 MB). | **User approves the download; runs sudo** |
 | 4 | A udev rule giving `/dev/kvm` and `/dev/vhost-vsock` to `aethervm` (works with nobody logged in); suggested: a DHCP reservation for 192.168.0.249. | **The user runs sudo** |
 | 5 | A new ed25519 key on the Mac (`~/.ssh/aether-vm`, outside the repo and data/), its public half in `~aethervm/.ssh/authorized_keys` with the restrictions above; the G16 host key pinned. | **The user does it** |

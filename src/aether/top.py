@@ -88,7 +88,16 @@ def collect(data: Path = DATA, status=None) -> dict:
     out["model_up"] = bool(props)
     rows = [line.split(None, 2) for line in _run("ps", "-axo", "pid=,rss=,comm=").splitlines()]
     out["model_gb"] = sum(int(r[1]) for r in rows if len(r) == 3 and r[2].endswith("llama-server")) / 1e6
-    out["vm_up"] = any(len(r) == 3 and r[2].endswith("aether-vm") for r in rows)
+    # 12-13: the daemon's VM component says whether its VM is up and where (the G16's is no process here);
+    # an aether-vm process on this Mac counts too, as before (one the component does not own included)
+    vm = (out.get("status") or {}).get("vm")
+    process = any(len(r) == 3 and r[2].endswith("aether-vm") for r in rows)
+    if isinstance(vm, dict) and vm.get("alive"):
+        out["vm_up"], out["vm_host"] = True, str(vm.get("host") or "local")
+    elif isinstance(vm, dict):
+        out["vm_up"], out["vm_host"] = process, "local" if process else str(vm.get("host") or "local")
+    else:
+        out["vm_up"] = process
     swap = re.search(r"used = ([\d.]+)M", _run("sysctl", "vm.swapusage"))
     out["swap_gb"] = float(swap.group(1)) / 1024 if swap else None
     paused = data / "paused.json"
@@ -188,7 +197,9 @@ def lines(d: dict, cols: int, view: str = "overview") -> list[tuple[str, int]]:
         3 if not d.get("model_up") else 0)
     swap = d.get("swap_gb")
     add(f"  swap {swap:.1f} GB" if swap is not None else "  swap ?", 3 if swap and swap > 6 else 0)
-    rows[-1] = (rows[-1][0] + f"   workshop VM: {'up' if d.get('vm_up') else 'resting'}   "
+    away = d.get("vm_host") not in (None, "local", "none") and d.get("vm_up")  # 12-13: up on the G16
+    rows[-1] = (rows[-1][0] + f"   workshop VM: {'up' if d.get('vm_up') else 'resting'}"
+                + (f" on {str(d['vm_host']).split('@')[-1]}" if away else "") + "   "
                 f"leaks: {len(s.get('leaks') or [])}", rows[-1][1])
     use = s.get("model_use") or {}
     by = use.get("by") or {}

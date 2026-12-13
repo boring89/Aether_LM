@@ -18,12 +18,16 @@ Afterwards the VM always starts without a network device.
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+from .images import IMAGES, verify_extracted, verify_image
 from .machine import VirtualMachine, VMError, clone, vm_dir
 
 PACKAGES = ("xvfb", "openbox", "xterm", "mousepad", "xdotool", "imagemagick", "python3", "dbus-x11",
@@ -79,6 +83,77 @@ def attach(disk: Path) -> str:
     return out.split()[0]
 
 
+def run_tool(argv: list[str], env: dict | None = None) -> str:
+    """Run a host tool; its stdout, or VMError. Tests pass a fake in its place."""
+    done = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, **(env or {})})
+    if done.returncode != 0:
+        raise VMError("COMMAND_FAILED", f"{argv[0]} exited {done.returncode}: {done.stderr.strip()[-300:]}")
+    return done.stdout
+
+
+class BootDisk:
+    """Writes grub.cfg into the disk's FAT EFI partition (12-13: one per host, so the G16 can
+    provision too). The config goes to both EFI/debian and EFI/BOOT (the removable-media path)."""
+
+    FOLDERS = ("debian", "BOOT")
+
+    def write_boot_config(self, disk: Path, text: str) -> None:
+        raise NotImplementedError
+
+
+class MacBootDisk(BootDisk):
+    """macOS: attach the raw disk with hdiutil and mount its EFI partition (s15)."""
+
+    def write_boot_config(self, disk: Path, text: str) -> None:
+        device = attach(disk)
+        mount = disk.parent / "efi-mount"
+        mount.mkdir(exist_ok=True)
+        try:
+            subprocess.run(["mount", "-t", "msdos", f"{device}s15", str(mount)], check=True, capture_output=True)
+            try:
+                for folder in self.FOLDERS:
+                    (mount / "EFI" / folder / "grub.cfg").write_text(text)
+            finally:
+                subprocess.run(["umount", str(mount)], check=True, capture_output=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", device], check=True, capture_output=True)
+            mount.rmdir()
+
+
+EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+
+
+class LinuxBootDisk(BootDisk):
+    """Linux (the G16), no root: find the EFI partition with sfdisk and write into the FAT
+    filesystem in place with mtools (``-i disk@@offset``), so nothing is mounted."""
+
+    def __init__(self, runner=None):
+        self.runner = runner or run_tool
+
+    def efi_offset(self, disk: Path) -> int:
+        table = json.loads(self.runner(["sfdisk", "-J", str(disk)]))["partitiontable"]
+        sector = int(table.get("sectorsize", 512))
+        for part in table.get("partitions", []):
+            if str(part.get("type", "")).upper() == EFI_TYPE:
+                return int(part["start"]) * sector
+        raise VMError("NO_EFI_PARTITION", f"no EFI system partition on {disk}")
+
+    def write_boot_config(self, disk: Path, text: str) -> None:
+        offset = self.efi_offset(disk)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "grub.cfg"
+            source.write_text(text)
+            for folder in self.FOLDERS:
+                # MTOOLS_SKIP_CHECK: cloud images' FAT geometry does not match what mtools expects
+                self.runner(["mcopy", "-o", "-i", f"{disk}@@{offset}", str(source), f"::/EFI/{folder}/grub.cfg"],
+                            env={"MTOOLS_SKIP_CHECK": "1"})
+
+
+BOOT_DISKS = {"mac": MacBootDisk, "qemu": LinuxBootDisk}
+ARCH = {"mac": "arm64", "qemu": "x86_64"}
+boot_disk: BootDisk = MacBootDisk()  # main() sets it from --backend
+
+
 def boot_entry(disk: Path) -> tuple[str, str, str]:
     """(kernel version, root PARTUUID, /boot filesystem UUID) from Debian's own grub.cfg on the disk."""
     data = disk.read_bytes()
@@ -89,9 +164,9 @@ def boot_entry(disk: Path) -> tuple[str, str, str]:
     return kernel.group(1).decode(), kernel.group(2).decode(), uuid.group(1).decode()
 
 
-def write_grub(disk: Path, extra: str = "") -> None:
+def grub_config(disk: Path, extra: str = "") -> str:
     version, partuuid, fs_uuid = boot_entry(disk)
-    config = f"""# Aether: boot straight to Linux with the console on the virtio console (hvc0).
+    return f"""# Aether: boot straight to Linux with the console on the virtio console (hvc0).
 search.fs_uuid {fs_uuid} root
 set prefix=($root)'/boot/grub'
 set timeout=0
@@ -101,19 +176,32 @@ menuentry "Debian (Aether)" {{
   initrd ($root)/boot/initrd.img-{version}
 }}
 """
-    device = attach(disk)
-    mount = disk.parent / "efi-mount"
-    mount.mkdir(exist_ok=True)
-    try:
-        subprocess.run(["mount", "-t", "msdos", f"{device}s15", str(mount)], check=True, capture_output=True)
-        try:
-            for folder in ("debian", "BOOT"):
-                (mount / "EFI" / folder / "grub.cfg").write_text(config)
-        finally:
-            subprocess.run(["umount", str(mount)], check=True, capture_output=True)
-    finally:
-        subprocess.run(["hdiutil", "detach", device], check=True, capture_output=True)
-        mount.rmdir()
+
+
+def write_grub(disk: Path, extra: str = "") -> None:
+    boot_disk.write_boot_config(disk, grub_config(disk, extra))
+
+
+def check_image(image: Path, arch: str = "arm64") -> None:
+    """Verify the downloaded archive next to the raw image against its pinned SHA512, then the raw image
+    (what is cloned) against the archive's own copy of it (BAD_IMAGE on any mismatch).
+
+    12-13 (review): it fails closed: no pinned hash, or no archive to check against, is BAD_IMAGE. The one
+    exception is the Mac's arm64 image without its archive, which only warns, so today's Mac provisioning
+    does not start failing because the archive was moved; the G16's (x86_64) never goes on unverified."""
+    entry = IMAGES[arch]
+    archive = Path(image).parent / entry["file"]
+    if not entry["sha512"]:
+        raise VMError("BAD_IMAGE", f"no SHA512 pinned for the {arch} image: pin it in images.py first")
+    if not archive.is_file():
+        if arch != "arm64":
+            raise VMError("BAD_IMAGE", f"{archive.name} is not next to {image}; the image cannot be verified")
+        say(f"warning: {archive.name} is not next to {image}; the image is not verified")
+        return
+    verify_image(archive, entry["sha512"])
+    say(f"{archive.name}: SHA512 matches the pinned hash; checking {Path(image).name} against it")
+    verify_extracted(image, archive, entry["raw"])
+    say(f"{Path(image).name} is the archive's {entry['raw']}")
 
 
 def firstboot_and_login(vm: VirtualMachine, timeout: float = 240) -> None:
@@ -166,7 +254,23 @@ def main(argv: list[str] | None = None) -> int:
                         help="install Debian packages in one networked boot (stops over --max-mb), then update the agent")
     parser.add_argument("--repair", action="store_true",
                         help="check and repair the VM's filesystem in one boot (no network, no login)")
+    parser.add_argument("--backend", choices=sorted(BOOT_DISKS), default="mac",
+                        help="mac: Virtualization.framework (today); qemu: the G16 (Linux, mtools)")
+    parser.add_argument("--grub-only", type=Path, metavar="DISK",
+                        help="only write Aether's boot entry into DISK's EFI partition, then stop")
     args = parser.parse_args(argv)
+
+    global boot_disk
+    boot_disk = BOOT_DISKS[args.backend]()
+    if args.grub_only:
+        write_grub(args.grub_only)
+        say(f"boot entry written to {args.grub_only}")
+        return 0
+    if args.backend != "mac":
+        # 12-13: booting under QEMU for provisioning (one networked boot, outside vmctl, which
+        # refuses any network) is step 7 of docs/vm-g16-plan.md and not built yet
+        say("only --grub-only works with --backend qemu so far")
+        return 1
 
     directory = vm_dir()
     directory.mkdir(parents=True, exist_ok=True)
@@ -187,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     return finish(vm, directory, args.max_mb)
 
 
-def prepare(vm: VirtualMachine, image: Path) -> None:
+def prepare(vm: VirtualMachine, image: Path, arch: str = "arm64") -> None:
+    check_image(image, arch)
     vm.efi.unlink(missing_ok=True)
     say(f"cloning {image} -> {vm.disk} and growing it to {DISK_GB} GB")
     clone(image, vm.disk)

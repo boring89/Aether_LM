@@ -298,6 +298,36 @@ def model_name(model: ModelBackend) -> str:
     return type(getattr(model, "backend", model)).__name__  # the backend under the meter
 
 
+def workshop_vm(golden: VirtualMachine, host: str | None = None):
+    """The workshop's VM (12-13). With AETHER_VM_HOST=local (the default) the Mac's own, exactly as before;
+    otherwise the G16's when it answers, with the Mac's as stand-in unless AETHER_VM_FALLBACK=none."""
+    host = settings.VM_HOST if host is None else host
+    local = VirtualMachine(golden.dir.parent / "vm-work", memory_mb=768)
+    if host == "local":
+        return local
+    import logging
+    from aether.vm.machine import VMError
+    from aether.vm.remote import RemoteVirtualMachine, SelectingVM, SSHTransport
+    fallback = settings.VM_FALLBACK
+    if fallback not in ("local", "none"):
+        logging.getLogger("aether.vm").warning("AETHER_VM_FALLBACK=%r is neither local nor none: using local", fallback)
+        fallback = "local"
+    try:
+        transport = SSHTransport(host, settings.VM_KEY, settings.VM_KNOWN_HOSTS)
+    except VMError as exc:  # a mistyped host must not stop the daemon from starting
+        logging.getLogger("aether.vm").error("%s; the G16's VM is not used", exc)
+        return SelectingVM(local, None, fallback=fallback, golden=golden)
+    remote = RemoteVirtualMachine(transport, "workshop", directory=golden.dir.parent / "vm-work-remote")
+    return SelectingVM(local, remote, fallback=fallback, golden=golden)
+
+
+def workshop_possible(host: str | None = None) -> bool:
+    """May the daemon keep a workshop VM? 12-13: as before, only with a provisioned VM on this Mac, unless
+    AETHER_VM_HOST names the G16 (which has its own golden image)."""
+    host = settings.VM_HOST if host is None else host
+    return host != "local" or VirtualMachine().provisioned()
+
+
 def default_model() -> ModelBackend:
     def backend(url):
         return LlamaCppModel(url, chat_template_kwargs={"enable_thinking": settings.MODEL_THINKING},
@@ -428,12 +458,13 @@ class Application:
             self.vm = VMComponent(VirtualMachine())
             components.append(self.vm)  # registered before the devices that talk to it
             body = VMDriver(self.vm.vm)
-        elif workshop and VirtualMachine().provisioned():
+        elif workshop and workshop_possible():
             # M29: the VM only as a workshop for Aether's own programs (VM.Run), not as a body:
             # headless, no apps opened, a smaller memory, still no network device; every boot from a fresh
-            # clone of the provisioned disk, so nothing that happens at run time can damage it (M30)
+            # clone of the provisioned disk, so nothing that happens at run time can damage it (M30);
+            # 12-13: on the G16 when AETHER_VM_HOST names it (workshop_vm)
             golden = VirtualMachine()
-            self.vm = VMComponent(VirtualMachine(golden.dir.parent / "vm-work", memory_mb=768), open_apps=(),
+            self.vm = VMComponent(workshop_vm(golden), open_apps=(),
                                   fresh_from=golden, on_demand=True, boot_timeout=480.0)
             components.append(self.vm)
         if body == "habitat":
