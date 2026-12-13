@@ -511,7 +511,7 @@ class DidTest(unittest.TestCase):
         shown, _ = self.desk.look(SessionVM("mousepad", "mousepad"))
         self.assertEqual(self.close_line(shown["view"]), '#3 icon "close" (top right)', "the same picture elsewhere")
         word = next(w for w in self.vocab.words if w["name"] == "close")
-        self.assertEqual((word["source"], word["spots"]), ("did", [["r", 17, 4]]))
+        self.assertEqual((word["source"], word["spots"]), ("did", [["r", 17, 4, 1]]), "1st from the right")
 
     def test_the_greyed_twin_behind_a_dialog_takes_the_name(self):
         """The window buttons of a window behind a dialog are drawn grey: another hash, prints 0.40-0.69 from the
@@ -563,6 +563,54 @@ class ShapeTest(unittest.TestCase):
         self.assertEqual(spot_of((197, 134, 12, 14), (191, 131, 642, 505)), ["l", 6, 3])
         self.assertIsNone(spot_of((483, 191, 10, 10), (191, 131, 642, 505)), "below the title bar")
         self.assertIsNone(spot_of((5, 5, 10, 10), None))
+
+
+class GreyedGuessTest(unittest.TestCase):
+    """12-14 (field test): after NAME 1 minimise, 2 maximise, 3 close on the mousepad window, the same window drawn
+    inactive (the quit dialog's top, recorded) said ``#3 icon "minimise"? hollow square``: its greyed maximise was
+    0.28 in print from the greyed minimise just named by its spot. Wanting to minimise, she would have maximised."""
+
+    def setUp(self):
+        self.v = Vocabulary(None, today=Days())
+        s = build_scene(self.raw("mousepad"), FOCUS["mousepad"], vocab=self.v)
+        for n, word in ((1, "minimise"), (2, "maximise"), (3, "close")):
+            e = s.find(n)
+            self.assertTrue(self.v.learn(word, e.dh, e.fp, "told", e.kind, e.extra.get("sd", 99),
+                                         shape=e.extra["shape"], spot=e.extra["spot"]), word)
+
+    @staticmethod
+    def raw(name: str) -> dict:
+        return json.loads((FIXTURES / "eyes" / f"{name}.json").read_text())
+
+    def buttons(self, s) -> list[tuple[str, str]]:
+        """The window buttons of the mousepad window (12 px, in the title bar at y 135), left to right."""
+        found = [e for e in s.elements if e.kind == "icon" and e.box[1] == 135 and e.box[0] > 700]
+        return [(e.name, e.guess) for e in sorted(found, key=lambda e: e.box[0])]
+
+    def test_an_inactive_window_s_buttons_are_named_or_not_guessed(self):
+        s = build_scene(self.raw("mousepad-quit-top"), "", vocab=self.v)
+        self.assertEqual(self.buttons(s), [("minimise", ""), ("maximise", ""), ("close", "")])
+        self.assertNotIn('"minimise"?', render(s))
+
+    def test_and_so_are_those_behind_the_dialog(self):
+        s = build_scene(self.raw("mousepad-quit-dialog"), "Save Changes", vocab=self.v)
+        self.assertEqual(self.buttons(s), [("minimise", ""), ("maximise", ""), ("close", "")])
+
+    def test_a_guess_needs_the_word_s_look_and_place(self):
+        """By print alone (0.28: a guess), a picture is the word only when it looks like it (a 6x6 hollow square is
+        no 6x2 line) and stands where it stood in a title bar's row (2nd from the right is not 3rd)."""
+        v = Vocabulary(None, today=Days())
+        dash, box_ = "6x2:ffffffffffffffff", "6x6:ffffffc1c1c1c1ff"
+        v.learn("minimise", DH[2], BASE, shape=dash, spot=["r", 49, 4, 3])
+        near = at(0.28, 3)
+        self.assertIsNone(v.match(DH[3], near, shape=box_, spot=["r", 33, 4, 2]), "another look")
+        self.assertIsNone(v.match(DH[3], near, shape=dash, spot=["r", 40, 4, 2]), "another place in the row")
+        self.assertEqual(v.match(DH[3], near, shape=dash, spot=["r", 60, 4, 3]), ("", "minimise"), "a fair guess")
+        self.assertEqual(v.match(DH[4], at(0.28, 4)), ("", "minimise"), "nothing known against it")
+        self.assertEqual(v.match(DH[2], BASE, shape=box_), ("minimise", ""), "its own hash is the word")
+        from aether.perception.eyes.vocab import same_look
+        self.assertTrue(same_look("6x6:e3e3ff3e3e3effe3", "10x10:e3f7ff7e3e7fdfe7"), "an x-mark at two sizes")
+        self.assertFalse(same_look(dash, box_))
 
 
 class SafeNamesTest(unittest.TestCase):

@@ -435,11 +435,13 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     change.appeared = [e.id for e in appeared if e.id > 0 and not e.extra.get("textarea")]
     change.changed = [a.id for _, a in pairs if id(a) in told and a.id > 0]
     change.moved = [a.id for _, a in pairs if id(a) in moved and a.id > 0]
-    # 12-13 (field test): a text area is seen by its caret, which blinks: it is never said to come or go
+    # 12-13 (field test): a text area is seen by its caret, which blinks: it is never said to come or go.
+    # 12-14 (field test): only what she was shown comes or goes: a thing numbered in the view it was in (a window's
+    # picture behind a dialog, unnumbered there and not found in front, "appeared" and "went" with the dialog)
     loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered
-                  and not e.extra.get("textarea")]
+                  and not e.extra.get("textarea") and e.id > 0]
     loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered
-                 and not e.extra.get("textarea")]
+                 and not e.extra.get("textarea") and e.id > 0]
     change.gone = [e.label() for e in loose_gone]
     if shift:
         dx, dy = shift

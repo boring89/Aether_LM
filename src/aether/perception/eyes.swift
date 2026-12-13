@@ -1319,6 +1319,7 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [
     if cols < 1 || rows < 1 || cols * rows > 8000 { return nil }
     let cw = Int(ceil(p)) + 1, ch = Int(ceil(L)) + 1
     var classes: [Glyph] = []
+    var dense = false
     var exact = [[UInt8]: Int]()
     var grid: [[Int]] = []
     var rowsOut: [[String: Any]] = []
@@ -1343,7 +1344,7 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [
             any = true
             if let id = exact[mask] { classes[id - 1].n += 1; line.append(id); continue }
             var found = 0
-            for (i, c) in classes.enumerated() where abs(c.ink - ink) * 4 <= max(c.ink, ink) {
+            for (i, c) in classes.enumerated() where !dense && abs(c.ink - ink) * 4 <= max(c.ink, ink) {
                 var least = Int.max
                 for dy in -1...1 { for dx in -1...1 {
                     var d = 0
@@ -1357,7 +1358,13 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [
                 if least <= max(1, max(c.ink, ink) / 10) { found = i + 1; break }
             }
             if found == 0 {
-                if classes.count >= 160 { return nil }   // not text: a picture that happened to fit
+                // 12-14 (field test, dense terminals): past 160 shapes (rows on a fractional line pitch draw each
+                // letter a few ways) the region is dense: a new picture is matched exactly only, as the fuzzy match
+                // against every class would cost seconds, and the votes still read each exact picture (mono.py).
+                // It was dropped, and a full terminal left to the first reading ("Is" for ls, "goc" for gcc).
+                // Past 1500 it is no text: a picture that happened to fit
+                if classes.count >= 160 { dense = true }
+                if classes.count >= 1500 { return nil }
                 classes.append(Glyph(mask: mask, ink: ink, n: 0, box: gb))
                 found = classes.count
             }
@@ -1385,7 +1392,7 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [
     }
     return ["x": b.x0, "y": b.y0, "w": b.w, "h": b.h, "p": (p * 1000).rounded() / 1000, "lh": (L * 1000).rounded() / 1000,
             "x0": (x0 * 100).rounded() / 100, "y0": (y0 * 100).rounded() / 100, "cols": cols, "rows": rowsOut,
-            "base": base, "cap": cap, "bg": [model.bg.0, model.bg.1, model.bg.2], "glyphs": glyphs]
+            "base": base, "cap": cap, "bg": [model.bg.0, model.bg.1, model.bg.2], "glyphs": glyphs, "dense": dense]
 }
 
 // the monospaced regions of a frame: its lines that fit a lattice, joined when they share its pitch and its cell
@@ -1434,8 +1441,9 @@ func monospaced(_ bm: Bitmap, _ lines: [Line], _ bs: [Blob]) -> [[String: Any]] 
     if groups.isEmpty { return [] }
     let fits = groups.map { monoFit(bm, $0) }
     var second = [[Line]](repeating: [], count: groups.count)
-    // 12-14 (review): one signal per region, so a region whose cells fail (a picture, a font of many shapes) is
-    // not waited for: its reading, ~0.5 s on a screen of dense text, was waited out and thrown away
+    // 12-14 (review): one signal per region, so a region whose cells fail (a picture) is not waited for: its
+    // reading was waited out and thrown away. 12-14 (field test): a dense terminal's cells no longer fail (past 160
+    // shapes they are matched exactly), so it pays for its second reading (~0.5 s) and is read by its cells
     let read = groups.map { _ in DispatchSemaphore(value: 0) }, lock = NSLock()
     for (k, f) in fits.enumerated() {
         guard let f = f else { continue }

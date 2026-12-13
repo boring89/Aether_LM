@@ -25,14 +25,13 @@ from .look import look
 from .order import band, reading_order, spot
 from .order import rows as order_rows
 from .rules import Box, box, centre, holds, inside, join, right
-from .vocab import alike, shape_of, spot_of
+from .vocab import alike, rank_spots, shape_of, spot_of
 
 # 12-13 (field test): slider, bar (a level: progress, health) and scrollbar; the states menu (a menu bar's opener)
 # and open (the opener of the menu open now)
 KINDS = ("window", "menu", "item", "button", "field", "toggle", "tab", "icon", "text", "grid", "object", "region",
          "slider", "bar", "scrollbar")
 STATES = ("disabled", "on", "off", "focused", "selected", "empty", "submenu", "dropdown", "menu", "open")
-INTERACTIVE = ("item", "button", "field", "toggle", "tab", "icon", "object", "slider", "scrollbar")
 HEADERS = ("window", "menu", "grid")   # shown, but not numbered: nothing to click
 MAX_ELEMENTS = 60
 MAX_TEXT = 100   # 12-13 (review): as M39's lines (vm/desktop.MAX_LINE), so a terminal's line is not cut shorter
@@ -42,6 +41,7 @@ WIDE_ROW = 0.5   # 12-14: a row across half its window or more is the window's c
 STROKES = "lI|1!"   # the letters OCR makes of a caret (12-13, field test)
 AMBIGUOUS_KEYS = ("1", "I", "L", "|", "0", "O")   # a shortcut's keys OCR swaps (12-14, review)
 THIN_KEYS = ("1", "I", "L", "|")
+COLOURFUL = "colourful picture"   # 12-14 (field test): the look-word of a picture in several colours
 
 
 @dataclass
@@ -128,6 +128,49 @@ def clean(text: str) -> str:
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 3].rstrip() + "..."
 
 
+def focus_area(elements: list[Element], top: Box | None, w: int, h: int) -> Box:
+    """Where she is working: the topmost panel (an open menu, a dialog), else the focused window, else the only
+    window, else the whole frame."""
+    if top is not None:
+        return top
+    focused = [e for e in elements if e.kind == "window" and "focused" in e.state]
+    if focused:
+        return focused[0].box
+    windows = [e for e in elements if e.kind == "window"]
+    return windows[-1].box if len(windows) == 1 else (0, 0, w, h)
+
+
+def drop_rank(e: Element, top: Box | None, area: Box, repeat: bool = False) -> int:
+    """Lower is left out first (render's budget, and MAX_ELEMENTS): regions, unnamed icons (repeated ones outside
+    the topmost panel first), text outside the focused area, the rest outside it, the focused area's other things,
+    its text, and last of all its text area (where typing goes)."""
+    in_top = top is not None and holds(top, centre(e.box))
+    unnamed = e.kind == "icon" and not e.name
+    if e.kind == "region":
+        return 0
+    if unnamed and repeat and not in_top:
+        return 1
+    if unnamed:
+        return 2
+    if not holds(area, centre(e.box)):
+        return 3 if e.kind == "text" else 4
+    if e.extra.get("textarea"):   # 12-14 (review): where typing goes outlasts the text it holds
+        return 7
+    return 5 if e.kind != "text" else 6
+
+
+def drop_order(things: list[Element], top: Box | None, area: Box, repeats=frozenset(), pos=None) -> list[Element]:
+    """Who is left out first: by rank (``drop_rank``); within the focused area's text, the top (oldest) line first,
+    as a terminal scrolls, so its newest output and its prompt stay; else the last in reading order first. ``pos``:
+    a thing's place in reading order (its number, once it has one)."""
+    pos = pos or (lambda e: e.id)
+
+    def key(e: Element):
+        rank = drop_rank(e, top, area, e.id in repeats)
+        return rank, pos(e) if rank == 6 else -pos(e)
+    return sorted(things, key=key)
+
+
 # --------------------------------------------------------------------------- the builder
 
 class _Builder:
@@ -179,9 +222,10 @@ class _Builder:
             else:
                 words = [w for w in words if not self.button_row(w)]
                 height = R.line_height(words)
+                tall = R.letter_height(words, height)
                 keep = []
                 for w in words:
-                    g = R.is_glyph(w, self.edges, height, alone=len(words) == 1)
+                    g = R.is_glyph(w, self.edges, height, alone=len(words) == 1, tall=tall)
                     if g is not None:
                         self.glyphs.append({"x": g["x"], "y": g["y"], "w": g["w"], "h": g["h"], "ch": g.get("ch", 0),
                                             "text": False, "glyph": w["t"]})
@@ -238,15 +282,42 @@ class _Builder:
             area = holder((x, y, w, h))
             if top < 0 and area is not None and self.between_words((x, y, w, h), box(area)):
                 continue
-            if area is not None:
+            if area is not None and not self.in_label_row((x, y, w, h)):
                 marks.setdefault(id(area), (area, []))[1].append((x, y, w, h))
         for f in self.flats:
             fb = box(f)
             if 4 <= fb[2] <= 16 and 9 <= fb[3] <= 32 and fb[3] >= 1.3 * fb[2] and f["fr"] >= 0.95:
                 area = holder(fb)
-                if area is not None and abs(R.luma(f["fill"]) - R.luma(area["fill"])) >= 100:
+                if area is not None and abs(R.luma(f["fill"]) - R.luma(area["fill"])) >= 100 \
+                        and not self.in_label_row(fb):
                     marks.setdefault(id(area), (area, []))[1].append(fb)
         return [{"box": found[0], "area": area} for area, found in marks.values() if len(found) == 1]
+
+    def in_label_row(self, b: Box) -> bool:
+        """12-14 (field test): is this mark one of a row of evenly spaced labels of its own height (a calendar's
+        days, a keypad), not a caret? A caret stands against text (a word touching it, or within a letter's height),
+        or on an empty line; a calendar's lone "1" stood 46 px from "2", "3", "4"... at one pitch, and the whole
+        month was said as a text area with typing "after "1"". A one-letter word on the mark is the mark itself
+        (OCR read it "1"), not text beside it."""
+        h = b[3]
+        cy = b[1] + h / 2
+        items = [box(w) for line in self.raw["lines"] for w in line["words"]
+                 if not (len(w["t"]) == 1 and w["t"] in STROKES and R.meet(box(w), b))]
+        items += [box(c) for c in self.cands if not R.meet(box(c), b)]
+        row = [ib for ib in items if abs(centre(ib)[1] - cy) <= 0.5 * h and 0.6 * h <= ib[3] <= 1.6 * h]
+        if any(R.meet(ib, b) or R.gap(ib, b) <= max(4, 0.8 * h) for ib in row):
+            return False   # text right against it: where a caret stands
+        xs = sorted({round(centre(ib)[0]) for ib in row})
+        me = centre(b)[0]
+        left = [x for x in reversed(xs) if x < me - 1.5 * h]
+        right_ = [x for x in xs if x > me + 1.5 * h]
+        runs = [(left[1:2], left[0:1], [me]), ([me], right_[0:1], right_[1:2]), (left[0:1], [me], right_[0:1])]
+        for a, m, z in runs:
+            if a and m and z:
+                one, two = abs(m[0] - a[0]), abs(z[0] - m[0])
+                if abs(one - two) <= 0.2 * max(one, two):
+                    return True
+        return False
 
     def between_words(self, b: Box, area: Box) -> bool:
         """12-14 (review): a lone mark (no ink within 12 px of it) with words of its area on its rows on both sides
@@ -596,9 +667,14 @@ class _Builder:
         fill = b["fill"]
         if R.chroma(fill) > 30:
             return False
+        parent = R.parent_fill(self.boxes, self.boxes.index(b))
+        # 12-14 (field test): a frame of its own, unlike its fill and unlike what lies around it: a plain grey
+        # swatch on a list of colours is outlined only by the window's own colour, and was an empty field
+        border = b.get("border")
+        if border is None or R.cdiff(border, fill) <= 24 or (parent is not None and R.cdiff(border, parent) <= 24):
+            return False
         if R.luma(fill) >= 200:
             return True
-        parent = R.parent_fill(self.boxes, self.boxes.index(b))
         return parent is not None and R.cdiff(fill, parent) > 24
 
     def button(self, b: dict, family, slot: Box | None = None) -> None:
@@ -1030,6 +1106,17 @@ class _Builder:
                 body = {"fr": p["fr"], "pr": p["pr"], "pc": p["pc"], "w": p["w"], "h": p["h"], "fill": fill}
             hollow = under is not None and R.cdiff(body["fill"], under) <= 30
             outline = p if "fr" in p and p is not body else None
+            if under is None:
+                # 12-14 (field test): never a thing coloured by what lies around it (the white inside of a dark "6"
+                # was a "white disc"), nor a character OCR left beside a word on its line (it is text)
+                around = self.around(pb, body)
+                if around is not None and R.cdiff(body["fill"], around) <= 30:
+                    ink = [c for c in (p.get("lo"), p.get("hi"), p.get("cc")) if c is not None]
+                    if not ink or max(R.cdiff(c, around) for c in ink) <= 30 or self.beside_word(pb):
+                        continue
+                    body = {**body, "fill": max(ink, key=lambda c: R.cdiff(c, around))}
+                elif self.beside_word(pb):
+                    continue
             self.used.add(id(p))
             # 12-14 (field test): two things that touch side by side (P4's two red discs) are one outline with a
             # waist: each half is said as its own thing, the halves measured as the whole
@@ -1042,7 +1129,9 @@ class _Builder:
                 if part == pb:
                     self.picture(el, pb)
                 objects += 1
-        if not objects and self.grid is None:
+        # 12-14 (field test): a window's client area of colourful fills says its regions even with nothing on them
+        # (a list of colour swatches); the whole frame, taken only for want of a window, does not
+        if not objects and self.grid is None and all(a == self.screen for a in self.areas):
             return
         regions: dict[str, list[dict]] = {}
         for i, f in enumerate(self.flats):
@@ -1050,14 +1139,59 @@ class _Builder:
                 continue
             if not any(inside(box(f), a, 2) for a in self.areas):
                 continue
+            if self.window_ground(f):
+                continue
             if self.grid is not None and (inside(box(f), self.grid.box, 2) or inside(self.grid.box, box(f), 2)):
                 continue
             regions.setdefault(R.colour_word(f["fill"]), []).append(f)
         for word, parts in regions.items():
-            whole = join(box(f) for f in parts)
-            big = max(parts, key=lambda f: f["area"])
-            el = self.add("region", word, (), whole, part=box(big))
-            el.extra["area"] = sum(f["area"] for f in parts)
+            for piece in self.touching(parts):
+                whole = join(box(f) for f in piece)
+                big = max(piece, key=lambda f: f["area"])
+                el = self.add("region", word, (), whole, part=box(big))
+                el.extra["area"] = sum(f["area"] for f in piece)
+
+    def window_ground(self, f: dict) -> bool:
+        """12-14 (field test): a window's own plain body (a grey or white fill that is its whole client area) is what
+        its things lie on, not a region: with regions said in a window even with no object on them, a game's
+        status window gained `region white (middle)`. A map's ground (a colourful fill) and a frame with no window
+        keep theirs."""
+        if R.chroma(f["fill"]) > 30:
+            return False
+        fb = box(f)
+        return any(a != self.screen and inside(fb, a, 2) and inside(a, fb, 2) for a in self.areas)
+
+    def around(self, pb: Box, body: dict):
+        """The colour a thing lies on: the fill of the smallest flat holding its box that is not its own inside."""
+        holders = [f for f in self.flats if f is not body and inside(pb, box(f), 0) and R.area(box(f)) > R.area(pb)]
+        return min(holders, key=lambda f: f["area"])["fill"] if holders else None
+
+    def beside_word(self, pb: Box) -> bool:
+        """12-14 (field test): a mark of a letter's height on a line of text, right after or before a word (within a
+        letter's height): a character OCR did not read as such ("sun 3" lost its "3" to an icon, then an object)."""
+        for g in self.groups:
+            gb, h = g["box"], g["h"]
+            if (abs(centre(gb)[1] - centre(pb)[1]) <= 0.35 * max(h, pb[3]) and 0.75 * h <= pb[3] <= 1.6 * h
+                    and pb[2] <= 1.2 * pb[3] and not R.meet(gb, pb) and R.gap(gb, pb) <= h):
+                return True
+        return False
+
+    @staticmethod
+    def touching(parts: list[dict]) -> list[list[dict]]:
+        """Fills of one colour word grouped when they lie close for their size (a gap of at most half the shorter
+        side of the thinner one: a road across a field, a bridge over a river). 12-14 (field test): one region per
+        colour word joined the "rust 9" bar to the "orange 2" bar 148 px above it (bars 20 px tall), a box over five
+        other colours, said as one orange region."""
+        def close(a: dict, b: dict) -> bool:
+            return R.gap(box(a), box(b)) <= max(2, 0.5 * min(a["w"], a["h"], b["w"], b["h"]))
+
+        groups: list[list[dict]] = []
+        for f in parts:
+            near = [g for g in groups if any(close(f, o) for o in g)]
+            for g in near:
+                groups.remove(g)
+            groups.append([f] + [o for g in near for o in g])
+        return groups
 
     @staticmethod
     def shape_words(part: Box, measure: dict, outline: dict | None) -> str:
@@ -1199,16 +1333,8 @@ class _Builder:
                 # greyed picture of a named one is known
                 e.extra["shape"] = shape_of(e.extra.get("cand"))
                 e.extra["spot"] = spot_of(e.box, window)
-                if e.dh and self.vocab is not None:
-                    found = self.vocab.match(e.dh, e.fp, sd=e.extra.get("sd", 99), shape=e.extra["shape"],
-                                             spot=e.extra["spot"])
-                    if found:
-                        e.name, e.guess = found
-                # 12-13 (field test): how it is drawn, said when no word names it ("icon ? x-mark")
-                if e.kind != "object" and "look" not in e.extra and not self.letter_like(e):
-                    words = look(e.extra.get("cand"))
-                    if words:
-                        e.extra["look"] = words
+                e.extra["home"] = window
+        self.name_pictures()
         if self.vocab is not None:
             self.teach_labels()
 
@@ -1220,9 +1346,13 @@ class _Builder:
             for e in groups[-1][1]:
                 e.extra["loose"] = True
         sequence = [e for _, members in groups for e in members]
-        keep = [e for e in sequence if e.kind in INTERACTIVE]
-        rest = [e for e in sequence if e.kind not in INTERACTIVE]
-        chosen = set(map(id, (keep + rest)[:MAX_ELEMENTS]))
+        # 12-14 (field test, dense terminals): past MAX_ELEMENTS, left out as render leaves things out over its
+        # budget (``drop_order``): the cut kept the first 60 in reading order, so a full terminal lost its newest
+        # rows and its prompt, and she read old output as the latest
+        at = {id(e): k for k, e in enumerate(sequence)}
+        area = focus_area(self.elements, top, self.W, self.H)
+        dropped = drop_order(sequence, top, area, pos=lambda e: at[id(e)])[:max(0, len(sequence) - MAX_ELEMENTS)]
+        chosen = set(map(id, sequence)) - set(map(id, dropped))
         n = 0
         ordered: list[Element] = []
         grid = next((e for e in self.elements if e.kind == "grid"), None)
@@ -1250,8 +1380,44 @@ class _Builder:
         for e in ordered:   # each thing's header: the smallest window or menu holding it
             holders = [i for i, h in enumerate(ordered) if h.kind in HEADERS and h is not e and inside(e.box, h.box, 2)]
             e.parent = min(holders, key=lambda i: R.area(ordered[i].box)) + 1 if holders else 0
-        self.more = len(keep) + len(rest) - n
+        self.more = len(sequence) - n
         return ordered, top
+
+    def name_pictures(self) -> None:
+        """Each picture's word from her vocabulary, else how it is drawn. 12-14 (field test, greyed guesses): first
+        each title-bar spot gains its place in its window's row of pictures (``rank_spots``), by which a greyed
+        maximise is not guessed to be the minimise beside it."""
+        pictured = [e for e in self.elements if "shape" in e.extra]
+        homes: dict = {}
+        for e in pictured:
+            homes.setdefault(e.extra.pop("home"), []).append(e.extra["spot"])
+        for spots in homes.values():
+            rank_spots(spots)
+        for e in pictured:
+            if e.dh and self.vocab is not None:
+                found = self.vocab.match(e.dh, e.fp, sd=e.extra.get("sd", 99), shape=e.extra["shape"],
+                                         spot=e.extra["spot"])
+                if found:
+                    e.name, e.guess = found
+            # 12-13 (field test): how it is drawn, said when no word names it ("icon ? x-mark")
+            if e.kind != "object" and "look" not in e.extra and not self.letter_like(e):
+                words = COLOURFUL if self.many_colours(e) else look(e.extra.get("cand"))
+                if words:
+                    e.extra["look"] = words
+
+    def many_colours(self, e: Element) -> bool:
+        """12-14 (field test): a picture drawn in several colours (an app's icon: a blue pencil on a white page) is a
+        picture, not a glyph: its ink grid fit "triangle pointing down", and she might look for a dropdown there. Its
+        outline's most colourful pixel is unlike both its ink's mean colour and what it lies on; a one-colour mark
+        (a red dot, a white x-mark on a blue bar) has that pixel in its ink or in its background."""
+        cand = e.extra.get("cand") or {}
+        edge = next((g for g in self.edges if (g["x"], g["y"], g["w"], g["h"]) == (cand.get("x"), cand.get("y"),
+                                                                                   cand.get("w"), cand.get("h"))), None)
+        if edge is None or not cand.get("mc") or R.chroma(edge["cc"]) <= 80:
+            return False
+        # what it lies on: its plate (a button's face and frame), else the fill around it
+        grounds = [c for c in (cand.get("pf"), cand.get("pl")) if c] or [self.around(e.box, None)]
+        return R.cdiff(edge["cc"], cand["mc"]) > 150 and all(g is None or R.cdiff(edge["cc"], g) > 150 for g in grounds)
 
     def letter_like(self, e: Element) -> bool:
         """12-14 (review): a picture standing in a row with one- or two-character texts of its own height is one more

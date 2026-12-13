@@ -116,6 +116,23 @@
   "same": 0.98,
   "shift": null
  },
+ "LO>OC": {
+  "boxes": [
+   [
+    10,
+    10,
+    620,
+    380,
+    56783
+   ]
+  ],
+  "frac": 0.2218,
+  "held": 0.188,
+  "pane": null,
+  "resized": false,
+  "same": 0.024,
+  "shift": null
+ },
  "P3>P3b": {
   "boxes": [
    [
@@ -255,6 +272,44 @@
   "same": 0.081,
   "shift": null
  },
+ "mousepad-new-tab>mousepad-quit-dialog": {
+  "boxes": [
+   [
+    255,
+    335,
+    516,
+    133,
+    33390
+   ],
+   [
+    192,
+    132,
+    640,
+    19,
+    11987
+   ],
+   [
+    195,
+    216,
+    87,
+    17,
+    340
+   ],
+   [
+    798,
+    190,
+    11,
+    11,
+    114
+   ]
+  ],
+  "frac": 0.0583,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.191,
+  "shift": null
+ },
  "mousepad-new-tab>mousepad-save-as": {
   "boxes": [
    [
@@ -270,6 +325,44 @@
   "pane": null,
   "resized": false,
   "same": 0.008,
+  "shift": null
+ },
+ "mousepad-quit-dialog>mousepad-new-tab": {
+  "boxes": [
+   [
+    255,
+    335,
+    516,
+    133,
+    33390
+   ],
+   [
+    192,
+    132,
+    640,
+    19,
+    11987
+   ],
+   [
+    195,
+    216,
+    87,
+    17,
+    340
+   ],
+   [
+    798,
+    190,
+    11,
+    11,
+    114
+   ]
+  ],
+  "frac": 0.0583,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.191,
   "shift": null
  },
  "mousepad-save-as>mousepad-new-tab": {

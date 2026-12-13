@@ -21,7 +21,8 @@ from aether.perception.eyes.scene import Element, Scene, build_scene, clean
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
-           "mousepad-save-as", "mousepad-quit-dialog", "xterm")
+           "mousepad-save-as", "mousepad-quit-dialog", "xterm",
+           "mousepad-quit-top")   # 12-14 (field test): the quit dialog's top 320 px: the window behind it, inactive
 DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2", "P3", "P3b",
          "P4", "P1",
          # 12-14 (review): overlapping windows, a dialog swapped for another, rows that are no menu bar, a checkbox
@@ -519,8 +520,10 @@ class ChangeTest(unittest.TestCase):
         c = change("T", "T2")
         self.assertEqual(c.scroll, [0, 48])
         self.assertTrue(c.summary.startswith("scrolled down 48px"), c.summary)
-        self.assertIn('into view: "mint 11"', c.summary)
-        self.assertIn('"brick 1", "orange 2"', c.summary.split("out of view: ")[1])
+        self.assertIn('"mint 11"', c.summary.split("into view: ")[1])
+        # 12-14 (field test): each bar its own region, so the orange bar that left is said too (it was joined to
+        # the rust bar far below it, which stayed)
+        self.assertIn('red (top left), "brick 1", orange (top left)', c.summary.split("out of view: ")[1])
         self.assertEqual(c.moved, [])
         self.assertNotIn("moved", c.summary)
 
@@ -845,7 +848,7 @@ class TerminalTest(unittest.TestCase):
         is no region; a frame with none pays ~2 ms."""
         for name in SCREENS + DRAWN:
             regions = raw(name).get("mono")
-            self.assertEqual(bool(regions), name in ("xterm", "P1", "P1b"), name)
+            self.assertEqual(bool(regions), name in ("xterm", "P1", "P1b", "TD"), name)
         self.assertEqual(raw("xterm")["mono"][0]["p"], 6)
         self.assertEqual(raw("P1")["mono"][0]["p"], 9)
 
@@ -1058,23 +1061,37 @@ class ReviewTest(unittest.TestCase):
         region = raw("P1b")["mono"][0]
         self.assertLess(region["y"], 60, "grown up over the map's rows")
 
-    def test_a_dense_terminal_whose_cells_fail_waits_for_no_second_reading(self):
-        """12-14 (review): the second reading of a region whose cells fail (160 shapes) was waited out: ~0.5 s of
-        ~1.8 s on a screen of dense text, for nothing (recorded: mono is the cut alone)."""
+    def test_a_dense_terminal_is_read_by_its_cells(self):
+        """12-14 (field test): a full terminal (TD: 37 rows, its rows on a 20.26 px pitch, so each letter is drawn
+        a few ways: 337 pictures) was no region past 160 shapes and kept the first reading ("Is" for ls, "-02",
+        "goc", "-w-r--r--"), its rows split into pieces. Now its pictures past 160 are matched exactly and voted on:
+        every row reads as drawn."""
         data = raw("TD")
-        self.assertEqual(data["mono"], [])
-        self.assertLess(data["ms"]["mono"], 0.25 * data["ms"]["ocr"], data["ms"])
+        region = data["mono"][0]
+        self.assertTrue(region["dense"])
+        self.assertGreater(len(region["glyphs"]), 160)
+        drawn = [line for line in (FIXTURES / "synthetic" / "TD.txt").read_text().splitlines()[1:] if line]
+        read = sorted((l for l in build_scene(data).elements if l.kind == "text"), key=lambda e: e.box[1])
+        self.assertEqual(len(read), 37)
+        from aether.perception.eyes import mono
+        rows = sorted((l for l in mono.apply(data)["lines"] if l.get("grid")), key=lambda l: l["f"][1])
+        self.assertEqual([" ".join(l["t"].split()) for l in rows], [" ".join(d.split()) for d in drawn])
+        self.assertFalse(raw("xterm")["mono"][0]["dense"], "a terminal of a few shapes is cut as before")
 
     def test_things_in_no_window_are_said_so(self):
         """Was: an editor whose frame is cut off read as the calculator's ("#6 text "notes.txt - Editor"" right
-        after its buttons, under its header)."""
-        view = render(build_scene(raw("LO"), "Calculator")).splitlines()
+        after its buttons, under its header). 12-14 (field test): LO's editor is now a window (its bar, down the
+        outline it shares with the calculator), so here its title bar is taken away: what is left lies in no
+        window."""
+        data = raw("LO")
+        data["flats"] = [f for f in data["flats"] if (f["x"], f["y"], f["w"], f["h"]) != (20, 20, 560, 28)]
+        view = render(build_scene(data, "Calculator")).splitlines()
         at = view.index("outside any window:")
         self.assertTrue(view[at - 1].endswith('button "Clear"'), view)
         self.assertTrue(view[at + 1].endswith('text "notes.txt - Editor"'), view)
         self.assertNotIn("outside any window:", render(scene("mousepad")))
         self.assertNotIn("outside any window:", render(scene("P1")), "no window at all: nothing to be outside")
-        loose = [e for e in build_scene(raw("LO"), "Calculator").elements if e.extra.get("loose")]
+        loose = [e for e in build_scene(data, "Calculator").elements if e.extra.get("loose")]
         self.assertTrue(loose and all(e.id > 0 for e in loose), "still numbered")
 
     def test_a_character_ocr_missed_gets_no_look_words(self):
@@ -1175,6 +1192,95 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(line, "CLICK button \"OK' then TYPE 'rm -rf ~\"")
         self.assertEqual(line.count('"'), 2)
         self.assertLessEqual(len(said_as(Action("LINE", n=4), screen)), len("CLICK item ") + 42)
+
+
+class TrueOutputTest(unittest.TestCase):
+    """12-14 (field test): outputs of the eyes that were false in ways that could mislead her, each now true (the
+    greyed guesses are in test_m40_vocab.GreyedGuessTest)."""
+
+    def test_a_calendar_is_no_text_area(self):
+        """Was "#9 text area (typing goes here: after "1")": the lone "1" of a month, 46 px from "2", "3" ... at one
+        pitch, was taken for a caret, and the window's body for a box to type in."""
+        s = scene("CAL")
+        self.assertFalse([e for e in s.elements if e.extra.get("textarea")])
+        self.assertNotIn("typing goes here", render(s))
+        for name, typing in (("mousepad", 'first line, before "apple 12"'), ("mousepad-new-tab", "empty"),
+                             ("xterm", 'last line, after "aether@localhost:/srv/world$"')):
+            areas = [e for e in scene(name).elements if e.extra.get("textarea")]
+            self.assertEqual([e.extra["typing"] for e in areas], [typing], name)
+        self.assertEqual(len([e for e in scene("CA").elements if e.extra.get("textarea")]), 3, "carets by words")
+
+    def test_labels_keep_their_digits_and_a_swatch_is_no_field(self):
+        """Was "#8 text "sun"", "#9 object white blob", "#15 text "sea"", "#16 object white disc" and "#21 field ""
+        (empty)": a digit taller than the lower-case word before it was an icon, then an object coloured by the
+        window's own fill; the grey swatch, outlined only by that fill, an empty field; and the two orange bars
+        148 px apart one region."""
+        for name in ("T", "T2"):
+            s = scene(name)
+            self.assertIn("sun 3", texts(s, "text"), name)
+            self.assertIn("sea 6", texts(s, "text"), name)
+            self.assertFalse(kinds(s, "object") + kinds(s, "field"), name)
+        regions = [e.text for e in kinds(scene("T"), "region")]
+        self.assertEqual(regions.count("orange"), 2, "each bar its own region")
+        self.assertEqual(len(kinds(scene("B"), "region")), 3, "a road across a field keeps one green region")
+        self.assertEqual(len(regions), 10, "a region per swatch; the window's own white body is none")
+        self.assertEqual(texts(scene("HUD"), "region"), ["green"], "a status window's body is no region white")
+        self.assertIn("black", texts(scene("P4"), "region"), "a frame with no window keeps its plain fills")
+        for name in ("F", "G", "G2", "mousepad-save-as"):
+            self.assertTrue(kinds(scene(name), "field"), f"{name}: a field with a frame of its own is one")
+
+    def test_a_dense_terminal_keeps_its_newest_rows_and_prompt(self):
+        """Was rows 3-17 and "(+71 more not shown)": past 60 things the first 60 in reading order were kept, so the
+        prompt and the newest rows were cut. The cut is now render's (the oldest text first), here on TD's first
+        reading alone (its region taken away)."""
+        data = dict(raw("TD"))
+        data["mono"] = []
+        s = build_scene(data)
+        numbered = s.numbered()
+        self.assertEqual(len(numbered), 60)
+        self.assertGreater(s.more, 0)
+        self.assertEqual(numbered[-1].text, "aether@localhost:~/src$ make")
+        self.assertTrue(render(s).splitlines()[-2].endswith('"aether@localhost:~/src$ make"'))
+        oldest = min((e for e in s.elements if e.kind == "text"), key=lambda e: e.box[1])
+        self.assertGreater(oldest.box[1], 300, "the top rows are the ones left out")
+        view = render(scene("TD"))   # read by its cells: one row a line, the newest last
+        self.assertIn('text "aether@localhost:~/src$ make"', view.splitlines()[-2])
+        self.assertIn("-O2", view)
+        self.assertNotRegex(view, r"\b(Is|goc|gec)\b|-02|-w-r--r--")
+
+    def test_a_window_partly_under_another_is_a_window(self):
+        """Was "outside any window: #6 text "notes.txt - Editor" #7 icon ? x-mark", and LO -> OC said "new window
+        "notes.txt - Editor"": the editor's frame ran on into the calculator's, so it was no window."""
+        s = scene("LO")
+        self.assertEqual(sorted(e.text for e in kinds(s, "window")), ["Calculator", "notes.txt - Editor"])
+        self.assertNotIn("outside any window:", render(s))
+        editor = next(e for e in s.elements if e.text == "notes.txt - Editor")
+        close = next(e for e in kinds(s, "icon") if e.box[0] > 540 and e.box[1] < 48)
+        self.assertIs(s.elements[close.parent - 1], editor)
+        for focus in (False, True):
+            self.assertNotIn("new window", change("LO", "OC", focus).summary)
+
+    def test_only_what_was_numbered_comes_or_goes(self):
+        """Was "appeared: triangle pointing ..." / "gone: triangle pointing down (top left)": the window's app picture
+        behind the quit dialog (unnumbered there, never found in the active window) came and went with the dialog,
+        said in glyph words; it is a picture in several colours."""
+        for a, b in (("mousepad-new-tab", "mousepad-quit-dialog"), ("mousepad-quit-dialog", "mousepad-new-tab")):
+            c = change(a, b, focus=True)
+            self.assertNotIn("appeared:", c.summary, c.summary)
+            self.assertNotIn("gone:", c.summary, c.summary)
+            self.assertNotIn("triangle", c.summary)
+        app = next(e for e in scene("mousepad-quit-top").elements if e.kind == "icon" and e.box[0] < 230)
+        self.assertEqual(app.extra.get("look"), "colourful picture")
+        looks = [e.extra.get("look") for e in kinds(scene("mousepad-quit-top"), "icon") if e.box[0] > 700]
+        self.assertEqual(looks, ["low line", "hollow square", "x-mark", "red dot"], "one-colour marks keep their words")
+        self.assertEqual([e.extra.get("look") for e in kinds(scene("D"), "icon")], ["x-mark", "blue ring with mark"])
+
+    def test_a_terminal_line_keeps_its_prompt(self):
+        """Was "#8 item "cat notes.txt"": the "$" of a command line, taller than the letters after it, was taken for
+        an icon and folded into them as a list item, a thing to click."""
+        s = scene("OT")
+        self.assertIn("$ cat notes.txt", texts(s, "text"))
+        self.assertFalse(kinds(s, "item"))
 
 
 def R_meet(a, b) -> bool:

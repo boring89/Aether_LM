@@ -34,7 +34,9 @@ PAIRS = (("mousepad", "mousepad-file-menu"), ("mousepad", "mousepad"), ("mousepa
          # 12-13 (field test, look-words and kinds): the window with a slider and a level bar, as it was drawn first
          ("P3", "P3b"),
          # 12-14 (review): a dialog that closes as a new, smaller one opens where it was
-         ("DC1", "DC2"))
+         ("DC1", "DC2"),
+         # 12-14 (field test): an editor partly under a calculator, then in full; the quit dialog and back
+         ("LO", "OC"), ("mousepad-new-tab", "mousepad-quit-dialog"), ("mousepad-quit-dialog", "mousepad-new-tab"))
 
 
 def frames() -> dict[str, Path]:

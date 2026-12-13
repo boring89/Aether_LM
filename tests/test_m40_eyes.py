@@ -18,7 +18,8 @@ from aether.perception.eyes.scene import build_scene
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
-           "mousepad-save-as", "mousepad-quit-dialog", "xterm")
+           "mousepad-save-as", "mousepad-quit-dialog", "xterm",
+           "mousepad-quit-top")   # 12-14 (field test): the quit dialog's top 320 px: the window behind it, inactive
 DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2", "P3", "P3b",
          "P4", "P1", "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD")
 
@@ -101,16 +102,19 @@ class HelperTest(unittest.TestCase):
         self.assertGreaterEqual(diff("G", "G2")["same"], 0.9, "a recolour keeps its edges")
         self.assertLess(diff("mousepad-new-tab", "mousepad-save-as")["same"], 0.1)
 
-    def test_monospaced_cells_grow_and_never_wait_for_nothing(self):
+    def test_monospaced_cells_grow_and_a_dense_terminal_is_cut(self):
         """12-14 (review): a map with no message line above it is still cut into cells (the region grows over its
-        rows), and a region whose cells fail is not waited for: the second reading of a dense terminal was ~0.5 s
-        thrown away (the stage cost 0.6-1.5 s a frame of dense text)."""
+        rows). 12-14 (field test): a dense terminal's cells no longer fail past 160 shapes (its pictures are then
+        matched exactly), so it is a region, waited for and read by its cells."""
         region = self.parsed["P1b"]["mono"][0]
         self.assertLess(region["y"], 60)
         self.assertGreaterEqual(len(region["rows"]), 7)
-        dense = self.parsed["TD"]
-        self.assertEqual(dense["mono"], [])
-        self.assertLess(dense["ms"]["mono"], 0.25 * dense["ms"]["ocr"], dense["ms"])
+        self.assertFalse(region["dense"])
+        dense = self.parsed["TD"]["mono"][0]
+        self.assertTrue(dense["dense"])
+        self.assertEqual((len(dense["rows"]), dense["p"]), (37, 9))
+        self.assertGreater(len(dense["glyphs"]), 160)
+        self.assertTrue(dense["lines"], "its second reading")
 
     def test_a_crop_is_128_on_its_long_side(self):
         crop = self.kit.crop(fixture("mousepad").read_bytes(), (784, 135, 12, 12))
@@ -136,4 +140,5 @@ class HelperTest(unittest.TestCase):
 
     def test_speed(self):
         for name, seconds in self.seconds.items():
-            self.assertLess(seconds, 1.5, name)
+            # 12-14 (field test): a dense terminal pays for its second reading (TD: ~1.25 s of OCR, then ~0.5 s)
+            self.assertLess(seconds, 2.5 if name == "TD" else 1.5, name)

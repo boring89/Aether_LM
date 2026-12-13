@@ -24,8 +24,7 @@ from __future__ import annotations
 
 import re
 
-from .rules import centre, holds
-from .scene import HEADERS, MAX_TEXT, Element, Scene
+from .scene import HEADERS, MAX_TEXT, Element, Scene, drop_order, focus_area
 
 BUDGET = 2400
 MAX_LINE = 80
@@ -255,42 +254,6 @@ def _behind(scene: Scene, room: int = MAX_BEHIND) -> str:
     return out + (f" and {rest} more" if rest and said else f" ({rest} things)" if rest else "")
 
 
-def _focus_area(scene: Scene):
-    if scene.top is not None:
-        return scene.top
-    focused = [e for e in scene.elements if e.kind == "window" and "focused" in e.state]
-    if focused:
-        return focused[0].box
-    windows = [e for e in scene.elements if e.kind == "window"]
-    return windows[-1].box if len(windows) == 1 else (0, 0, scene.w, scene.h)
-
-
-def _drop_rank(e: Element, scene: Scene, area, repeats: set[int]) -> int:
-    """Lower is left out first."""
-    in_top = scene.top is not None and holds(scene.top, centre(e.box))
-    unnamed = e.kind == "icon" and not e.name
-    if e.kind == "region":
-        return 0
-    if unnamed and e.id in repeats and not in_top:
-        return 1
-    if unnamed:
-        return 2
-    if not holds(area, centre(e.box)):
-        return 3 if e.kind == "text" else 4
-    if e.extra.get("textarea"):   # 12-14 (review): where typing goes outlasts the text it holds
-        return 7
-    return 5 if e.kind != "text" else 6
-
-
-def _drop_order(things: list[Element], scene: Scene, area, repeats: set[int]) -> list[Element]:
-    """Who is left out first: by rank; within the focused area's text, the top (oldest) line first, as a terminal
-    scrolls; else the last in reading order first."""
-    def key(e: Element):
-        rank = _drop_rank(e, scene, area, repeats)
-        return rank, e.id if rank == 6 else -e.id
-    return sorted(things, key=key)
-
-
 def render(scene: Scene, budget: int = BUDGET) -> str:
     lines, repeats = _numbered(scene)
     headers = [line(e) for e in scene.elements if e.kind in HEADERS and not e.extra.get("behind")]
@@ -301,8 +264,8 @@ def render(scene: Scene, budget: int = BUDGET) -> str:
              + (len(behind) + 1 if behind else 0) + (len(LOOSE) + 1 if loose else 0))
     shown = {e.id for e in things}
     if total > budget:
-        area = _focus_area(scene)
-        for e in _drop_order(things, scene, area, repeats):
+        area = focus_area(scene.elements, scene.top, scene.w, scene.h)
+        for e in drop_order(things, scene.top, area, repeats, lambda e: e.id):
             if total <= budget - 30:
                 break
             shown.discard(e.id)

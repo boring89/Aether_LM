@@ -32,7 +32,7 @@ HOMOGLYPHS = str.maketrans({
     "о": "o", "Р": "P", "р": "p", "С": "C", "с": "c", "Т": "T", "у": "y", "І": "I", "і": "i", "Ѕ": "S", "ѕ": "s",
     "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O", "ο": "o",
     "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X", "•": ".", "·": ".", "‘": "'", "’": "'", "“": '"', "”": '"', "—": "-",
-    "–": "-", "−": "-", "¦": "|", "｜": "|",
+    "–": "-", "−": "-", "¦": "|", "｜": "|", "‹": "<", "›": ">",   # 12-14 (field test): "‹stdio.h›"
 })
 FIRST, SECOND = 1.0, 1.0      # the two readings weigh alike: each is wrong where the other is right
 SHAPE_FLOOR = 0.55            # a class no reading covers takes its best shape only when it fits this well
@@ -136,7 +136,15 @@ def _cursor_edges(region: dict) -> set[int]:
 
 def characters(region: dict, first: list[dict]) -> dict[int, str]:
     """Each glyph class's character: its readings first, its shape where they fail; " " for a solid cell (a
-    terminal's block cursor), "?" for a picture nothing reads."""
+    terminal's block cursor), "?" for a picture nothing reads.
+
+    12-14 (field test, dense terminals): in a ``dense`` region (the helper matched its pictures exactly past 160
+    shapes: rows on a fractional line pitch draw each letter a few ways) one character is several classes, each a
+    pixel higher or lower in its row. There a class keeps what its votes say: no class gives way to another holding
+    its character (the second "0" became "g"), and no full stop is told from a comma by a baseline the rows do not
+    share (every "." of half the rows read ",")."""
+    if region.get("dense"):
+        return _by_votes(region, first)
     glyphs = {g["id"]: g for g in region["glyphs"]}
     cursor = _cursor_edges(region)
     said = votes(region, first)
@@ -173,6 +181,25 @@ def characters(region: dict, first: list[dict]) -> dict[int, str]:
         best = _punctuation(best, g, region)
         chosen[cls] = best
         held[best] = max(held.get(best, 0), heard[best])
+    return chosen
+
+
+def _by_votes(region: dict, first: list[dict]) -> dict[int, str]:
+    """A dense region's classes: each its likeliest reading by votes, its shape breaking ties and standing in where no
+    reading covers it."""
+    said = votes(region, first)
+    chosen: dict[int, str] = {}
+    for g in region["glyphs"]:
+        if g.get("solid"):
+            chosen[g["id"]] = " "
+            continue
+        shapes = _shapes(g)
+        heard = said[g["id"]]
+        if heard:
+            chosen[g["id"]] = max(heard, key=lambda ch: (heard[ch], shapes.get(ch, 0.0)))
+        else:
+            best = max(shapes, key=shapes.get, default="?")
+            chosen[g["id"]] = best if shapes.get(best, 0.0) >= SHAPE_FLOOR else "?"
     return chosen
 
 

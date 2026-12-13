@@ -32,6 +32,14 @@ counts, at most every 5 minutes and at close: 800 prints are ~1.6 MB.
   window's nearer top corner, for things in its top 40 px: the title bar). The same shape at the same spot as a
   named picture is that word; the same shape elsewhere only a guess, since two icons can share one simple shape
   (a square: stop, or maximise), and a shape of almost all or almost no ink never guesses at all.
+
+12-14 (field test, greyed guesses): a picture is not guessed to be a word it does not look like. The greyed
+pictures of one window are near each other in print (mostly blank grey: a greyed maximise was 0.28 from the greyed
+minimise named a moment before) and were said as ``"minimise"? hollow square``: wanting to minimise, she would have
+maximised. So a guess, and any match by print alone, holds only when the picture's shape looks like one the word
+was seen with (``same_look``: the same aspect and nearly the same cells at any size; a 6x6 hollow square is no 6x2
+line) and, in a title bar, it stands at the same place in the row of pictures there (the spot's fourth number:
+1st, 2nd, 3rd from the corner), when the word knows both.
 """
 
 from __future__ import annotations
@@ -71,6 +79,8 @@ SHAPES_PER_WORD = 4
 SPOTS_PER_WORD = 4
 SHAPE_BITS = 3               # two shapes this close (of 64 cells) at the same size (+-1 px) are one drawing
 SPOT_PX = 2                  # two spots this close in their windows are one place
+LOOK_BITS = 8                # two shapes of one aspect this close (of 64 cells) at any size look alike (12-14)
+LOOK_ASPECT = 1.35           # ... and their ink boxes' width to height within this factor
 TITLE_BAND = 40              # a thing this near its window's top is in its title bar: its spot is kept
 
 
@@ -149,6 +159,19 @@ def same_shape(a: str, b: str) -> bool:
             and bin(pa[2] ^ pb[2]).count("1") <= SHAPE_BITS)
 
 
+def same_look(a: str, b: str) -> bool:
+    """12-14 (field test, greyed guesses): two shapes that look alike at any size: one aspect (within LOOK_ASPECT)
+    and their 8x8 cells within LOOK_BITS (the 6x6 x-mark of a window and the 10x10 one of a tab: 7). A line (6x2)
+    and a hollow square (6x6) do not."""
+    pa, pb = _shape(a), _shape(b)
+    if pa is None or pb is None:
+        return False
+    if same_shape(a, b):
+        return True
+    ra, rb = (pa[0] + 1) / (pa[1] + 1), (pb[0] + 1) / (pb[1] + 1)
+    return max(ra, rb) / min(ra, rb) <= LOOK_ASPECT and bin(pa[2] ^ pb[2]).count("1") <= LOOK_BITS
+
+
 def plain_shape(key: str) -> bool:
     """Almost all ink (a dash, a block) or almost none: many drawings have it, so it ties only by its spot."""
     p = _shape(key)
@@ -157,7 +180,8 @@ def plain_shape(key: str) -> bool:
 
 def spot_of(bbox, window) -> list | None:
     """12-14 (field test, vocabulary): where a thing sits in its window's title bar, from the nearer top corner
-    (``["r", 17, 4]``: 17 px left of the right edge, 4 px down), or None when it is not in the top 40 px."""
+    (``["r", 17, 4]``: 17 px left of the right edge, 4 px down), or None when it is not in the top 40 px. The scene
+    adds a fourth number, its place among the pictures of that title bar from the same corner (``rank_spots``)."""
     if window is None:
         return None
     x, y, w, _ = bbox
@@ -170,8 +194,25 @@ def spot_of(bbox, window) -> list | None:
 
 
 def same_spot(a, b) -> bool:
-    return (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b) == 3
+    return (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) >= 3 and len(b) >= 3
             and a[0] == b[0] and abs(a[1] - b[1]) <= SPOT_PX and abs(a[2] - b[2]) <= SPOT_PX)
+
+
+def rank_spots(spots: list) -> None:
+    """12-14 (field test, greyed guesses): each spot of one window (a list, changed in place) gains its place among
+    the spots on its side of the title bar, from that corner: the close mark 1, maximise 2, minimise 3. A smaller
+    window draws its buttons a few pixels over, but in the same order."""
+    for side in ("l", "r"):
+        mine = sorted((s for s in spots if isinstance(s, list) and len(s) >= 3 and s[0] == side), key=lambda s: s[1])
+        for k, s in enumerate(mine, 1):
+            del s[3:]
+            s.append(k)
+
+
+def same_rank(a, b) -> bool:
+    """Two spots at the same place in their title bars' rows (True when either has no place: a word from before)."""
+    return not (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) >= 4 and len(b) >= 4
+                and a[0] == b[0] and a[3] != b[3])
 
 
 def alike(a: dict, b: dict) -> bool:
@@ -343,10 +384,24 @@ class Vocabulary:
                  and any(same_shape(shape, s) for s in w.get("shapes") or [])]
         if len({self.words[i]["name"] for i in found}) != 1:
             return None
-        sure = [i for i in found if spot and any(same_spot(spot, s) for s in self.words[i].get("spots") or [])]
+        sure = [i for i in found if spot and any(same_spot(spot, s) and same_rank(spot, s)
+                                                 for s in self.words[i].get("spots") or [])]
         if sure:
             return sure[0], True
-        return (found[0], False) if not plain_shape(shape) else None
+        return (found[0], False) if not plain_shape(shape) and self._fits(found[0], shape, spot) else None
+
+    def _fits(self, i: int, shape: str, spot) -> bool:
+        """12-14 (field test, greyed guesses): can this picture be word i, by what the word was seen as? Its shape
+        must look like one of the word's (``same_look``), and in a title bar it must stand at the same place in the
+        row of pictures as the word did on that side. What the word does not know (no shapes, no spot there) is no
+        evidence against it."""
+        w = self.words[i]
+        shapes = w.get("shapes") or []
+        if shape and shapes and not any(same_look(shape, s) for s in shapes):
+            return False
+        sides = [s for s in w.get("spots") or [] if isinstance(s, (list, tuple)) and len(s) >= 4
+                 and isinstance(spot, (list, tuple)) and len(spot) >= 4 and s[0] == spot[0]]
+        return not sides or any(s[3] == spot[3] for s in sides)
 
     def _remember(self, i: int, shape: str = "", spot=None) -> None:
         """Keep a word's shape and spot (up to 4 each), so its greyed picture is known by them."""
@@ -360,8 +415,13 @@ class Vocabulary:
 
     def match(self, dh: str, fp: str | None, sd: float = 99.0, shape: str = "", spot=None) -> tuple[str, str] | None:
         """(name, guess) for a picture: a sure word is the name; a near one, or a tentative one, the guess.
-        12-14: a picture no hash or print knows is tied by its shape (and its spot) to a word (``_by_shape``)."""
+        12-14: a picture no hash or print knows is tied by its shape (and its spot) to a word (``_by_shape``).
+        12-14 (field test, greyed guesses): a word found by print alone (not its exact hash) that the picture does
+        not look like, or that stood elsewhere in a title bar's row, is no answer (``_fits``): a greyed maximise was
+        ``"minimise"?`` by print; its shape and place then say what it is."""
         found = self.find(dh, fp, sd)
+        if found is not None and found[1] > 0 and not self._fits(found[0], shape, spot):
+            found = None
         if found is None:
             tied = self._by_shape(shape, spot)
             if tied is None:

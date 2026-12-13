@@ -143,7 +143,21 @@ def line_height(words: list[dict]) -> float:
     return statistics.median(longer) if longer else 10.0
 
 
-def is_glyph(word: dict, edges: list[dict], height: float, alone: bool) -> dict | None:
+X_HEIGHT = set("acemnorsuvwxz")   # letters with no ascender and no descender
+TYPED = set("$#%&*/\\<>=~^:;@")   # symbols a line of text holds (a prompt, a path): text, not pictures
+
+
+def letter_height(words: list[dict], height: float) -> float:
+    """12-14 (field test): how tall a digit or a capital stands on this line. A line whose longer words are all of
+    x-height letters ("sun", "sea") is only as tall as a lower-case "x" (~0.7 of a digit), so its "3" and "6" were
+    taken for icons taller than the text, and then for white objects on a list of colours."""
+    longer = [w["t"] for w in words if len(w["t"]) > 1]
+    if longer and all(set(t) <= X_HEIGHT for t in longer):
+        return height / 0.7
+    return height
+
+
+def is_glyph(word: dict, edges: list[dict], height: float, alone: bool, tall: float = 0.0) -> dict | None:
     """12-13: OCR reads icons as one-character "words" (the sidebar's folder as "•", a sort arrow as "7", a
     checkbox as "O", a dropdown's arrow as "→"). Such a word is an icon, not text, when its box is an outline's
     that is taller than the line's text, colourful, or wider than a letter; or when it is a symbol on its own
@@ -157,7 +171,13 @@ def is_glyph(word: dict, edges: list[dict], height: float, alone: bool) -> dict 
     # 12-13 (review): an edge's chroma is often its background's (white text on a blue title bar): a letter or
     # digit OCR is sure of is not made an icon by it ("Untitled 1 - Mousepad" lost its "1")
     letter = word["t"].isalnum() and word.get("c", 1) >= 0.5
-    if e is not None and (e["h"] > 1.2 * height or (e["ch"] > 60 and not letter) or e["w"] > 1.3 * e["h"]):
+    # 12-14 (field test): a letter or digit is measured against the line's letters (``tall``: ``letter_height``);
+    # a typed symbol among words ("$" before "cat notes.txt") reaches above and below the letters, and was taken
+    # for an icon, folded into the words after it as an item: the terminal's command line offered as a thing to
+    # click, its prompt lost
+    typed = word["t"] in TYPED and not alone and word.get("c", 1) >= 0.5
+    limit = 1.6 * max(height, tall) if typed else 1.2 * (max(height, tall) if letter else height)
+    if e is not None and (e["h"] > limit or (e["ch"] > 60 and not letter) or e["w"] > 1.3 * e["h"]):
         return e
     if not word["t"].isalnum():
         if e is not None and not e["text"] and e["w"] * e["h"] >= 30:
@@ -254,9 +274,19 @@ def title_bars(flats: list[dict], groups: list[dict], outlines: list[Box]) -> li
         # body below it, not around it
         body = [b for b in outlines if abs(b[0] - fb[0]) <= 4 and abs(right(b) - right(fb)) <= 4
                 and fb[1] - 6 <= b[1] <= fb[1] and b[3] >= fb[3] + 20]
-        if not body:
-            continue
-        whole = join([fb, max(body, key=area)])
+        if body:
+            whole = join([fb, max(body, key=area)])
+        else:
+            # 12-14 (field test): a window partly under another that reaches past its side has no frame of its own
+            # width: its outline runs on into the other's. The bar spans the window, so the window is the bar's
+            # width down that outline (was: no window, and its title and close mark lay "outside any window", and a
+            # change report said "new window" when it came out from under)
+            wide = [b for b in outlines if abs(b[0] - fb[0]) <= 4 and right(b) > right(fb) + 4
+                    and fb[1] - 6 <= b[1] <= fb[1] and b[3] >= fb[3] + 20]
+            if not wide:
+                continue
+            under = max(wide, key=area)
+            whole = (min(fb[0], under[0]), under[1], right(fb) - min(fb[0], under[0]), bottom(under) - under[1])
         if any(abs(w["box"][1] - whole[1]) <= 4 and abs(w["box"][0] - whole[0]) <= 4 for w in found):
             continue
         title = " ".join(g["text"] for g in sorted(texts, key=lambda g: g["box"][0]))
