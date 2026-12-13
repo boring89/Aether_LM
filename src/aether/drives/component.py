@@ -35,8 +35,10 @@ import json
 import math
 import random
 import re
+import threading
 import time
 from collections import deque
+from contextlib import nullcontext
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable
@@ -46,6 +48,7 @@ from ..security import Risk
 from .exam import ExamMixin
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .knowing import KnowingMixin
+from .lanes import BACKGROUND, BACKGROUND_THREAD, LaneLock, LockedModel, ReleasingTicket
 from .lab import LabMixin
 from .hearing import HearingMixin
 from .watching import WatchingMixin
@@ -235,14 +238,46 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         dmz.event(LESSON, Schema.struct(text=str), "A lesson Aether drew from a surprise")
 
     def on_start(self):
-        self.update()
+        lane = self.__dict__.get("_lane")
+        with nullcontext(True) if lane is None else lane.hold(timeout=5.0) as held:
+            if held:
+                self.update()
+        if lane is not None:
+            # One lane only (12-13 review): after a restart a lane still finishing an activity carries on, so two
+            # never run at once; it ends only if this stop is not undone before it next looks.
+            stop = self.__dict__.setdefault("_lane_stop", threading.Event())
+            stop.clear()
+            thread = self.__dict__.get("_lane_thread")
+            if thread is None or not thread.is_alive():
+                thread = threading.Thread(target=self._background, args=(stop,), name=BACKGROUND_THREAD,
+                                          daemon=True)
+                self.__dict__["_lane_thread"] = thread
+                thread.start()
 
     def on_stop(self):
-        self._save()
+        stop = self.__dict__.get("_lane_stop")
+        if stop is not None:
+            stop.set()  # an activity under way finishes on its own; the lane then ends
+        lane = self.__dict__.get("_lane")
+        with nullcontext(True) if lane is None else lane.hold(timeout=5.0) as held:
+            if held:  # else the lane that holds it saves when its activity ends
+                self._save()
+
+    def lane_running(self) -> bool:
+        """Is the background lane there to do the background activities (12-13)? Else the foreground does them,
+        one after another as before: no lanes, the lane paused (the model on this computer), or its thread gone."""
+        if self.__dict__.get("_lane") is None or self.background_paused:
+            return False
+        thread = self.__dict__.get("_lane_thread")
+        return thread is not None and thread.is_alive()
 
     held: str | None = None  # M30: why the drives wait (the computer is needed for something else)
 
     def tick(self):
+        with self._hold():
+            self._tick()
+
+    def _tick(self):
         self.update()
         if not self.held:
             self.regulate()
@@ -258,6 +293,10 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
     # ------------------------------------------------------------------
 
     def on_data(self, handle: DataHandle):
+        with self._hold():
+            self._on_data(handle)
+
+    def _on_data(self, handle: DataHandle):
         value = handle.value if isinstance(handle.value, Mapping) else {}  # events arrive read-only
         now = self.clock()
         if handle.name == INPUT and value.get("visitor"):  # M30: company, but the user is still away
@@ -419,60 +458,92 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         if self.should_sleep(away):
             self.fall_asleep()
             done.append("rest")
-        elif self.should_set_goal(away):
-            if self.set_goal():
-                done.append("goal")
-        elif self.should_set_reading_goal(away):
-            if self.set_reading_goal():
-                done.append("goal")
-        elif self.should_write_letter(away):
-            if self.write_letter():
-                done.append("writing")
-        elif self.should_write_essay(away):
-            if self.write_essay():
-                done.append("writing")
-        elif self.should_make(away):
-            if self.make_something():
-                done.append("making")
-        elif self.should_quiz(away):
-            if self.quiz_myself():
-                done.append("quiz")
-        elif self.should_muse(away):
-            if self.muse():
-                done.append("muse")
-        elif self.should_tend(away):  # M28, only with AETHER_SIGHT=1
-            if self.tend_garden():
-                done.append("tend")
-        elif self.should_look(away):
-            if self.look_at_something():
-                done.append("look")
-        elif self.should_draw(away):
-            if self.draw_something():
-                done.append("draw")
-        elif self.should_listen(away):  # M31, only with AETHER_HEARING=1
-            if self.listen_to_something():
-                done.append("listen")
-        elif self.should_compose(away):
-            if self.compose_something():
-                done.append("compose")
-        elif self.should_watch(away):  # M35, only with AETHER_VIDEO=1
-            if self.watch_something():
-                done.append("watch")
-        elif self.should_read(away):
-            if self.read_something():
-                done.append("reading")
-        elif self.should_play(away):
-            if self.play_something():
-                done.append("play")
-        elif self.should_exam(away):  # M36: the same paper every day
-            self.sit_exam()
-            done.append("exam")
-        elif self.should_experiment(away):  # M31: when nothing else is due
-            if self.experiment():
-                done.append("experiment")
+        else:
+            lanes = self.lane_running()  # 12-13: the background lane does its own
+            for what, should, do in self.activities():
+                if lanes and what in BACKGROUND:
+                    continue
+                if should(away):
+                    if do():
+                        done.append(what)
+                    break
         if self.pursue() and "goal" not in done:
             done.append("goal")
         return done
+
+    def activities(self) -> list[tuple[str, Callable[[float], bool], Callable[[], object]]]:
+        """What Aether may do when awake, in the order it considers them: the first one due is done."""
+        return [
+            ("goal", self.should_set_goal, self.set_goal),
+            ("goal", self.should_set_reading_goal, self.set_reading_goal),
+            ("writing", self.should_write_letter, self.write_letter),
+            ("writing", self.should_write_essay, self.write_essay),
+            ("making", self.should_make, self.make_something),
+            ("quiz", self.should_quiz, self.quiz_myself),
+            ("muse", self.should_muse, self.muse),
+            ("tend", self.should_tend, self.tend_garden),  # M28, only with AETHER_SIGHT=1
+            ("look", self.should_look, self.look_at_something),
+            ("draw", self.should_draw, self.draw_something),
+            ("listen", self.should_listen, self.listen_to_something),  # M31, only with AETHER_HEARING=1
+            ("compose", self.should_compose, self.compose_something),
+            ("watch", self.should_watch, self.watch_something),  # M35, only with AETHER_VIDEO=1
+            ("reading", self.should_read, self.read_something),
+            ("play", self.should_play, self.play_something),
+            ("exam", self.should_exam, lambda: self.sit_exam() or True),  # M36: the same paper every day
+            ("experiment", self.should_experiment, self.experiment),  # M31: when nothing else is due
+        ]
+
+    # ------------------------------------------------------------------
+    # Two lanes (12-13): a background activity alongside the foreground one
+    # ------------------------------------------------------------------
+
+    @property
+    def model(self):
+        model, lane = self.__dict__.get("_model"), self.__dict__.get("_lane")
+        return model if model is None or lane is None else LockedModel(model, lane)
+
+    @model.setter
+    def model(self, value) -> None:
+        self.__dict__["_model"] = value
+
+    def request(self, name, params=None):
+        ticket = super().request(name, params)
+        lane = self.__dict__.get("_lane")
+        return ticket if lane is None else ReleasingTicket(ticket, lane)
+
+    def enable_lanes(self) -> None:
+        """Run the background activities (``lanes.BACKGROUND``) in a second thread from the next start."""
+        self.__dict__["_lane"] = LaneLock()
+
+    def _hold(self):
+        lane = self.__dict__.get("_lane")
+        return nullcontext() if lane is None else lane.hold()
+
+    background_paused: str | None = None  # why the background lane waits (the model is on this computer)
+
+    def background_step(self) -> str | None:
+        """One go of the background lane: the first background activity that is due, if any."""
+        if self.held or self.background_paused or self.asleep():
+            return None
+        self.update()
+        away = self.clock() - self.inner["last_user"]
+        for what, should, do in self.activities():
+            if what not in BACKGROUND:
+                continue
+            if should(away):
+                return what if do() else None
+        return None
+
+    def _background(self, stop: threading.Event) -> None:
+        while not stop.wait(self.tick_interval):
+            with self._hold():
+                if stop.is_set():
+                    return
+                try:
+                    self.background_step()
+                    self._save()
+                except Exception:  # noqa: BLE001 - one failed activity (or save) must not end the lane
+                    self.log.warning("background activity failed", exc_info=True)
 
     def reflect(self) -> list[str]:
         """Turn unresolved surprises into lessons in long-term memory."""
@@ -589,6 +660,10 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                 "feel": self.mood["label"], "feel_zh": label_zh(self.mood["label"])}
 
     def on_request(self, name, params):
+        with self._hold():
+            return self._on_request(name, params)
+
+    def _on_request(self, name, params):
         if name == "Drives.Status":
             self.update()
             return Result.completed(source=self.name, value={

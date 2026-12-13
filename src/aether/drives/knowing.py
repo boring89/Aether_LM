@@ -61,7 +61,9 @@ class KnowingMixin:
                 added["things"] += 1
                 added["concepts"] += result.value.get("concepts", 0)
                 added["links"] += result.value.get("links", 0)
-        self.inner["to_map"] = self.inner["to_map"][len(batch):]  # a reply with nothing usable is not retried
+        # a reply with nothing usable is not retried; 12-13: by identity, since the background lane may have
+        # added to the queue meanwhile and its cap may have pushed some of the batch out
+        self.inner["to_map"] = [e for e in self.inner["to_map"] if not any(e is b for b in batch)]
         if added["concepts"]:
             added["facts"] = self._check_facts([(n, batch[i - 1]["title"]) for i, names in concepts.items()
                                                 if 1 <= i <= len(batch) for n in names])

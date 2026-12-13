@@ -53,6 +53,9 @@ PACES = {"light": float(os.environ.get("AETHER_LIGHT_PACE", "3")),
          "senses": float(os.environ.get("AETHER_SENSE_PACE", "2")),
          "steady": float(os.environ.get("AETHER_PACE", "2"))}
 LOCAL_PACES = {group: 1.0 for group in PACES}
+# 12-13: two lanes, so Aether can play or make something in its VM, or look and listen, while it reads, writes or
+# thinks (aether.drives.lanes). 1 turns it off.
+DRIVES_LANES = int(os.environ.get("AETHER_LANES", "2"))
 # Claude visits (12-10): on only when an API key is there (aether.visitor.load_key); AETHER_VISITOR=0 turns it off
 VISITOR = os.environ.get("AETHER_VISITOR", "1").lower() in ("1", "true", "yes")
 VISITOR_MODEL = os.environ.get("AETHER_VISITOR_MODEL", "claude-sonnet-5-5")  # the user's choice (12-10)

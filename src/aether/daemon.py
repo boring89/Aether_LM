@@ -254,6 +254,8 @@ def run() -> int:
     app = Application(autonomy=True, habitat=habitat, network=settings.NETWORK, body=settings.BODY,
                       selfmod=settings.SELFMOD, rehearse=settings.REHEARSE, workshop=settings.WORKSHOP)
     if app.drives is not None:  # 12-10: the long run's pace, not the tests'; 12-13: by group (settings.PACES)
+        if settings.DRIVES_LANES >= 2:  # 12-13: a background lane next to the foreground one (drives.lanes)
+            app.drives.enable_lanes()
         _pace(app, "local" if settings.is_local_url(settings.MODEL_URL) else "remote")
     daemon = Daemon(app)
     daemon.yielder = _standby(app) if not settings.is_local_url(settings.MODEL_URL) else _yielder(app)
@@ -318,6 +320,8 @@ def _pace(app, where: str | None) -> None:
     from aether.drives.component import apply_paces
     if getattr(app, "drives", None) is not None:
         apply_paces(app.drives, settings.LOCAL_PACES if where == "local" else settings.PACES)
+        # 12-13: one lane while the model is on this computer: the stand-in serves one request at a time
+        app.drives.background_paused = "the model is on this computer" if where == "local" else None
 
 
 def _model_where(app) -> dict | None:
