@@ -602,15 +602,16 @@ class _Builder:
     def toggle(self, bb: Box, state: str, made: list[Box]) -> bool:
         """A checkbox or radio at ``bb`` with its label to its right (an item already made, else a free group)."""
         cy = centre(bb)[1]
-        labels = [e for e in self.elements if e.kind == "item" and abs(centre(e.extra["label"])[1] - cy)
-                  <= bb[3] / 2 + 3 and 0 <= e.extra["label"][0] - right(bb) <= 2.5 * bb[3] + 4]
-        groups = [g for g in self.free_groups() if abs(centre(g["box"])[1] - cy) <= bb[3] / 2 + 3
-                  and 0 <= g["box"][0] - right(bb) <= 2.5 * bb[3] + 4]
-        if not labels and not groups:
-            groups = self.swallowed(bb)
         ring = max((e for e in self.edges if inside(bb, box(e), 4) and R.area(box(e)) <= 2 * R.area(bb)),
                    default=None, key=lambda e: R.area(box(e)))
         outer = join([bb, box(ring)]) if ring is not None else bb
+        labels = [e for e in self.elements if e.kind == "item" and abs(centre(e.extra["label"])[1] - cy)
+                  <= bb[3] / 2 + 3 and 0 <= e.extra["label"][0] - right(bb) <= 2.5 * bb[3] + 4
+                  and self.together(outer, e.extra["label"])]
+        groups = [g for g in self.free_groups() if abs(centre(g["box"])[1] - cy) <= bb[3] / 2 + 3
+                  and 0 <= g["box"][0] - right(bb) <= 2.5 * bb[3] + 4 and self.together(outer, g["box"])]
+        if not labels and not groups:
+            groups = self.swallowed(bb)
         if labels:
             item = labels[0]
             item.kind, item.state = "toggle", (state,) + item.state
@@ -627,6 +628,17 @@ class _Builder:
             if R.iou(box(p), outer) >= 0.4 or inside(box(p), outer, 3):
                 self.used.add(id(p))
         return True
+
+    def together(self, square: Box, label: Box) -> bool:
+        """12-14 (live trial): a toggle's square and its label share their smallest container: no outline, closed
+        rect or fill (a bar's slot) holds the square without the label. A path bar's root button draws a hollow
+        square (a drive) in a slot of its own, and the next slot's "srv" was read as its label: ``toggle "srv"
+        (off)``, which she set out to "turn on". Such a square is that slot's picture (``find_buttons``)."""
+        holders = [b for b in [x["box"] for x in self.boxes] + [box(e) for e in self.edges] + self.rects
+                   if inside(square, b, 1) and R.area(b) >= 2 * R.area(square)]
+        if not holders:
+            return True
+        return holds(min(holders, key=R.area), centre(label))
 
     def swallowed(self, bb: Box) -> list[dict]:
         """12-13 (field test): OCR may read a checkbox into its label (P3's "report.pdf" starts at the square's left

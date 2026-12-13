@@ -1449,3 +1449,22 @@ class LiveTrialTest(unittest.TestCase):
         self.assertEqual(said(["one"], ["one", "two"], "a.txt", "*a.txt"),
                          'text added: "two"; window now "*a.txt"')
         self.assertNotIn("text", said(["one"], ["two"], "a.txt", "b.txt"))
+
+    def test_a_bar_s_picture_is_its_slot_s_button_not_a_toggle(self):
+        """Was `#9 toggle "srv" (off)` (and she set out to "turn on the srv share"): the path bar's root button draws
+        a hollow square (a drive) in a slot of its own, and the next slot's "srv" was taken as its label."""
+        for name, srv in (("live-saveas", "srv"), ("live-saveas-typed", "")):   # OCR missed "srv" on the second
+            s = live(name)
+            self.assertFalse(kinds(s, "toggle"), name)
+            bar = sorted((e for e in kinds(s, "button") if e.extra.get("slot")), key=lambda e: e.box[0])
+            self.assertEqual([(e.text, e.box[0]) for e in bar],
+                             [("", 164), ("", 191), (srv, 224), ("world", 268), ("", 330)], name)
+            self.assertEqual(len({e.extra["slot"] for e in bar}), 1, "one bar")
+        view = render(live("live-saveas"))
+        self.assertIn('button "srv"', view)
+        self.assertIn('button "world" (selected)', view)
+        # a checkbox and its label in one container stay a toggle, drawn or real
+        for name, want in (("D", ["Show grid", "Sound", "Easy", "Hard"]), ("G", ["Autosave", "Sound"]),
+                           ("P3", ["report.pdf", "photo.png"]), ("SL", ["Mute"]),
+                           ("mousepad-search-menu", ["Incremental Search", "Highlight All"])):
+            self.assertEqual(texts(scene(name), "toggle"), want, name)

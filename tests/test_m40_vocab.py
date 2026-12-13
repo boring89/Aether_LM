@@ -84,10 +84,12 @@ class VocabTest(unittest.TestCase):
     def test_precedence_told_label_vlm_did(self):
         self.v.learn_effect(DH[1], BASE, "close")
         self.assertEqual(self.v.match("", BASE), ("", "close"), "did is tentative")
+        # 12-14 (live trial): her sight's word is a guess; over what her own click did, kept only when they agree
+        self.assertFalse(self.v.learn("gallery", DH[1], BASE, source="vlm"), "a guess against her click")
         self.v.learn("shut", DH[1], BASE, source="vlm")
-        self.assertEqual(self.v.match("", BASE), ("shut", ""))
+        self.assertEqual(self.v.match("", BASE), ("shut", ""), "her sight and her click agreeing: sure")
         self.v.saw_label(DH[1], BASE, "Quit")
-        self.assertEqual(self.v.match("", BASE), ("shut", ""), "a label does not replace a paid name")
+        self.assertEqual(self.v.match("", BASE), ("shut", ""), "a label does not replace a proved name")
         self.assertFalse(self.v.learn("bye", DH[1], BASE, source="did"))
         self.v.learn("exit", DH[1], BASE, source="told")
         self.assertEqual(self.v.match("", BASE), ("exit", ""))
@@ -387,13 +389,19 @@ class SameTwiceTest(unittest.TestCase):
         vocab = Vocabulary(None, today=Days())
         namer = FakeNamer()
         eyes = Eyes(FakeKit(), vocab, namer, per_day=5)
-        vocab.learn("folder", DH[1], BASE, source="vlm")
+        folder = "16x12:ffffc3c3c3c3ffff"
+        vocab.learn("folder", DH[1], BASE, source="vlm", shape=folder)
         for _ in range(2):
             vocab.new_session()
             vocab.saw(DH[2])
-        eyes._wanted[DH[2]] = (b"png", (1, 2, 12, 12), at(0.1), 40.0, "icon", (1, 2, 12, 12))
+        eyes._wanted[DH[2]] = (b"png", (1, 2, 12, 12), at(0.1), 40.0, "icon", (1, 2, 12, 12), folder, None)
         self.assertEqual(eyes.flush_names(), 0)
         self.assertEqual((namer.calls, vocab.named_today), (0, 0))
+        # 12-14 (live trial): a picture the guess would not be said of (it looks unlike it) is still asked about
+        eyes._wanted[DH[2]] = (b"png", (1, 2, 12, 12), at(0.1), 40.0, "icon", (1, 2, 12, 12), "6x2:ffffffffffffffff",
+                               None)
+        self.assertEqual(eyes.flush_names(), 1)
+        self.assertEqual(namer.calls, 1)
 
     def test_no_print_to_be_had_no_call(self):
         vocab = Vocabulary(None, today=Days())
@@ -710,3 +718,167 @@ class QuotedTest(unittest.TestCase):
                                            {"id": 4, "kind": "icon", "text": "", "name": ""}]}
         said = [said_as(Action("LINE", "", n), screen) for n in (3, 4)]
         self.assertEqual(said, ['CLICK icon "close"', "CLICK icon ?"])
+
+
+# --------------------------------------------------------------------------- 12-14 (live trial, names from her sight)
+
+LINE, SQUARE, XMARK = "6x2:ffffffffffffffff", "6x6:ffffffc1c1c1c1ff", "6x6:e3e3ff3e3e3effe3"
+
+
+class SightGuessTest(unittest.TestCase):
+    """12-14 (live trial): the 9B's sight named the editor's x-mark "gallery" and its hollow square "minimize", and
+    the names were stored as fact and said in place of the look-words, which had been right. Her sight's word is a
+    guess, said with its look, made sure only by a label, her own word or the effect of her own click."""
+
+    def setUp(self):
+        self.v = Vocabulary(None, today=Days())
+
+    def test_her_sight_is_a_guess_said_with_its_look(self):
+        self.assertTrue(self.v.learn("close", DH[2], BASE, source="vlm", shape=XMARK, spot=["r", 16, 5, 1]))
+        self.assertEqual(self.v.match(DH[2], BASE, shape=XMARK, spot=["r", 16, 5, 1]), ("", "close"))
+        self.assertEqual((self.v.stats()["known"], self.v.stats()["tentative"]), (0, 1))
+        self.assertEqual(self.v.known_dhashes(), [], "a guess's picture is printed again each look")
+        word = self.v.words[0]
+        self.assertEqual((word["shapes"], word["spots"]), ([XMARK], [["r", 16, 5, 1]]), "kept with its look")
+
+    def test_made_sure_by_her_click_a_label_or_her_word(self):
+        self.v.learn("close", DH[2], BASE, source="vlm", shape=XMARK)
+        self.v.learn_effect(DH[2], BASE, "close", shape=XMARK)
+        self.assertEqual(self.v.match(DH[2], BASE), ("close", ""), "the window went: sure")
+        self.assertEqual((self.v.words[0]["source"], self.v.words[0]["proved"]), ("vlm", "did"))
+        house = at(1.0, 3)
+        self.v.learn("house", DH[3], house, source="vlm")
+        self.v.saw_label(DH[3], house, "Home")
+        self.assertEqual(self.v.match(DH[3], house), ("home", ""), "a label names it, whatever her sight said")
+        star = at(1.0, 4)
+        self.v.learn("star", DH[4], star, source="vlm")
+        self.v.learn("favourite", DH[4], star, source="told")
+        self.assertEqual(self.v.match(DH[4], star), ("favourite", ""))
+        self.assertFalse(self.v.learn("star", DH[4], star, source="vlm"), "her own word stays")
+        self.v.learn("menu", DH[5], at(1.0, 5), source="vlm")
+        self.v.learn("menu", DH[5], at(1.0, 5), source="vlm")
+        self.assertEqual(self.v.match(DH[5], at(1.0, 5)), ("", "menu"), "her sight saying it twice proves nothing")
+
+    def test_an_effect_against_it_clears_it(self):
+        self.v.learn("gallery", DH[2], BASE, source="vlm", shape=XMARK)
+        self.v.learn_effect(DH[2], BASE, "close", shape=XMARK)
+        self.assertEqual(self.v.match(DH[2], BASE), ("", "close"), "the window went: not a gallery, maybe close")
+        self.v.learn_effect(DH[2], BASE, "close", shape=XMARK)
+        self.assertEqual(self.v.match(DH[2], BASE), ("close", ""), "twice: sure")
+        self.v.learn("close", DH[3], at(1.0, 3), source="vlm")
+        self.v.learn_effect(DH[3], at(1.0, 3), "menu")
+        self.assertEqual(self.v.match(DH[3], at(1.0, 3)), ("", "menu"), "a menu came: no close")
+        self.v.learn("minimize", DH[4], at(1.0, 4), source="vlm")
+        self.v.learn_effect(DH[4], at(1.0, 4), "close")
+        self.assertEqual(self.v.match(DH[4], at(1.0, 4)), ("", "minimize"), "a window gone neither proves nor not")
+
+    def test_verdict(self):
+        from aether.perception.eyes.vocab import verdict
+        cases = [("close", "close", "agree"), ("exit", "close", "agree"), ("gallery", "close", "against"),
+                 ("minimize", "close", None), ("close", "menu", "against"), ("more options", "menu", "agree"),
+                 ("settings", "menu", None), ("settings", "opens settings", "agree"),
+                 ("close", "opens settings", "against"), ("search", "opens find", None),
+                 ("switch", "toggle", "agree"), ("menu", "toggle", "against")]
+        self.assertEqual([verdict(n, e) for n, e, _ in cases], [want for _, _, want in cases])
+
+    def test_a_guess_spreads_only_to_a_picture_that_looks_like_it(self):
+        self.v.learn("minimize", DH[2], BASE, source="vlm", shape=LINE, spot=["r", 48, 5, 3])
+        near = at(0.1, 3)
+        self.assertIsNone(self.v.match(DH[3], near, shape=SQUARE), "a hollow square is no line")
+        self.assertIsNone(self.v.match(DH[3], near), "a picture of no known shape takes no guess")
+        self.assertEqual(self.v.match(DH[3], near, shape=LINE, spot=["r", 60, 4, 3]), ("", "minimize"))
+        self.assertIsNone(self.v.match("", None, shape=LINE, spot=["r", 48, 5, 3]), "nor does a guess tie by shape")
+
+    def test_her_sight_s_word_for_an_unlike_picture_is_not_kept(self):
+        self.assertTrue(self.v.learn("minimize", DH[2], BASE, source="vlm", shape=LINE))
+        self.assertFalse(self.v.learn("minimize", DH[3], at(1.0, 3), source="vlm", shape=SQUARE))
+        self.assertEqual(len(self.v.words), 1)
+        self.assertTrue(self.v.learn("minimize", DH[3], at(1.0, 3), source="told", shape=SQUARE), "her word is hers")
+
+
+class RecordedKit(PrintKit):
+    def crop(self, png, box, pad=12, side=128):
+        return b"crop"
+
+
+class Answers(FakeNamer):
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    def name(self, png):
+        self.calls += 1
+        return self.answers.pop(0)
+
+
+TRIAL = "/srv/world/desk/words-577.txt - Mousepad"
+
+
+class TrialNamesTest(unittest.TestCase):
+    """12-14 (live trial), recorded: the editor of the trial (live-words), its window buttons asked about in the
+    order the trial asked, and her sight's three answers then: "minimize" (the line: right), "minimize" (the hollow
+    square: wrong) and "gallery" (the x-mark: wrong). Then they were the view: ``#2 icon "minimize"``,
+    ``#3 icon "gallery"``."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.vocab = Vocabulary(None, today=Days("2026-12-14"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def buttons(self, eyes) -> list[str]:
+        _, scene, _ = eyes.see(b"png", 1024, 768, TRIAL)
+        return render(scene).splitlines()[1:4]
+
+    def test_her_sight_s_answers_are_guesses_with_their_looks(self):
+        namer = Answers("minimize", "minimize", "gallery")
+        eyes = Eyes(RecordedKit("live-words", None), self.vocab, namer, per_day=12)
+        for _ in range(2):
+            eyes.new_session()
+            before = self.buttons(eyes)
+        self.assertEqual(before, ["#1 icon ? low line (top right)", "#2 icon ? hollow square (top right)",
+                                  "#3 icon ? x-mark (top right)"])
+        self.assertEqual(eyes.flush_names(limit=3), 2, "the square's \"minimize\" is not kept")
+        self.assertEqual(namer.calls, 3)
+        self.assertEqual(self.buttons(eyes), ['#1 icon "minimize"? low line (top right)',
+                                              "#2 icon ? hollow square (top right)",
+                                              '#3 icon "gallery"? x-mark (top right)'])
+        self.assertEqual(eyes.flush_names(limit=3), 0, "asked once a week")
+        # her click on #3 closes the window: not a gallery; a guess of close until it happens again
+        _, scene, _ = eyes.see(b"png", 1024, 768, TRIAL)
+        eyes.learn_effect(scene.find(3), "close", b"png")
+        self.assertEqual(self.buttons(eyes)[2], '#3 icon "close"? x-mark (top right)')
+        _, scene, _ = eyes.see(b"png", 1024, 768, TRIAL)
+        eyes.learn_effect(scene.find(3), "close", b"png")
+        self.assertEqual(self.buttons(eyes)[2], '#3 icon "close" (top right)')
+
+    def test_the_change_report_says_a_guess_with_its_look(self):
+        from aether.perception.eyes.change import _label
+        from aether.perception.eyes.scene import Element
+        guess = Element("icon", "", (), (0, 0, 10, 10), guess="gallery", extra={"look": "x-mark"})
+        self.assertEqual(_label(guess), 'icon "gallery"? x-mark')
+        self.assertEqual(_label(Element("icon", "", (), (0, 0, 10, 10), name="close")), 'icon "close"')
+
+    def test_a_file_from_before_keeps_her_sight_s_words_as_guesses(self):
+        """The trial's eyes.json: three words from her sight, stored as fact, and the sidebar's "home" from its label."""
+        words = [("minimize", "vlm", "0001010101030101", LINE, ["r", 49, 4, 3]),
+                 ("minimize", "vlm", "0001032323030101", SQUARE, ["r", 33, 4, 2]),
+                 ("gallery", "vlm", "0001130705130101", XMARK, ["r", 16, 5, 1]),
+                 ("home", "label", "c040013030743000", "16x16:f0ffffffffffffff", None)]
+        path = self.tmp / "eyes.json"
+        path.write_text(json.dumps({"v": 1, "day": "2026-12-14", "named_today": 3, "rev": vocab_module.REV,
+                                    "recipe": vocab_module.RECIPE, "words": [
+                                        {"name": n, "tentative": False, "kind": "icon", "dh": [dh], "prints": [],
+                                         "source": src, "hits": 60, "since": "2026-12-14", "last": "2026-12-14",
+                                         "varies": False, "shapes": [shape], "spots": [spot] if spot else []}
+                                        for n, src, dh, shape, spot in words]}))
+        vocab = Vocabulary(path, today=Days("2026-12-14"))
+        self.assertEqual([(w["name"], w["tentative"]) for w in vocab.words],
+                         [("minimize", True), ("gallery", True), ("home", False)],
+                         "the square's \"minimize\" is unlike the line's: dropped")
+        self.assertTrue(vocab.dirty)
+        eyes = Eyes(RecordedKit("live-words", None), vocab)
+        self.assertEqual(self.buttons(eyes), ['#1 icon "minimize"? low line (top right)',
+                                              "#2 icon ? hollow square (top right)",
+                                              '#3 icon "gallery"? x-mark (top right)'])

@@ -44,7 +44,8 @@ class Eyes:
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._ids = itertools.count(1)
-        self._wanted: dict[str, tuple] = {}   # dh -> (png, box, fp, sd, kind, print box): worth asking about
+        # dh -> (png, box, fp, sd, kind, print box, shape, spot): worth asking about
+        self._wanted: dict[str, tuple] = {}
 
     # --- the helper ---
 
@@ -99,7 +100,8 @@ class Eyes:
             if e.name:
                 self._wanted.pop(e.dh, None)   # named meanwhile (another hash of the same picture): not asked
             elif len(self._wanted) < MAX_WANTED and self.vocab.worth_asking(e.dh, sd):
-                self._wanted[e.dh] = (png, e.box, e.fp, sd, e.kind, e.extra.get("pbox") or e.box)
+                self._wanted[e.dh] = (png, e.box, e.fp, sd, e.kind, e.extra.get("pbox") or e.box,
+                                      e.extra.get("shape", ""), e.extra.get("spot"))
         self.vocab.save()
         return scene.lines, scene, raw
 
@@ -151,13 +153,14 @@ class Eyes:
             if tries >= limit:
                 break
             entry = self._wanted.pop(dh)
-            png, box, fp, sd, kind, pbox = entry
+            png, box, fp, sd, kind, pbox, *rest = entry
+            shape, spot = (list(rest) + ["", None])[:2]
             if not self.vocab.worth_asking(dh, sd) or plain(dh, sd):
                 continue
             # 12-13 (review): the same picture queued under another hash (a selected row, an unfocused bar) and
             # named since by its print is not paid for twice
             known = self.vocab.find(dh, fp, sd)
-            if known is not None and known[1] <= SAME and self.vocab.words[known[0]].get("name"):
+            if known is not None and known[1] <= SAME and self.vocab.covers(known[0], dh, shape, spot, sd):
                 continue
             if not self.namer.available() or self.vocab.left(self.per_day) <= 0:
                 self._wanted[dh] = entry
@@ -174,8 +177,10 @@ class Eyes:
                 word = None
             self.vocab.mark_asked(dh, ok=word is not None)
             if word:
-                self.vocab.learn(word, dh, fp, "vlm", kind, sd)
-                named += 1
+                # 12-14 (live trial): a guess, kept with its picture's shape and spot (vocab.py): her sight was
+                # wrong of two of the three window buttons it was asked about, and its words were stored as fact
+                if self.vocab.learn(word, dh, fp, "vlm", kind, sd, shape=shape, spot=spot):
+                    named += 1
         self.vocab.save()
         return named
 

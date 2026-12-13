@@ -239,7 +239,10 @@ quote = _q   # 12-14 (review): the drive's done lines quote screen text the same
 def _label(e: Element) -> str:
     text = e.label()
     if not e.text and (e.name or e.guess):   # 12-14: her word for a picture is a name, quoted as in the view
-        return f'{e.kind} {_q(e.name)}' if e.name else f'{e.kind} {_q(e.guess)}?'
+        if e.name:
+            return f'{e.kind} {_q(e.name)}'
+        look = e.extra.get("look")   # 12-14 (live trial): a guess is said with how it is drawn, as in the view
+        return f'{e.kind} {_q(e.guess)}?' + (f" {look}" if look else "")
     return _q(text) if e.text and e.kind not in ("object", "region") else text
 
 

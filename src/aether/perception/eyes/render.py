@@ -71,8 +71,11 @@ def _body(e: Element, room: int) -> str:
     if e.kind == "icon":
         return f"icon {_what(e)}"
     if e.kind == "object":
-        if e.name or e.guess:
-            return f"object {_quote(e.name, 26)}" if e.name else f"object {_quote(e.guess, 26)}?"
+        if e.name:
+            return f"object {_quote(e.name, 26)}"
+        if e.guess:   # 12-14 (live trial): a guess never hides how it is drawn
+            drawn = e.extra.get("look") or e.text
+            return f"object {_quote(e.guess, 26)}?" + (f" {drawn}" if drawn else "")
         return f"object {e.extra.get('look') or e.text or '?'}"
     if e.kind == "region":
         return f"region {e.text}"

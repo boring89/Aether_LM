@@ -7,7 +7,9 @@ better source replaces a worse one (told > label > vlm > did):
 - **label**: the icon stood next to a word in the stable interface (a sidebar's "Home"; 12-14: never a list's
   rows); if one picture collects two different words (a folder before "desk" and before "games") it is ``mixed``
   and given no name;
-- **vlm**: her sight (the model with its vision projector) named it, at most a few a day (``Namer``);
+- **vlm**: her sight (the model with its vision projector) named it, at most a few a day (``Namer``); 12-14 (live
+  trial): only a guess (``icon "close"? x-mark``) until a label, her own word or what her own click did says the
+  same (see below);
 - **did**: what clicking it did (the window closed: ``close``; a menu appeared: ``menu``; a title T came up:
   ``opens T``; a toggle flipped: ``toggle``). That is tentative (``icon close?``) until the same thing happens
   again; a different effect clears it.
@@ -40,6 +42,22 @@ maximised. So a guess, and any match by print alone, holds only when the picture
 was seen with (``same_look``: the same aspect and nearly the same cells at any size; a 6x6 hollow square is no 6x2
 line) and, in a title bar, it stands at the same place in the row of pictures there (the spot's fourth number:
 1st, 2nd, 3rd from the corner), when the word knows both.
+
+12-14 (live trial, names from her sight): the 9B's own sight, asked three times, was wrong three times: the window's
+x-mark was "gallery", its hollow square (maximise) "minimize", and both were stored as fact, shown as the name and
+in place of the look-words that had been right. So a name from her sight is a **guess**, kept with the picture's
+shape and spot and said with its look-word (``icon "gallery"? x-mark``); it is made sure only by:
+
+- a label beside the picture (which then names it, whatever her sight said), or her own word (``NAME``);
+- the effect of her own click agreeing with it (``verdict``): a window gone agrees with "close", "exit", "quit";
+  a menu with "menu", "more", "options"; a title T with a name among T's words. An effect that says otherwise
+  (a window gone after "gallery"; a menu after "close") clears the guess, and the effect is the tentative word.
+  One that neither proves nor disproves it ("minimize" when a window went away: minimised or closed?) leaves it.
+
+A guess spreads to no other picture whose shape does not look like its own (``same_look``), and a picture without a
+shape takes no guess by print at all; and her sight's word for a picture that does not look like the pictures
+the same word already names (a 6x6 hollow square called "minimize" beside the 6x2 line called so) is not kept.
+A file from before keeps its words from her sight as guesses.
 """
 
 from __future__ import annotations
@@ -82,6 +100,14 @@ SPOT_PX = 2                  # two spots this close in their windows are one pla
 LOOK_BITS = 8                # two shapes of one aspect this close (of 64 cells) at any size look alike (12-14)
 LOOK_ASPECT = 1.35           # ... and their ink boxes' width to height within this factor
 TITLE_BAND = 40              # a thing this near its window's top is in its title bar: its spot is kept
+# 12-14 (live trial): the words a plain effect of a click agrees with (vm/desktop.py ``effect``: close, menu, toggle,
+# "opens T"); and, for a window gone, the words it neither proves nor disproves (it was minimised, saved, answered)
+AGREES = {"close": frozenset({"close", "exit", "quit", "dismiss", "shut", "x"}),
+          "menu": frozenset({"menu", "more", "options", "dropdown", "overflow", "hamburger", "ellipsis", "kebab"}),
+          "toggle": frozenset({"toggle", "switch", "checkbox", "check", "radio", "tick"})}
+GONE_TOO = frozenset({"minimize", "minimise", "hide", "cancel", "back", "ok", "done", "save", "apply", "accept",
+                      "confirm", "yes", "no", "delete", "remove", "trash", "logout", "log", "power", "shutdown",
+                      "lock", "sleep", "restart", "eject", "collapse", "iconify", "tray"})
 
 
 def decode(fp: str) -> tuple[float, ...] | None:
@@ -227,6 +253,32 @@ def alike(a: dict, b: dict) -> bool:
     return va is not None and vb is not None and math.dist(va, vb) <= SAME
 
 
+def _words(name: str) -> set[str]:
+    return {w for w in re.split(r"[\s-]+", str(name).lower()) if w}
+
+
+def verdict(name: str, effect: str) -> str | None:
+    """12-14 (live trial): does what a click did say a guessed name is right ("agree"), wrong ("against"), or
+    neither (None)? ``effect`` is a word of vm/desktop.py's ``effect``: close, menu, toggle or "opens T"."""
+    words, effect = _words(name), str(effect).lower()
+    if not words or not effect:
+        return None
+    if effect.startswith("opens"):
+        title = _words(effect) - {"opens"}
+        if words & title:
+            return "agree"
+        return "against" if words & (AGREES["close"] | AGREES["toggle"]) else None
+    if effect not in AGREES:
+        return None
+    if words & AGREES[effect] or effect in words:
+        return "agree"
+    if any(words & AGREES[other] for other in AGREES if other != effect):
+        return "against"
+    if effect == "close":   # a window gone is a plain thing to have done: most pictures do not do it
+        return None if words & GONE_TOO else "against"
+    return None
+
+
 def rank(source: str) -> int:
     return SOURCES.index(source) if source in SOURCES else -1
 
@@ -287,6 +339,17 @@ class Vocabulary:
             if name is None:
                 continue
             w["name"] = name
+            if w.get("source") == "vlm" and not w.get("proved"):
+                # 12-14 (live trial): her sight's word was stored as fact; it is a guess, and one for a picture
+                # unlike an earlier one of the same name is dropped, as ``learn`` would not have kept it
+                kept = [k for v in words if v.get("name") == name for k in v.get("shapes") or []]
+                mine = w.get("shapes") or []
+                if kept and mine and not any(same_look(a, b) for a in mine for b in kept):
+                    self.dirty = True
+                    continue
+                if not w.get("tentative"):
+                    w["tentative"] = True
+                    self.dirty = True
             words.append(w)
         if len(words) != len(self.words):
             self.dirty = True
@@ -403,6 +466,25 @@ class Vocabulary:
                  and isinstance(spot, (list, tuple)) and len(spot) >= 4 and s[0] == spot[0]]
         return not sides or any(s[3] == spot[3] for s in sides)
 
+    def covers(self, i: int, dh: str, shape: str = "", spot=None, sd: float = 99.0) -> bool:
+        """Would word i be said of this picture (by its hash, or by a print near enough, with its look and place)?
+        A picture it would not be said of is still worth asking about (``Eyes.flush_names``)."""
+        w = self.words[i]
+        if not w.get("name"):
+            return False
+        if not plain(dh, sd) and dh in (w.get("dh") or []):
+            return True
+        return self._fits(i, shape, spot) and self._looks(i, shape)
+
+    def _looks(self, i: int, shape: str) -> bool:
+        """12-14 (live trial): a tentative word (a guess from her sight, a click's effect seen once) spreads by print
+        only to a picture whose shape is known and looks like one the word was kept with: her sight's "minimize" for
+        a 6x2 line is said of no hollow square, and a word kept with no shape spreads to nothing."""
+        w = self.words[i]
+        if not w.get("tentative"):
+            return True
+        return bool(shape) and any(same_look(shape, s) for s in w.get("shapes") or [])
+
     def _remember(self, i: int, shape: str = "", spot=None) -> None:
         """Keep a word's shape and spot (up to 4 each), so its greyed picture is known by them."""
         w = self.words[i]
@@ -420,7 +502,9 @@ class Vocabulary:
         not look like, or that stood elsewhere in a title bar's row, is no answer (``_fits``): a greyed maximise was
         ``"minimise"?`` by print; its shape and place then say what it is."""
         found = self.find(dh, fp, sd)
-        if found is not None and found[1] > 0 and not self._fits(found[0], shape, spot):
+        if found is not None and found[1] > 0 and not (
+                self._fits(found[0], shape, spot)
+                and (self._looks(found[0], shape) or (not plain(dh, sd) and dh in self.words[found[0]]["dh"]))):
             found = None
         if found is None:
             tied = self._by_shape(shape, spot)
@@ -532,24 +616,48 @@ class Vocabulary:
 
     def learn(self, name: str, dh: str, fp: str | None, source: str = "told", kind: str = "icon",
               sd: float = 99.0, shape: str = "", spot=None) -> bool:
-        """A name from her (told) or her sight (vlm). False when the name is not plain (``clean_name``)."""
+        """A name from her (told) or her sight (vlm). False when the name is not plain (``clean_name``) or not
+        kept. 12-14 (live trial): her sight's name is a guess (tentative), kept with the picture's shape and spot;
+        over a click's effect it is sure only when the two agree (``verdict``), and a click's effect is kept over
+        a guess that disagrees with it. Her sight's word is not kept for a picture unlike those it already names
+        (``_unlike``)."""
         name = clean_name(name)
         if name is None or (plain(dh, sd) and not fp):
+            return False
+        guess = source == "vlm"
+        if guess and self._unlike(name, shape):
             return False
         found = self.find(dh, fp, sd)
         if found is not None and found[1] <= SAME:
             w = self.words[found[0]]
             if rank(source) < rank(w.get("source", "")):
                 return False
-            w.update(name=name, source=source, tentative=False, varies=False, last=self.today())
+            if guess and w.get("source") == "did":
+                if verdict(name, w.get("name", "")) != "agree":
+                    return False   # what her own click did outweighs a guess that says otherwise
+                w.update(name=name, source=source, tentative=False, varies=False, last=self.today(), proved="did")
+            elif guess and w.get("source") == "vlm" and w.get("name") == name:
+                pass               # asked again and said the same: still only her sight's word
+            else:
+                w.update(name=name, source=source, tentative=guess, varies=False, last=self.today())
+                w.pop("proved", None)
             self._add_picture(found[0], dh, fp, sd)
             self._remember(found[0], shape, spot)
         elif not fp:
             return False   # 12-13 (review): a new word needs a print, or it could never be found again
         else:
-            self._new(name, source, kind, dh, fp, sd, tentative=False, shape=shape, spot=spot)
+            self._new(name, source, kind, dh, fp, sd, tentative=guess, shape=shape, spot=spot)
         self.dirty = True
         return True
+
+    def _unlike(self, name: str, shape: str) -> bool:
+        """12-14 (live trial): does a word of this name already stand for pictures that do not look like this one?
+        Her sight called a 6x6 hollow square (maximise) "minimize" after a 6x2 line (minimise): two drawings, one
+        name, and at least one of them wrong."""
+        if not shape:
+            return False
+        kept = [s for w in self.words if w.get("name") == name for s in w.get("shapes") or []]
+        return bool(kept) and not any(same_look(shape, s) for s in kept)
 
     def saw_label(self, dh: str, fp: str | None, label: str, sd: float = 99.0, shape: str = "", spot=None) -> None:
         """An icon beside a word: the word names the icon, unless the same picture has stood beside others (then
@@ -568,10 +676,11 @@ class Vocabulary:
             self.dirty = True
             return
         w = self.words[found[0]]
-        if w.get("source") in ("told", "vlm"):
+        if w.get("source") == "told" or (w.get("source") == "vlm" and not w.get("tentative")):
             return
-        if w.get("source") == "did":
+        if w.get("source") in ("did", "vlm"):   # 12-14 (live trial): a label settles her sight's guess too
             w.update(name=name, source="label", tentative=False)
+            w.pop("proved", None)
             self.dirty = True
         elif w.get("name") != name:
             self.mark_mixed(dh, fp, sd)
@@ -593,6 +702,20 @@ class Vocabulary:
             self.dirty = True
             return
         w = self.words[found[0]]
+        if w.get("source") == "vlm" and w.get("tentative"):
+            # 12-14 (live trial): her own click tests her sight's guess: an effect that agrees makes it sure, one
+            # that says otherwise clears it (the effect is then the tentative word), and any other leaves it
+            said = verdict(w.get("name", ""), name)
+            if said == "agree":
+                w.update(tentative=False, proved="did", last=self.today())
+                self._remember(found[0], shape, spot)
+                self.dirty = True
+            elif said == "against":
+                w.update(name=name, source="did", tentative=True, last=self.today())
+                w.pop("proved", None)
+                self._remember(found[0], shape, spot)
+                self.dirty = True
+            return
         if w.get("source") != "did":
             return
         if w.get("name") == name:
