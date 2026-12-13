@@ -256,6 +256,7 @@ def run() -> int:
     if app.drives is not None:  # 12-10: the long run's pace, not the tests'; 12-13: by group (settings.PACES)
         if settings.DRIVES_LANES >= 2:  # 12-13: a background lane next to the foreground one (drives.lanes)
             app.drives.enable_lanes()
+        app.drives.desktop_on = settings.DESKTOP  # M39: using the VM's desktop, in the daemon only
         _pace(app, "local" if settings.is_local_url(settings.MODEL_URL) else "remote")
     daemon = Daemon(app)
     daemon.yielder = _standby(app) if not settings.is_local_url(settings.MODEL_URL) else _yielder(app)

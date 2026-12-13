@@ -315,6 +315,8 @@ def recent_life(lifelog: Path, count: int = 15) -> str:
         kind, data = entry.get("kind"), entry.get("data") or {}
         what = {"read": lambda d: f"read «{d.get('title')}»",
                 "made": lambda d: f"wrote a program «{d.get('what')}» ({'ran' if d.get('ok') else 'failed'})",
+                "desktop": lambda d: f"used the computer ({d.get('kind')}, level {d.get('level')}): "
+                                     f"{'done' if d.get('good') else 'not done'}",
                 "played": lambda d: f"played {d.get('game')}" + (f" «{d.get('title')}»" if d.get("title") else ""),
                 "quizzed": lambda d: f"quizzed itself on «{d.get('title')}»: {'right' if d.get('right') else 'wrong'}",
                 "wrote": lambda d: f"wrote a {d.get('kind')} «{d.get('title')}»",

@@ -45,6 +45,7 @@ from typing import Callable
 
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
+from .desktop import DesktopMixin
 from .exam import ExamMixin
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .knowing import KnowingMixin
@@ -87,7 +88,7 @@ PACES = {
     "light": ("reading_every", "quiz_every"),
     "senses": ("look_every", "listen_every", "watch_every", "draw_every", "compose_every", "tend_every",
                "experiment_every"),
-    "steady": ("play_cooldown", "making_cooldown", "muse_every"),
+    "steady": ("play_cooldown", "making_cooldown", "muse_every", "desktop_every"),  # M39: the desktop uses the VM
 }
 
 
@@ -165,7 +166,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
              SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
-             ExamMixin, AbstractComponent):
+             ExamMixin, DesktopMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -206,7 +207,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
                       "talk": [], "subconscious": None,
                       # M31: what waits for the knowledge map; what it is looking at (for the dashboard)
-                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": [], "watching": None}
+                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": [], "watching": None,
+                      # M39: using the computer (its ladder, and what it is doing now, for the dashboard)
+                      "desktop": None}
         self._load()
         self.needs: dict = {}
         self.mood: dict = {}
@@ -489,6 +492,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             ("watch", self.should_watch, self.watch_something),  # M35, only with AETHER_VIDEO=1
             ("reading", self.should_read, self.read_something),
             ("play", self.should_play, self.play_something),
+            ("desktop", self.should_desktop, self.use_the_computer),  # M39, only with AETHER_DESKTOP=1 (daemon)
             ("exam", self.should_exam, lambda: self.sit_exam() or True),  # M36: the same paper every day
             ("experiment", self.should_experiment, self.experiment),  # M31: when nothing else is due
         ]
@@ -675,7 +679,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                 "goals": [{k: g.get(k) for k in ("id", "text", "why", "status", "result")}
                           | {"steps": [{k: s.get(k) for k in ("kind", "text", "status", "result")}
                                        for s in g["steps"]]} for g in self.inner["goals"][-6:]],
-                "last_action": dict(self.inner["last_action"])})
+                "last_action": dict(self.inner["last_action"]),
+                # M39: its ladder at the computer, and the task under way if there is one
+                "desktop": {k: (self.inner.get("desktop") or {}).get(k) for k in ("level", "won", "tries", "now")}})
         if name == "Drives.Sleep":
             if not self.asleep():
                 self.fall_asleep()

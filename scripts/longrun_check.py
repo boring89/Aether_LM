@@ -146,12 +146,14 @@ def main() -> int:
         puzzle, chess, story = play.get("puzzle") or {}, play.get("chess_record") or {}, play.get("story") or {}
         quiz = inner.get("quiz") or {}
         makes = inner.get("makes") or []
+        desk = inner.get("desktop") or {}  # M39: using the computer
         lines.append(
             f"- activity: programs {sum(1 for m in makes if m.get('ok'))}/{len(makes)} ran; "
             f"puzzles {puzzle.get('won', 0)} right {puzzle.get('lost', 0)} wrong (level {puzzle.get('level', 1)}); "
             f"chess {chess.get('won', 0)}-{chess.get('lost', 0)}-{chess.get('drawn', 0)} (engine {chess.get('skill', 0)}); "
             f"story {story.get('game', '-')} x{story.get('sessions', 0)}; "
             f"quiz {quiz.get('right', 0)}/{quiz.get('asked', 0)} remembered; "
+            f"desktop {desk.get('won', 0)}/{desk.get('tries', 0)} (level {desk.get('level', 1)}); "
             f"writings {len(inner.get('writings') or [])}; shelves {len(inner.get('shelves') or {})}")
         exams = inner.get("exams") or []  # M36: the same paper every day
         if exams:

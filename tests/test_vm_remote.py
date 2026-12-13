@@ -372,9 +372,11 @@ class SelectingVMTest(Base):
         self.assertEqual(caught.exception.code, "WRONG_HOST")
 
 
-CAPABILITIES = {  # as before 12-13: moving the VM must not change what may be asked of it, or at what risk
+CAPABILITIES = {  # as before 12-13, plus M39's VM.Desktop: moving the VM must not change what may be asked of it,
+    # or at what risk
     "VM.Snapshot": Risk.MEDIUM, "VM.Snapshots": Risk.LOW, "VM.Restore": Risk.HIGH, "VM.Checkpoint": Risk.LOW,
     "VM.Status": Risk.LOW, "VM.Run": Risk.MEDIUM, "VM.Story": Risk.LOW, "VM.Chess": Risk.LOW,
+    "VM.Desktop": Risk.MEDIUM,
 }
 
 

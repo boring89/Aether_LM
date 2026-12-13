@@ -19,6 +19,7 @@ from pathlib import Path
 from ..core import AbstractComponent, ComponentError, Result, Schema
 from ..security import Risk
 from .backend import VMBackend
+from .desktop import ACTIONS as DESK_ACTIONS, APPS as DESK_APPS, Desk, Reader, Refused
 from .machine import VirtualMachine, VMError
 
 STATUS = "VM.Current.Status"
@@ -34,7 +35,7 @@ class VMComponent(AbstractComponent):
     def __init__(self, vm: VMBackend, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
                  boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),),
                  fresh_from: VirtualMachine | None = None, on_demand: bool = False,
-                 idle_stop_after: float = 600.0):
+                 idle_stop_after: float = 600.0, reader: Reader | None = None):
         """``open_apps``: (app, world file) pairs opened after each boot, so the world has something to work in.
 
         ``fresh_from``: boot every time from a new APFS clone of that VM's disk (M30). The workshop needs
@@ -44,7 +45,10 @@ class VMComponent(AbstractComponent):
 
         ``on_demand``: boot only when a request needs the VM, and shut it down after ``idle_stop_after``
         seconds without one (M30). The workshop is used a few minutes every few hours, and the long run
-        showed that a VM idling all day takes memory the model needs, so that both slow down."""
+        showed that a VM idling all day takes memory the model needs, so that both slow down.
+
+        ``reader``: how ``VM.Desktop`` reads a screen, PNG bytes and size to OCR lines (M39; on-device OCR by
+        default, a fake in tests)."""
         super().__init__()
         self.fresh_from = fresh_from
         self.open_apps = open_apps
@@ -62,6 +66,8 @@ class VMComponent(AbstractComponent):
         self._up = False  # the VM is meant to be running (else, on demand, it is resting)
         self._last_used = time.monotonic()
         self.boots = 0
+        self.desk = Desk(reader)  # M39: the desktop as VM.Desktop uses it, reset at every boot
+        self._programs_boot: int | None = None  # the boot in which a program last ran (VM.Run)
 
     def define(self, dmz):
         dmz.current(STATUS, Schema(dict), "State, uptime and snapshots of the virtual machine")
@@ -95,6 +101,22 @@ class VMComponent(AbstractComponent):
                          description="Instead of playing: a strong engine's score and best move for the "
                                      "last N positions of the game")),
             "Chess against Stockfish in the VM: the board, the legal moves, and the engine's reply", Risk.LOW)
+        # M39 (12-13): MEDIUM like VM.Run and the HAL's input capabilities: it changes things in the VM, which a
+        # fresh boot undoes. There is no x or y: a click names text that OCR finds on the screen.
+        dmz.capability("VM.Desktop", Schema.struct(
+            action=Schema(str, choices=DESK_ACTIONS, description="open, look, key, type, click, read or close"),
+            app=Schema(str, choices=DESK_APPS, optional=True, description="open: mousepad or xterm"),
+            file=Schema(str, optional=True, description="open: the file mousepad opens, desk/<name>.txt"),
+            seed=Schema(dict, optional=True, description="open: files to put in place first, path -> text"),
+            key=Schema(str, optional=True, description="key: Enter, Backspace, Tab, Escape, Ctrl+A/N/Q/S or "
+                                                       "one character"),
+            text=Schema(str, optional=True, description="type: the text (\\n presses Enter); click: the text "
+                                                        "to click, as the screen shows it"),
+            occurrence=Schema(int, minimum=1, maximum=9, optional=True, description="click: which place it is "
+                                                                                     "shown, 1 = first"),
+            path=Schema(str, optional=True, description="read: desk/<name>.txt")),
+            "Use the VM's desktop like a person: open mousepad or xterm, look (the screen's text, read by OCR), "
+            "press a key, type, click on text the screen shows, read a file back", Risk.MEDIUM)
 
     boot_retry_after = 120.0  # a boot reaches the agent in about 5 s (12-11); one this late is hung
 
@@ -119,6 +141,8 @@ class VMComponent(AbstractComponent):
                 self.vm.stop()
         self.booted_at = time.time()
         self.boots += 1
+        self.desk.reset(self.boots)
+        self.desk.opened.update(app for app, _ in self.open_apps)  # M39: so a terminal waits for a fresh desktop
         self._open_apps()
 
     def _keep_console(self, exc: Exception) -> None:
@@ -335,8 +359,50 @@ class VMComponent(AbstractComponent):
                 self.vm.call("fs.write", path=f"{WORKSHOP}/{other}",
                              data=base64.b64encode(str(source).encode()).decode("ascii"))
         self.vm.call("fs.write", path=f"{WORKSHOP}/{name}", data=base64.b64encode(code.encode()).decode("ascii"))
+        self._programs_boot = self.boots  # M39: a program may have written anywhere aether can, so no terminal now
         value = self.vm.call("py.run", path=f"{WORKSHOP}/{name}")
         return Result.completed(source=self.name, message=f"ran {name}: exit {value.get('code')}", value=value)
+
+    def _desktop(self, params) -> Result:
+        """M39: one action on the desktop (``vm/desktop.py``). Only ``open`` boots the VM: the workshop's disk is
+        fresh at every boot, so any other action on a VM that has stopped meanwhile would act on, or read from,
+        a desktop that is gone (``DESKTOP_GONE``); booting for it would only hold up play and making."""
+        action = params["action"]
+        try:
+            if action == "open":
+                if params.get("app") not in DESK_APPS:
+                    return self.reject("INVALID_PARAMS", f"app must be one of {', '.join(DESK_APPS)}")
+                self._ensure_up()
+                if self.desk.boots != self.boots:
+                    self.desk.reset(self.boots)
+                if self.desk.needs_fresh(params.get("app"), self._programs_boot == self.boots):
+                    self._fresh_desktop()
+            else:
+                self._last_used = time.monotonic()
+                if not self.vm.alive():
+                    if action == "close":
+                        return Result.completed(source=self.name, value={"boots": self.boots})
+                    return self.reject("DESKTOP_GONE", "the VM stopped since the desktop was opened; open it again")
+                if self.desk.boots != self.boots:
+                    self.desk.reset(self.boots)
+            value = self.desk.serve(self.vm, action, params)
+        except Refused as exc:
+            return self.reject(exc.code, str(exc))
+        finally:
+            self._last_used = time.monotonic()
+        value["boots"] = self.boots
+        return Result.completed(source=self.name, value=value)
+
+    def _fresh_desktop(self) -> None:
+        """A terminal only on a desktop where nothing else ran in this boot (a program or a save dialog could have
+        left a ~/.bashrc for its shell), and nothing after one: boot the workshop afresh. A VM that is not booted
+        from a fresh disk cannot be made fresh, so there it is refused."""
+        if not (self.on_demand and self.fresh_from is not None):
+            raise Refused("NOT_ALLOWED", "the terminal needs a fresh desktop, and this VM is not booted fresh")
+        self.log.info("a fresh desktop for VM.Desktop: booting the workshop again")
+        self.vm.stop()
+        self._up = False
+        self._ensure_up()
 
     def on_request(self, name, params):
         try:
@@ -348,7 +414,8 @@ class VMComponent(AbstractComponent):
             # run showed these pass: reads that stall while the host is short of memory (12-09)
             self._recover(f"the guest's disk failed: {exc}")
             self._last_used = time.monotonic()
-            if not self.vm.alive() or name in ("VM.Restore", "VM.Snapshot", "VM.Checkpoint"):
+            # M39: never VM.Desktop again: after the reboot it would act on a fresh, empty desktop
+            if not self.vm.alive() or name in ("VM.Restore", "VM.Snapshot", "VM.Checkpoint", "VM.Desktop"):
                 return self._refuse(exc)
             try:
                 return self._serve(name, params)
@@ -397,6 +464,8 @@ class VMComponent(AbstractComponent):
             value = self.vm.call("chess.play", moves=[str(m) for m in params["moves"]],
                                  skill=params.get("skill", 0), engine=params.get("engine", True))
             return Result.completed(source=self.name, value=value)
+        if name == "VM.Desktop":
+            return self._desktop(params)
         if name == "VM.Checkpoint":
             return self._checkpoint(params["task_id"])
         if name == "VM.Restore":
@@ -406,6 +475,8 @@ class VMComponent(AbstractComponent):
             finally:
                 self._restoring = False
             self.booted_at = time.time()
+            self.desk.reset(self.boots)
+            self.desk.opened.add("restore")  # M39: an older disk may hold anything for a shell: no terminal on it
             if self.vm.alive():
                 self._open_apps()
             self._given_up = False
