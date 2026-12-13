@@ -348,6 +348,7 @@ OPS = {
     "fs.write": op_write,
     "fs.list": op_list,
     "fs.mkdir": op_mkdir,
+    "fs.sync": lambda: (os.sync(), {})[1],  # 12-13: before a snapshot, so it holds the latest writes
     "py.run": op_run,
     "if.games": op_games,
     "if.start": STORY.start,
