@@ -25,6 +25,16 @@ from aether.config.settings import DATA_DIR  # noqa: E402
 from aether.daemon import call as ask  # noqa: E402
 
 
+def _eyes_note() -> str:
+    """M40: the eyes' vocabulary, from eyes.json (written whole and atomically, so safe to read live)."""
+    try:
+        data = json.loads((DATA_DIR / "mind" / "eyes.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    known = sum(1 for w in data.get("words") or [] if w.get("name") and not w.get("tentative"))
+    return f"; eyes {known} known, {int(data.get('named_today') or 0)} named today"
+
+
 def run(*command: str) -> str:
     try:
         return subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.strip()
@@ -153,7 +163,7 @@ def main() -> int:
             f"chess {chess.get('won', 0)}-{chess.get('lost', 0)}-{chess.get('drawn', 0)} (engine {chess.get('skill', 0)}); "
             f"story {story.get('game', '-')} x{story.get('sessions', 0)}; "
             f"quiz {quiz.get('right', 0)}/{quiz.get('asked', 0)} remembered; "
-            f"desktop {desk.get('won', 0)}/{desk.get('tries', 0)} (level {desk.get('level', 1)}); "
+            f"desktop {desk.get('won', 0)}/{desk.get('tries', 0)} (level {desk.get('level', 1)}{_eyes_note()}); "
             f"writings {len(inner.get('writings') or [])}; shelves {len(inner.get('shelves') or {})}")
         exams = inner.get("exams") or []  # M36: the same paper every day
         if exams:

@@ -109,17 +109,23 @@ class VMComponent(AbstractComponent):
         if not self.desk_offered():
             return
         dmz.capability("VM.Desktop", Schema.struct(
-            action=Schema(str, choices=DESK_ACTIONS, description="open, look, key, type, click, read or close"),
+            action=Schema(str, choices=DESK_ACTIONS, description="open, look, key, type, click, read, close or name"),
             app=Schema(str, choices=DESK_APPS, optional=True, description="open: mousepad or xterm"),
             file=Schema(str, optional=True, description="open: the file mousepad opens, desk/<name>.txt"),
             seed=Schema(dict, optional=True, description="open: files to put in place first, path -> text"),
             key=Schema(str, optional=True, description="key: Enter, Backspace, Tab, Escape, Ctrl+A/N/Q/S or "
                                                        "one character"),
             text=Schema(str, optional=True, description="type: the text (\\n presses Enter); click: the text "
-                                                        "to click, as the screen shows it"),
+                                                        "to click, as the screen shows it; name: the word"),
             occurrence=Schema(int, minimum=1, maximum=9, optional=True, description="click: which place it is "
                                                                                      "shown, 1 = first"),
-            path=Schema(str, optional=True, description="read: desk/<name>.txt")),
+            path=Schema(str, optional=True, description="read: desk/<name>.txt"),
+            # M40 (12-13): the eyes number what is on the screen; a click or a name may point at one of them
+            element=Schema(int, minimum=1, maximum=60, optional=True,
+                           description="click or name: the number of a thing on a shown screen"),
+            scene=Schema(int, minimum=1, optional=True, description="click or name: the screen it was shown on"),
+            names=Schema(int, minimum=0, maximum=1, optional=True,
+                         description="open: 1 lets her sight name one icon while she is alone")),
             "Use the VM's desktop like a person: open mousepad or xterm, look (the screen's text, read by OCR), "
             "press a key, type, click on text the screen shows, read a file back", Risk.MEDIUM)
 

@@ -1,0 +1,33 @@
+{
+  "mousepad-save-as.png": {
+    "note": "M40 (12-13): the 26 elements of the Save As dialog, boxed by hand from the capture (x, y, w, h)",
+    "boxes": [
+      ["minimise", 975, 4, 12, 12],
+      ["maximise", 991, 4, 12, 12],
+      ["close", 1007, 4, 12, 12],
+      ["Name: label", 12, 40, 44, 13],
+      ["Name entry", 66, 30, 947, 34],
+      ["Home", 2, 83, 155, 25],
+      ["Desktop", 2, 121, 155, 25],
+      ["world (sidebar)", 2, 159, 155, 25],
+      ["Other Locations", 2, 206, 155, 25],
+      ["path back", 164, 80, 26, 34],
+      ["path root", 190, 80, 33, 34],
+      ["srv", 223, 80, 45, 34],
+      ["world (path)", 268, 80, 61, 34],
+      ["path forward", 329, 80, 26, 34],
+      ["Create Folder", 981, 80, 36, 34],
+      ["Name header", 158, 121, 692, 25],
+      ["Size header", 851, 121, 44, 25],
+      ["Type header", 895, 121, 50, 25],
+      ["Modified header", 945, 121, 78, 25],
+      ["desk", 158, 146, 865, 23],
+      ["games", 158, 169, 865, 23],
+      ["Encoding: label", 8, 686, 58, 14],
+      ["Default (UTF-8)", 76, 677, 181, 34],
+      ["Text Files", 916, 677, 101, 34],
+      ["Cancel", 841, 723, 86, 34],
+      ["Save", 931, 723, 86, 34]
+    ]
+  }
+}

@@ -55,7 +55,10 @@ class OutlookMixin:
         row(f"play ({kinds[play.get('turn', 0) % len(kinds)]})" if kinds else "play",
             last.get("play", 0.0) + self.play_cooldown, "" if kinds else "no games")
         # M39: using the computer
-        row(f"desktop (level {(self.inner.get('desktop') or {}).get('level', 1)})",
+        desk_eyes = (self.inner.get("desktop") or {}).get("eyes")  # M40: as the last VM.Desktop result said
+        eyes = ("" if not isinstance(desk_eyes, dict) else "; eyes cooling" if desk_eyes.get("cooling")
+                else f"; eyes on ({desk_eyes.get('known', 0)} known)" if desk_eyes.get("on") else "; eyes off")
+        row(f"desktop (level {(self.inner.get('desktop') or {}).get('level', 1)}{eyes})",
             last.get("desktop", 0.0) + self.desktop_every,
             "off" if not self.desktop_on else "" if self._can("VM.Desktop") else "no workshop")
         # making

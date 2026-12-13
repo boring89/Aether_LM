@@ -1,0 +1,902 @@
+// aether-eyes: the measuring half of Aether's general eyes (M40, 12-13), on-device, nothing leaves the machine.
+//
+//   aether-eyes parse <png> [--prev <png>] [--langs en-US,zh-Hant] [--edge auto|N] [--skip <file>] [--prints 16]
+//   aether-eyes diff <a.png> <b.png>
+//   aether-eyes crop <png> x y w h <out.png> [--pad 12] [--side 128]
+//   aether-eyes dist <png> x y w h x y w h
+//
+// It only MEASURES; Python (aether.perception.eyes) interprets. One parse is one process and one pass over a
+// frame of any kind (a GTK desktop, a board game, a map), with nothing specific to a toolkit:
+//
+// - an edge map (largest channel difference to a neighbour above a threshold, marked on both sides);
+// - "edges": 8-connected components of edge pixels (glyphs, icons, outlines, arrows);
+// - "flats": 4-connected regions of non-edge pixels (buttons, fields, panels, board squares, pieces), with
+//   their mean fill and the colour of the ring just outside (a border, or the background);
+// - "rules": long straight runs (separators, splits, borders) and "rects" closed from adjacent pairs of them;
+// - OCR (Vision, .accurate, as M39 reads), run concurrently with the pixel work, with word boxes tightened to
+//   their ink and each word's contrast against its own background;
+// - "cands": compact non-text blobs, each with a 64-bit dHash and (for at most --prints of them, skipping the
+//   dHashes listed in --skip) a Vision feature print as float16, base64;
+// - "diff" against --prev: changed pixels grouped into boxes, and a translation when much of it moved.
+//
+// Coordinates are pixels, origin top-left. Output is one JSON object on stdout; errors go to stderr, exit 1.
+// The pixel loops use raw pointers: with Swift arrays the edge map alone took 20 ms instead of ~1.5 ms.
+
+import CoreGraphics
+import Foundation
+import ImageIO
+import Vision
+
+let VERSION = 1
+let MAX_EDGES = 400, MAX_FLATS = 300, MAX_RULES = 120, MAX_CANDS = 64, MAX_RECTS = 120
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
+    exit(1)
+}
+
+func emit(_ object: Any) {
+    let data = try! JSONSerialization.data(withJSONObject: object, options: [])
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+}
+
+func msNow() -> Double { CFAbsoluteTimeGetCurrent() * 1000 }
+
+@inline(__always) func luma(_ r: Int, _ g: Int, _ b: Int) -> Int { (299 * r + 587 * g + 114 * b) / 1000 }
+
+// ---------------------------------------------------------------- the frame as RGBA bytes
+
+final class Bitmap {
+    let w: Int, h: Int
+    let px: UnsafeMutablePointer<UInt8>
+    let image: CGImage
+
+    // ImageIO, not NSImage: a faster start, and a PNG's pHYs (DPI) chunk cannot rescale the image
+    init?(path: String) {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        self.image = image
+        w = image.width; h = image.height
+        px = .allocate(capacity: max(1, w * h * 4))
+        px.initialize(repeating: 0, count: max(1, w * h * 4))
+        let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(data: px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+
+    deinit { px.deallocate() }
+
+    @inline(__always) func rgb(_ i: Int) -> (Int, Int, Int) { (Int(px[i * 4]), Int(px[i * 4 + 1]), Int(px[i * 4 + 2])) }
+}
+
+func load(_ path: String) -> Bitmap {
+    guard let bitmap = Bitmap(path: path) else { fail("cannot read \(path)") }
+    return bitmap
+}
+
+// ---------------------------------------------------------------- the edge map
+
+// bits: 1 horizontal-gradient edge, 2 vertical-gradient edge (threshold t); 4 and 8 the same at the rule
+// threshold (half of t), for faint separators. 12-13: marked on ONE side only (the pixel left of or above the
+// change): marked on both, a window's buttons 1 px under the title bar's highlight joined the frame's outline.
+// So an outline's box starts 1 px early (left, top) and a flat region's ends 1 px early (right, bottom);
+// both are corrected where they are emitted.
+func edgeThreshold(_ bm: Bitmap, _ asked: String) -> Int {
+    if let fixed = Int(asked) { return max(4, fixed) }
+    // auto: 24 on flat UI; on a noisy or textured frame (photos, games) 3x the median gradient
+    var hist = [Int](repeating: 0, count: 256)
+    var n = 0
+    let p = bm.px, w = bm.w
+    var y = 0
+    while y < bm.h - 1 {
+        var x = 0
+        while x < w - 1 {
+            let i = (y * w + x) * 4, j = i + 4, k = i + w * 4
+            let dh = max(abs(Int(p[i]) - Int(p[j])), abs(Int(p[i + 1]) - Int(p[j + 1])), abs(Int(p[i + 2]) - Int(p[j + 2])))
+            let dv = max(abs(Int(p[i]) - Int(p[k])), abs(Int(p[i + 1]) - Int(p[k + 1])), abs(Int(p[i + 2]) - Int(p[k + 2])))
+            hist[max(dh, dv)] += 1
+            n += 1
+            x += 2
+        }
+        y += 2
+    }
+    var seen = 0, median = 0
+    for v in 0..<256 { seen += hist[v]; if seen * 2 >= n { median = v; break } }
+    return median > 8 ? min(96, 3 * median) : 24
+}
+
+func edgeMap(_ bm: Bitmap, _ t: Int) -> UnsafeMutablePointer<UInt8> {
+    let w = bm.w, h = bm.h, p = bm.px
+    let tr = max(6, t / 2)
+    let e = UnsafeMutablePointer<UInt8>.allocate(capacity: w * h)
+    e.initialize(repeating: 0, count: w * h)
+    for y in 0..<h {
+        let row = y * w
+        for x in 0..<(w - 1) {
+            let i = (row + x) * 4, j = i + 4
+            let d = max(abs(Int(p[i]) - Int(p[j])), abs(Int(p[i + 1]) - Int(p[j + 1])), abs(Int(p[i + 2]) - Int(p[j + 2])))
+            if d > tr {
+                let bits: UInt8 = d > t ? 5 : 4
+                e[row + x] |= bits
+            }
+        }
+    }
+    for y in 0..<(h - 1) {
+        let row = y * w
+        for x in 0..<w {
+            let i = (row + x) * 4, j = i + w * 4
+            let d = max(abs(Int(p[i]) - Int(p[j])), abs(Int(p[i + 1]) - Int(p[j + 1])), abs(Int(p[i + 2]) - Int(p[j + 2])))
+            if d > tr {
+                let bits: UInt8 = d > t ? 10 : 8
+                e[row + x] |= bits
+            }
+        }
+    }
+    return e
+}
+
+// ---------------------------------------------------------------- connected components (two-pass union-find)
+
+final class Labels {
+    let labels: UnsafeMutablePointer<Int32>   // 0 = none, else 1 + component index after compaction
+    var count = 0
+    let size: Int
+
+    init(size: Int) {
+        self.size = size
+        labels = .allocate(capacity: size)
+        labels.initialize(repeating: 0, count: size)
+    }
+
+    deinit { labels.deallocate() }
+}
+
+@inline(__always) func find(_ parent: UnsafeMutablePointer<Int32>, _ x: Int32) -> Int32 {
+    var x = x
+    while parent[Int(x)] != x {
+        parent[Int(x)] = parent[Int(parent[Int(x)])]
+        x = parent[Int(x)]
+    }
+    return x
+}
+
+@inline(__always) func union(_ parent: UnsafeMutablePointer<Int32>, _ a: Int32, _ b: Int32) -> Int32 {
+    let ra = find(parent, a), rb = find(parent, b)
+    if ra == rb { return ra }
+    if ra < rb { parent[Int(rb)] = ra; return ra }
+    parent[Int(ra)] = rb
+    return rb
+}
+
+// edge pixels 8-connected (eight: true) or non-edge pixels 4-connected
+func components(_ e: UnsafeMutablePointer<UInt8>, _ w: Int, _ h: Int, edges: Bool) -> Labels {
+    let out = Labels(size: w * h)
+    let lab = out.labels
+    let parent = UnsafeMutablePointer<Int32>.allocate(capacity: w * h + 1)
+    defer { parent.deallocate() }
+    var next: Int32 = 1
+    for y in 0..<h {
+        let row = y * w
+        for x in 0..<w {
+            let i = row + x
+            let isEdge = e[i] & 3 != 0
+            if isEdge != edges { continue }
+            var l: Int32 = 0
+            if x > 0, lab[i - 1] != 0 { l = lab[i - 1] }
+            if y > 0 {
+                if lab[i - w] != 0 { l = l == 0 ? lab[i - w] : union(parent, l, lab[i - w]) }
+                if edges {
+                    if x > 0, lab[i - w - 1] != 0 { l = l == 0 ? lab[i - w - 1] : union(parent, l, lab[i - w - 1]) }
+                    if x < w - 1, lab[i - w + 1] != 0 { l = l == 0 ? lab[i - w + 1] : union(parent, l, lab[i - w + 1]) }
+                }
+            }
+            if l == 0 {
+                l = next
+                parent[Int(next)] = next
+                next += 1
+            }
+            lab[i] = l
+        }
+    }
+    // compact the roots to 1..count
+    let map = UnsafeMutablePointer<Int32>.allocate(capacity: Int(next))
+    defer { map.deallocate() }
+    map.initialize(repeating: 0, count: Int(next))
+    var count: Int32 = 0
+    for k in 1..<Int(next) {
+        let r = find(parent, Int32(k))
+        if map[Int(r)] == 0 { count += 1; map[Int(r)] = count }
+        map[k] = map[Int(r)]
+    }
+    for i in 0..<(w * h) where lab[i] != 0 { lab[i] = map[Int(lab[i])] }
+    out.count = Int(count)
+    return out
+}
+
+struct Box {
+    var x0 = Int.max, y0 = Int.max, x1 = -1, y1 = -1
+    @inline(__always) mutating func add(_ x: Int, _ y: Int) {
+        if x < x0 { x0 = x }; if x > x1 { x1 = x }; if y < y0 { y0 = y }; if y > y1 { y1 = y }
+    }
+    var w: Int { x1 - x0 + 1 }
+    var h: Int { y1 - y0 + 1 }
+    func contains(_ x: Double, _ y: Double) -> Bool { x >= Double(x0) && x <= Double(x1) + 1 && y >= Double(y0) && y <= Double(y1) + 1 }
+    func json() -> [String: Any] { ["x": x0, "y": y0, "w": w, "h": h] }
+}
+
+struct Blob {   // an edge component
+    var box = Box()
+    var px = 0
+    var lo = (999, 0, 0, 0), hi = (-1, 0, 0, 0), ch = (-1, 0, 0, 0)  // (luma or chroma, r, g, b)
+    var text = false
+    var around: Int32 = 0   // the flat region just left of it: glyphs of one line share it, icons in buttons do not
+}
+
+struct Region {  // a flat region
+    var box = Box()
+    var area = 0
+    var r = 0, g = 0, b = 0
+}
+
+func blobs(_ bm: Bitmap, _ lab: Labels) -> [Blob] {
+    var out = [Blob](repeating: Blob(), count: lab.count)
+    out.withUnsafeMutableBufferPointer { o in
+        for y in 0..<bm.h {
+            for x in 0..<bm.w {
+                let i = y * bm.w + x
+                let l = Int(lab.labels[i])
+                if l == 0 { continue }
+                let (r, g, b) = bm.rgb(i)
+                let k = l - 1
+                o[k].box.add(x, y)
+                o[k].px += 1
+                let lu = luma(r, g, b), c = max(r, g, b) - min(r, g, b)
+                if lu < o[k].lo.0 { o[k].lo = (lu, r, g, b) }
+                if lu > o[k].hi.0 { o[k].hi = (lu, r, g, b) }
+                if c > o[k].ch.0 { o[k].ch = (c, r, g, b) }
+            }
+        }
+        // one-sided marks: the outline's left and top marks lie on the pixel before the change
+        for k in 0..<o.count {
+            if o[k].box.x0 < o[k].box.x1 { o[k].box.x0 += 1 }
+            if o[k].box.y0 < o[k].box.y1 { o[k].box.y0 += 1 }
+        }
+    }
+    return out
+}
+
+// 12-13: how an outline fills its box, row by row (from its first to its last pixel in each row): about 1 for a
+// square, pi/4 for a disc, 1/2 for a triangle, and the same at 25/50/75% of the rows and columns. A thin gap in
+// an outline lets the flat inside leak into the background, so the flat's own fill ratio is lost; this is not.
+func outlineFill(_ lab: Labels, _ w: Int, _ k: Int, _ b: Box) -> (Double, [Double], [Double]) {
+    let x0 = max(0, b.x0 - 1), y0 = max(0, b.y0 - 1), bw = b.x1 - x0 + 1, bh = b.y1 - y0 + 1
+    var rowLo = [Int](repeating: Int.max, count: bh), rowHi = [Int](repeating: -1, count: bh)
+    var colLo = [Int](repeating: Int.max, count: bw), colHi = [Int](repeating: -1, count: bw)
+    let want = Int32(k + 1)
+    for y in 0..<bh {
+        let base = (y0 + y) * w + x0
+        for x in 0..<bw where lab.labels[base + x] == want {
+            if x < rowLo[y] { rowLo[y] = x }
+            if x > rowHi[y] { rowHi[y] = x }
+            if y < colLo[x] { colLo[x] = y }
+            if y > colHi[x] { colHi[x] = y }
+        }
+    }
+    var filled = 0
+    for y in 0..<bh where rowHi[y] >= 0 { filled += rowHi[y] - rowLo[y] + 1 }
+    func at(_ lo: [Int], _ hi: [Int], _ f: Double, _ span: Int) -> Double {
+        let i = min(lo.count - 1, Int(Double(lo.count) * f))
+        return hi[i] < 0 ? 0 : (Double(hi[i] - lo[i] + 1) / Double(span) * 100).rounded() / 100
+    }
+    let fr = (Double(filled) / Double(bw * bh) * 1000).rounded() / 1000
+    return (fr, [0.25, 0.5, 0.75].map { at(rowLo, rowHi, $0, bw) }, [0.25, 0.5, 0.75].map { at(colLo, colHi, $0, bh) })
+}
+
+func regions(_ bm: Bitmap, _ lab: Labels) -> [Region] {
+    var out = [Region](repeating: Region(), count: lab.count)
+    out.withUnsafeMutableBufferPointer { o in
+        for y in 0..<bm.h {
+            for x in 0..<bm.w {
+                let i = y * bm.w + x
+                let l = Int(lab.labels[i])
+                if l == 0 { continue }
+                let k = l - 1
+                o[k].box.add(x, y)
+                o[k].area += 1
+                o[k].r += Int(bm.px[i * 4]); o[k].g += Int(bm.px[i * 4 + 1]); o[k].b += Int(bm.px[i * 4 + 2])
+            }
+        }
+    }
+    return out
+}
+
+// the commonest colour (4 bits a channel) on the outline of a box, its mean, and the share it has
+func ringMode(_ bm: Bitmap, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> ([Int], Double)? {
+    if x0 < 0 || y0 < 0 || x1 >= bm.w || y1 >= bm.h || x1 <= x0 || y1 <= y0 { return nil }
+    var counts = [Int: (Int, Int, Int, Int)]()
+    var n = 0
+    func add(_ x: Int, _ y: Int) {
+        let (r, g, b) = bm.rgb(y * bm.w + x)
+        let key = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4)
+        let old = counts[key] ?? (0, 0, 0, 0)
+        counts[key] = (old.0 + 1, old.1 + r, old.2 + g, old.3 + b)
+        n += 1
+    }
+    for x in x0...x1 { add(x, y0); add(x, y1) }
+    if y1 - y0 > 1 { for y in (y0 + 1)...(y1 - 1) { add(x0, y); add(x1, y) } }
+    guard let best = counts.values.max(by: { $0.0 < $1.0 }), n > 0 else { return nil }
+    return ([best.1 / best.0, best.2 / best.0, best.3 / best.0], Double(best.0) / Double(n))
+}
+
+// a flat region as emitted: its box grown by 1 px right and down (the edge marks there are its own last
+// pixels), the border (the ring just outside, when 60% of it is one colour) and its width in rings (3 = the
+// surroundings, not a drawn border), and its shape profile: the share of its box's width it fills at 25, 50 and
+// 75% of the height, and of the height at 25, 50, 75% of the width (a triangle 0.25 0.5 0.75, a disc 0.87 1 0.87)
+struct FlatInfo { var box: Box; var border: [Int]?; var width: Int; var rows: [Double]; var cols: [Double] }
+
+func flatInfo(_ bm: Bitmap, _ lab: Labels, _ index: Int, _ r: Region) -> FlatInfo {
+    var g = r.box
+    g.x1 = min(bm.w - 1, g.x1 + 1); g.y1 = min(bm.h - 1, g.y1 + 1)
+    var border: [Int]? = nil
+    var width = 0
+    if let (c1, s1) = ringMode(bm, g.x0 - 1, g.y0 - 1, g.x1 + 1, g.y1 + 1), s1 >= 0.6 {
+        border = c1
+        width = 1
+        for k in 2...3 {
+            guard let (ck, sk) = ringMode(bm, g.x0 - k, g.y0 - k, g.x1 + k, g.y1 + k), sk >= 0.6,
+                  zip(ck, c1).map({ abs($0 - $1) }).max()! <= 24 else { break }
+            width = k
+        }
+    }
+    let label = Int32(index + 1)
+    var rows: [Double] = [], cols: [Double] = []
+    for q in [0.25, 0.5, 0.75] {
+        let y = r.box.y0 + Int(Double(r.box.h - 1) * q), x = r.box.x0 + Int(Double(r.box.w - 1) * q)
+        var n = 0
+        for xx in r.box.x0...r.box.x1 where lab.labels[y * bm.w + xx] == label { n += 1 }
+        rows.append((Double(n) / Double(r.box.w) * 100).rounded() / 100)
+        n = 0
+        for yy in r.box.y0...r.box.y1 where lab.labels[yy * bm.w + x] == label { n += 1 }
+        cols.append((Double(n) / Double(r.box.h) * 100).rounded() / 100)
+    }
+    return FlatInfo(box: g, border: border, width: width, rows: rows, cols: cols)
+}
+
+// ---------------------------------------------------------------- rules and rects
+
+struct Rule { var horizontal: Bool; var pos: Int; var start: Int; var len: Int; var thick: Int }
+
+func findRules(_ e: UnsafeMutablePointer<UInt8>, _ w: Int, _ h: Int) -> [Rule] {
+    let minimum = 40
+    var done: [Rule] = []
+    // horizontal: runs of the vertical-gradient bit (8) along rows, stacked rows merged
+    func scan(_ horizontal: Bool) {
+        let outer = horizontal ? h : w, inner = horizontal ? w : h
+        let bit: UInt8 = horizontal ? 8 : 4
+        var open: [(start: Int, end: Int, first: Int, last: Int)] = []
+        for o in 0..<outer {
+            var runs: [(Int, Int)] = []
+            var s = -1
+            for k in 0...inner {
+                let on = k < inner && e[horizontal ? o * w + k : k * w + o] & bit != 0
+                if on && s < 0 { s = k }
+                if !on && s >= 0 { if k - s >= minimum { runs.append((s, k - 1)) }; s = -1 }
+            }
+            var still: [(start: Int, end: Int, first: Int, last: Int)] = []
+            var used = [Bool](repeating: false, count: runs.count)
+            for r in open {
+                var merged = false
+                for (j, run) in runs.enumerated() where !used[j] {
+                    let overlap = min(r.end, run.1) - max(r.start, run.0) + 1
+                    let shorter = min(r.end - r.start, run.1 - run.0) + 1
+                    if overlap * 5 >= shorter * 4 && o - r.first < 4 {
+                        still.append((min(r.start, run.0), max(r.end, run.1), r.first, o))
+                        used[j] = true
+                        merged = true
+                        break
+                    }
+                }
+                if !merged {
+                    done.append(Rule(horizontal: horizontal, pos: (r.first + r.last) / 2, start: r.start,
+                                     len: r.end - r.start + 1, thick: r.last - r.first + 1))
+                }
+            }
+            for (j, run) in runs.enumerated() where !used[j] { still.append((run.0, run.1, o, o)) }
+            open = still
+        }
+        for r in open {
+            done.append(Rule(horizontal: horizontal, pos: (r.first + r.last) / 2, start: r.start,
+                             len: r.end - r.start + 1, thick: r.last - r.first + 1))
+        }
+    }
+    scan(true)
+    scan(false)
+    return done
+}
+
+// a rect closes between two ADJACENT parallel rules whose ends align within 3 px
+func rects(_ all: [Rule]) -> [Box] {
+    var out: [Box] = []
+    for horizontal in [true, false] {
+        let rs = all.filter { $0.horizontal == horizontal }.sorted { $0.pos < $1.pos }
+        for (i, a) in rs.enumerated() {
+            for b in rs[(i + 1)...] {
+                if b.pos - a.pos < 6 { continue }
+                if abs(a.start - b.start) > 3 || abs(a.start + a.len - b.start - b.len) > 3 { continue }
+                // adjacent: no rule between them covering most of the same span
+                let between = rs.contains { c in
+                    c.pos > a.pos && c.pos < b.pos
+                        && min(c.start + c.len, a.start + a.len) - max(c.start, a.start) > a.len / 2
+                }
+                if between { break }
+                var box = Box()
+                if horizontal {
+                    box.add(min(a.start, b.start), a.pos); box.add(max(a.start + a.len, b.start + b.len) - 1, b.pos)
+                } else {
+                    box.add(a.pos, min(a.start, b.start)); box.add(b.pos, max(a.start + a.len, b.start + b.len) - 1)
+                }
+                out.append(box)
+                break
+            }
+        }
+    }
+    return out
+}
+
+// ---------------------------------------------------------------- text-like blobs, candidates, hashes, prints
+
+// glyphs (or whole words, whose letters touch) of a line of text: blobs of similar height, overlapping
+// vertically, at most 1.5 heights apart, alike in colour; three or more such in a row are text unless all of
+// one size (a row of window buttons, a toolbar)
+func markText(_ bs: inout [Blob]) {
+    let idx = bs.indices.filter { bs[$0].box.h >= 4 && bs[$0].box.h <= 40 && bs[$0].box.w <= 60 }
+        .sorted { bs[$0].box.x0 < bs[$1].box.x0 }
+    let parent = UnsafeMutablePointer<Int32>.allocate(capacity: idx.count + 1)
+    defer { parent.deallocate() }
+    for k in 0..<idx.count { parent[k] = Int32(k) }
+    for (ai, a) in idx.enumerated() {
+        let A = bs[a].box
+        let aColour = bs[a].ch.0 > 60
+        for bi in (ai + 1)..<idx.count {
+            let B = bs[idx[bi]].box
+            let gap = B.x0 - A.x1 - 1
+            if gap * 2 > max(A.h, B.h) * 3 { break }
+            let ratio = Double(A.h) / Double(B.h)
+            if ratio < 0.5 || ratio > 2.0 { continue }
+            if (bs[idx[bi]].ch.0 > 60) != aColour { continue }
+            if bs[a].around != bs[idx[bi]].around { continue }
+            let overlap = min(A.y1, B.y1) - max(A.y0, B.y0) + 1
+            if overlap * 5 < min(A.h, B.h) * 3 { continue }
+            if gap < -2 { continue }
+            _ = union(parent, Int32(ai), Int32(bi))
+        }
+    }
+    var groups = [Int32: [Int]]()
+    for k in 0..<idx.count { groups[find(parent, Int32(k)), default: []].append(idx[k]) }
+    for members in groups.values where members.count >= 3 {
+        let ws = members.map { bs[$0].box.w }, hs = members.map { bs[$0].box.h }
+        let uniform = ws.max()! - ws.min()! <= 1 && hs.max()! - hs.min()! <= 1
+        if !uniform { for m in members { bs[m].text = true } }
+    }
+}
+
+func dhash(_ bm: Bitmap, _ b: Box) -> (String, Double) {
+    var grey = [Double](repeating: 0, count: 72)
+    for r in 0..<8 {
+        for c in 0..<9 {
+            let xa = b.x0 + c * b.w / 9, xb = max(xa + 1, b.x0 + (c + 1) * b.w / 9)
+            let ya = b.y0 + r * b.h / 8, yb = max(ya + 1, b.y0 + (r + 1) * b.h / 8)
+            var s = 0, n = 0
+            for y in ya..<min(yb, bm.h) {
+                for x in xa..<min(xb, bm.w) {
+                    let (rr, gg, bb) = bm.rgb(y * bm.w + x)
+                    s += luma(rr, gg, bb); n += 1
+                }
+            }
+            grey[r * 9 + c] = n > 0 ? Double(s) / Double(n) : 0
+        }
+    }
+    var bits: UInt64 = 0
+    for r in 0..<8 { for c in 0..<8 { bits = bits << 1 | (grey[r * 9 + c] > grey[r * 9 + c + 1] ? 1 : 0) } }
+    let mean = grey.reduce(0, +) / 72
+    let sd = (grey.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / 72).squareRoot()
+    return (String(format: "%016llx", bits), sd)
+}
+
+func padded(_ bm: Bitmap, _ b: Box, _ pad: Int) -> CGRect {
+    let x0 = max(0, b.x0 - pad), y0 = max(0, b.y0 - pad)
+    let x1 = min(bm.w - 1, b.x1 + pad), y1 = min(bm.h - 1, b.y1 + pad)
+    return CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+}
+
+// a crop scaled so its longer side is `side` (nearest neighbour when `sharp`, for a model to look at)
+func scaled(_ bm: Bitmap, _ rect: CGRect, side: Int, sharp: Bool) -> CGImage? {
+    guard let crop = bm.image.cropping(to: rect) else { return nil }
+    let scale = Double(side) / Double(max(crop.width, crop.height))
+    let w = max(1, Int((Double(crop.width) * scale).rounded())), h = max(1, Int((Double(crop.height) * scale).rounded()))
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.interpolationQuality = sharp ? .none : .medium
+    ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage()
+}
+
+// the print recipe (pad 4, longer side 64) is part of eyes.json's "rev": prints of another recipe never compare
+let PRINT_PAD = 4, PRINT_SIDE = 64
+
+func featurePrint(_ bm: Bitmap, _ b: Box) -> VNFeaturePrintObservation? {
+    guard let image = scaled(bm, padded(bm, b, PRINT_PAD), side: PRINT_SIDE, sharp: false) else { return nil }
+    let request = VNGenerateImageFeaturePrintRequest()
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do { try handler.perform([request]) } catch { return nil }
+    return request.results?.first as? VNFeaturePrintObservation
+}
+
+func float16(_ print: VNFeaturePrintObservation) -> String {
+    var halves: [Float16] = []
+    print.data.withUnsafeBytes { raw in
+        if print.elementType == .double {
+            halves = raw.bindMemory(to: Double.self).map { Float16(Float($0)) }
+        } else {
+            halves = raw.bindMemory(to: Float.self).map { Float16($0) }
+        }
+    }
+    let bytes = halves.withUnsafeBufferPointer { Data(buffer: $0) }  // little-endian on Apple silicon and Intel
+    return bytes.base64EncodedString()
+}
+
+// ---------------------------------------------------------------- OCR
+
+struct Word { var text: String; var box: Box; var ink = 0 }
+struct Line { var text: String; var confidence: Double; var frac: [Double]; var words: [Word] }
+
+func recognise(_ image: CGImage, _ languages: [String], _ w: Int, _ h: Int) -> [Line] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    request.recognitionLanguages = languages
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do { try handler.perform([request]) } catch { return [] }
+    var out: [Line] = []
+    for observation in request.results ?? [] {
+        guard let best = observation.topCandidates(1).first else { continue }
+        let b = observation.boundingBox
+        var words: [Word] = []
+        let text = best.string
+        var start = text.startIndex
+        while start < text.endIndex {
+            while start < text.endIndex && text[start].isWhitespace { start = text.index(after: start) }
+            if start >= text.endIndex { break }
+            var end = start
+            while end < text.endIndex && !text[end].isWhitespace { end = text.index(after: end) }
+            if let wb = try? best.boundingBox(for: start..<end)?.boundingBox {
+                var box = Box()
+                box.add(Int((wb.minX * Double(w)).rounded(.down)), Int(((1 - wb.maxY) * Double(h)).rounded(.down)))
+                box.add(Int((wb.maxX * Double(w)).rounded(.up)) - 1, Int(((1 - wb.minY) * Double(h)).rounded(.up)) - 1)
+                box.x0 = max(0, box.x0); box.y0 = max(0, box.y0); box.x1 = min(w - 1, box.x1); box.y1 = min(h - 1, box.y1)
+                if box.x1 >= box.x0 && box.y1 >= box.y0 { words.append(Word(text: String(text[start..<end]), box: box)) }
+            }
+            start = end
+        }
+        out.append(Line(text: text, confidence: Double(best.confidence),
+                        frac: [Double(b.minX), Double(1 - b.maxY), Double(b.width), Double(b.height)], words: words))
+    }
+    return out
+}
+
+// a word's box tightened to its glyphs: the edge blobs whose centre lies in Vision's box (which is padded by
+// ~5 px and may take in a neighbour's last letter or a caret), no taller than 1.3x that box. Its contrast: the
+// luma distance between the pixel farthest from the box's commonest colour and that colour (white on blue and
+// grey on white alike).
+func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
+    let b = word.box
+    var t = Box()
+    for blob in bs {
+        let cx = Double(blob.box.x0 + blob.box.x1 + 1) / 2, cy = Double(blob.box.y0 + blob.box.y1 + 1) / 2
+        if !b.contains(cx, cy) || blob.box.h * 10 > b.h * 13 || blob.box.w > b.w + 4 { continue }
+        t.add(blob.box.x0, blob.box.y0); t.add(blob.box.x1, blob.box.y1)
+    }
+    if t.x1 >= 0 { word.box = t }
+    var counts = [Int: Int]()
+    for y in b.y0...b.y1 {
+        for x in b.x0...b.x1 {
+            let (r, g, bb) = bm.rgb(y * bm.w + x)
+            counts[(r >> 4) << 8 | (g >> 4) << 4 | (bb >> 4), default: 0] += 1
+        }
+    }
+    guard let mode = counts.max(by: { $0.value < $1.value })?.key else { return }
+    let ml = luma((mode >> 8 & 15) * 16 + 8, (mode >> 4 & 15) * 16 + 8, (mode & 15) * 16 + 8)
+    var far = 0
+    let tb = word.box
+    for y in tb.y0...tb.y1 {
+        for x in tb.x0...tb.x1 {
+            let (r, g, bb) = bm.rgb(y * bm.w + x)
+            far = max(far, abs(luma(r, g, bb) - ml))
+        }
+    }
+    word.ink = far
+}
+
+// ---------------------------------------------------------------- frame difference
+
+func difference(_ a: Bitmap, _ b: Bitmap) -> [String: Any] {
+    if a.w != b.w || a.h != b.h { return ["resized": true, "frac": 1.0, "boxes": [], "shift": NSNull()] }
+    let w = a.w, h = a.h, cw = (w + 7) / 8, ch = (h + 7) / 8
+    let n = cw * ch
+    let cells = UnsafeMutablePointer<UInt8>.allocate(capacity: n); cells.initialize(repeating: 0, count: n)
+    var cellBox = [Box](repeating: Box(), count: n)
+    var cellCount = [Int](repeating: 0, count: n)
+    var changed = 0
+    let p = a.px, q = b.px
+    for y in 0..<h {
+        for x in 0..<w {
+            let i = (y * w + x) * 4
+            let d = abs(Int(p[i]) - Int(q[i])) + abs(Int(p[i + 1]) - Int(q[i + 1])) + abs(Int(p[i + 2]) - Int(q[i + 2]))
+            if d > 30 {
+                let c = (y >> 3) * cw + (x >> 3)
+                cells[c] = 1
+                cellBox[c].add(x, y)
+                cellCount[c] += 1
+                changed += 1
+            }
+        }
+    }
+    // 8-connected groups of changed cells, each box tightened to its changed pixels
+    var group = [Int](repeating: -1, count: n)
+    var boxes: [(Box, Int)] = []
+    for start in 0..<n where cells[start] == 1 && group[start] < 0 {
+        var stack = [start]
+        group[start] = boxes.count
+        var box = Box(), count = 0
+        while let c = stack.popLast() {
+            let cb = cellBox[c]
+            box.add(cb.x0, cb.y0); box.add(cb.x1, cb.y1)
+            count += cellCount[c]
+            let cx = c % cw, cy = c / cw
+            for dy in -1...1 {
+                for dx in -1...1 {
+                    let nx = cx + dx, ny = cy + dy
+                    if nx < 0 || ny < 0 || nx >= cw || ny >= ch { continue }
+                    let k = ny * cw + nx
+                    if cells[k] == 1 && group[k] < 0 { group[k] = boxes.count; stack.append(k) }
+                }
+            }
+        }
+        boxes.append((box, count))
+    }
+    cells.deallocate()
+    boxes.sort { $0.1 > $1.1 }
+    let frac = Double(changed) / Double(w * h)
+    var shift: Any = NSNull()
+    if frac > 0.25 {
+        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: b.image, options: [:])
+        let handler = VNImageRequestHandler(cgImage: a.image, options: [:])
+        if (try? handler.perform([request])) != nil,
+           let t = (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
+            shift = [Int(t.tx.rounded()), Int((-t.ty).rounded())]
+        }
+    }
+    return ["resized": false, "frac": (frac * 10000).rounded() / 10000,
+            "boxes": boxes.prefix(64).map { [$0.0.x0, $0.0.y0, $0.0.w, $0.0.h, $0.1] }, "shift": shift]
+}
+
+// ---------------------------------------------------------------- verbs
+
+func option(_ args: [String], _ name: String) -> String? {
+    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+    return args[i + 1]
+}
+
+func parse(_ args: [String]) {
+    let t0 = msNow()
+    let bm = load(args[0])
+    let langs = (option(args, "--langs") ?? "en-US,zh-Hant").split(separator: ",").map(String.init)
+    let printsMax = Int(option(args, "--prints") ?? "16") ?? 16
+    var skip = Set<String>()
+    if let path = option(args, "--skip"), let text = try? String(contentsOfFile: path, encoding: .utf8) {
+        skip = Set(text.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) })
+    }
+    let tDecode = msNow()
+    // OCR on its own queue, concurrently with the pixel stages and the prints
+    var lines: [Line] = []
+    var tOCR = 0.0
+    let group = DispatchGroup()
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+        let s = msNow()
+        lines = recognise(bm.image, langs, bm.w, bm.h)
+        tOCR = msNow() - s
+        group.leave()
+    }
+    let threshold = edgeThreshold(bm, option(args, "--edge") ?? "auto")
+    let e = edgeMap(bm, threshold)
+    defer { e.deallocate() }
+    let edgeLabels = components(e, bm.w, bm.h, edges: true)
+    var bs = blobs(bm, edgeLabels)
+    let flatLabels = components(e, bm.w, bm.h, edges: false)
+    let rs = regions(bm, flatLabels)
+    let ruleList = findRules(e, bm.w, bm.h)
+    let closed = rects(ruleList)
+    for k in bs.indices {
+        let b = bs[k].box, y = (b.y0 + b.y1) / 2
+        var x = b.x0 - 1
+        while x >= 0 && x > b.x0 - 6 && flatLabels.labels[y * bm.w + x] == 0 { x -= 1 }
+        bs[k].around = x >= 0 ? flatLabels.labels[y * bm.w + x] : 0
+    }
+    markText(&bs)
+    let tPixels = msNow()
+
+    // candidates: compact non-text blobs, colourful and square ones first; text inside one makes it a button
+    // with a label, not a nameless thing
+    var textCentres: [(Double, Double)] = []
+    for b in bs where b.text { textCentres.append((Double(b.box.x0 + b.box.x1) / 2, Double(b.box.y0 + b.box.y1) / 2)) }
+    var cands: [Int] = []
+    for (k, b) in bs.enumerated() where !b.text {
+        let bw = b.box.w, bh = b.box.h
+        if bw < 6 || bh < 6 || bw > 120 || bh > 120 { continue }
+        let aspect = Double(bw) / Double(bh)
+        if aspect < 0.25 || aspect > 4 { continue }
+        if textCentres.filter({ b.box.contains($0.0, $0.1) }).count >= 3 { continue }
+        cands.append(k)
+    }
+    // prints for the likeliest icons first: colourful, then square (a lone word is wide), then large
+    func squareness(_ k: Int) -> Double { abs(log(Double(bs[k].box.w) / Double(bs[k].box.h))) }
+    cands.sort { a, b in
+        let ca = bs[a].ch.0 > 60, cb = bs[b].ch.0 > 60
+        if ca != cb { return ca }
+        let sa = squareness(a) < 0.45, sb = squareness(b) < 0.45
+        if sa != sb { return sa }
+        return bs[a].box.w * bs[a].box.h > bs[b].box.w * bs[b].box.h
+    }
+    var candBoxes: [(String, Box)] = cands.prefix(MAX_CANDS).map { ("e", bs[$0].box) }
+    // small bordered flats too (a window button whose outline joined its frame's): after the blobs
+    let infos = rs.indices.filter { rs[$0].area >= 24 }.sorted { rs[$0].area > rs[$1].area }.prefix(MAX_FLATS)
+        .map { ($0, flatInfo(bm, flatLabels, $0, rs[$0])) }
+    for (_, info) in infos where candBoxes.count < MAX_CANDS {
+        let b = info.box
+        guard info.border != nil, info.width <= 2, b.w >= 6, b.h >= 6, b.w <= 60, b.h <= 60 else { continue }
+        let aspect = Double(b.w) / Double(b.h)
+        if aspect < 0.25 || aspect > 4 { continue }
+        let cx = Double(b.x0 + b.x1 + 1) / 2, cy = Double(b.y0 + b.y1 + 1) / 2
+        if candBoxes.contains(where: { $0.1.contains(cx, cy) && $0.1.w >= b.w }) { continue }
+        candBoxes.append(("f", b))
+    }
+    var candOut: [[String: Any]] = []
+    var printed = 0
+    for (source, box) in candBoxes {
+        let (dh, sd) = dhash(bm, box)
+        var item: [String: Any] = ["src": source, "x": box.x0, "y": box.y0, "w": box.w, "h": box.h,
+                                   "dh": dh, "sd": (sd * 10).rounded() / 10, "fp": NSNull()]
+        if printed < printsMax && !skip.contains(dh), let fp = featurePrint(bm, box) {
+            item["fp"] = float16(fp)
+            printed += 1
+        }
+        candOut.append(item)
+    }
+    let tPrints = msNow()
+    group.wait()
+    let tJoin = msNow()
+
+    // words tightened to their ink; edge blobs that are a multi-character word's glyphs are not listed
+    var lineOut: [[String: Any]] = []
+    var wordBoxes: [(Box, Int)] = []
+    for var line in lines {
+        var wordsOut: [[String: Any]] = []
+        for k in line.words.indices {
+            tighten(&line.words[k], bm, bs)
+            let wd = line.words[k]
+            wordsOut.append(["t": wd.text, "x": wd.box.x0, "y": wd.box.y0, "w": wd.box.w, "h": wd.box.h, "ink": wd.ink])
+            if wd.text.count > 1 { wordBoxes.append((wd.box, wd.box.h)) }
+        }
+        lineOut.append(["t": line.text, "c": (line.confidence * 1000).rounded() / 1000, "f": line.frac, "words": wordsOut])
+    }
+    var edgeOut: [[String: Any]] = []
+    for k in bs.indices.sorted(by: { bs[$0].box.w * bs[$0].box.h > bs[$1].box.w * bs[$1].box.h }) {
+        let b = bs[k]
+        if b.box.w < 3 && b.box.h < 3 { continue }
+        let inWord = wordBoxes.contains { wb, hgt in
+            b.box.x0 >= wb.x0 - 1 && b.box.x1 <= wb.x1 + 1 && b.box.y0 >= wb.y0 - 1 && b.box.y1 <= wb.y1 + 1
+                && b.box.h <= hgt + 2
+        }
+        if inWord { continue }
+        var item = b.box.json()
+        item["px"] = b.px
+        item["lo"] = [b.lo.1, b.lo.2, b.lo.3]
+        item["hi"] = [b.hi.1, b.hi.2, b.hi.3]
+        item["ch"] = b.ch.0
+        item["cc"] = [b.ch.1, b.ch.2, b.ch.3]
+        item["text"] = b.text
+        if !b.text && b.box.w <= 160 && b.box.h <= 160 && edgeOut.count < MAX_EDGES {
+            let (fr, pr, pc) = outlineFill(edgeLabels, bm.w, k, b.box)
+            item["fr"] = fr; item["pr"] = pr; item["pc"] = pc
+        }
+        edgeOut.append(item)
+    }
+    var flatOut: [[String: Any]] = []
+    for (index, info) in infos {
+        let r = rs[index]
+        var item = info.box.json()
+        item["area"] = r.area
+        item["fill"] = [r.r / r.area, r.g / r.area, r.b / r.area]
+        item["fr"] = (Double(r.area) / Double(r.box.w * r.box.h) * 1000).rounded() / 1000
+        item["border"] = info.border ?? NSNull()
+        item["bw"] = info.width
+        item["pr"] = info.rows
+        item["pc"] = info.cols
+        flatOut.append(item)
+        if flatOut.count >= MAX_FLATS { break }
+    }
+    let ruleOut = ruleList.sorted { $0.len > $1.len }.prefix(MAX_RULES).map { r -> [String: Any] in
+        r.horizontal ? ["o": "h", "x": r.start, "y": r.pos, "len": r.len, "t": r.thick]
+                     : ["o": "v", "x": r.pos, "y": r.start, "len": r.len, "t": r.thick]
+    }
+    var out: [String: Any] = [
+        "v": VERSION, "w": bm.w, "h": bm.h, "edge": threshold,
+        "lines": lineOut, "edges": Array(edgeOut.prefix(MAX_EDGES)), "flats": flatOut,
+        "rules": Array(ruleOut), "rects": closed.prefix(MAX_RECTS).map { $0.json() }, "cands": candOut,
+        "cut": edgeOut.count > MAX_EDGES || rs.filter({ $0.area >= 24 }).count > MAX_FLATS
+            || ruleList.count > MAX_RULES || cands.count >= MAX_CANDS,
+    ]
+    var tDiff = msNow()
+    if let prev = option(args, "--prev") {
+        out["diff"] = difference(load(prev), bm)
+    }
+    tDiff = msNow() - tDiff
+    let total = msNow() - t0
+    out["ms"] = ["decode": Int(tDecode - t0), "pixels": Int(tPixels - tDecode), "prints": Int(tPrints - tPixels),
+                 "ocr": Int(tOCR), "wait": Int(tJoin - tPrints), "diff": Int(tDiff), "total": Int(total)]
+    emit(out)
+}
+
+func argBox(_ args: [String], _ at: Int) -> Box {
+    guard args.count >= at + 4, let x = Int(args[at]), let y = Int(args[at + 1]), let w = Int(args[at + 2]),
+          let h = Int(args[at + 3]), w > 0, h > 0 else { fail("a box is x y w h in pixels") }
+    var b = Box()
+    b.add(x, y); b.add(x + w - 1, y + h - 1)
+    return b
+}
+
+func clamp(_ b: Box, _ bm: Bitmap) -> Box {
+    var c = b
+    c.x0 = max(0, c.x0); c.y0 = max(0, c.y0); c.x1 = min(bm.w - 1, c.x1); c.y1 = min(bm.h - 1, c.y1)
+    if c.x1 < c.x0 || c.y1 < c.y0 { fail("the box is outside the image") }
+    return c
+}
+
+func write(_ image: CGImage, _ out: String) {
+    guard let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil)
+    else { fail("cannot write \(out)") }
+    CGImageDestinationAddImage(dest, image, nil)
+    if !CGImageDestinationFinalize(dest) { fail("cannot write \(out)") }
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+guard let verb = args.first else { fail("usage: aether-eyes parse|diff|crop|dist ...") }
+let rest = Array(args.dropFirst())
+switch verb {
+case "parse" where rest.count >= 1:
+    parse(rest)
+case "diff" where rest.count >= 2:
+    let t0 = msNow()
+    let d = difference(load(rest[0]), load(rest[1]))
+    emit(["v": VERSION, "diff": d, "ms": ["total": Int(msNow() - t0)]])
+case "crop" where rest.count >= 6:
+    let bm = load(rest[0])
+    let b = clamp(argBox(rest, 1), bm)
+    let pad = Int(option(rest, "--pad") ?? "12") ?? 12, side = Int(option(rest, "--side") ?? "128") ?? 128
+    guard let image = scaled(bm, padded(bm, b, pad), side: side, sharp: true) else { fail("cannot crop") }
+    write(image, rest[5])
+    emit(["png": rest[5], "w": image.width, "h": image.height])
+case "dist" where rest.count >= 9:
+    let bm = load(rest[0])
+    guard let a = featurePrint(bm, clamp(argBox(rest, 1), bm)), let b = featurePrint(bm, clamp(argBox(rest, 5), bm))
+    else { fail("no feature print") }
+    var d: Float = 0
+    do { try a.computeDistance(&d, to: b) } catch { fail("cannot compare: \(error)") }
+    emit(["d": Double(d), "a": float16(a), "b": float16(b)])
+default:
+    fail("usage: aether-eyes parse <png> [--prev <png>] | diff <a> <b> | crop <png> x y w h <out> | dist <png> x y w h x y w h")
+}

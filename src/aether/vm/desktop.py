@@ -17,15 +17,21 @@ its deployed agent already has (the G16's golden image was made before ``fs.sync
 from __future__ import annotations
 
 import base64
+import itertools
+import logging
 import re
 import shlex
 import time
 from typing import Callable
 
+from ..perception.eyes.change import Blinkers, compare, filter_diff, hamming
+from ..perception.eyes.rules import centre, holds, meet
 from .machine import VMError
 
+log = logging.getLogger(__name__)
+
 APPS = ("mousepad", "xterm")
-ACTIONS = ("open", "look", "key", "type", "click", "read", "close")
+ACTIONS = ("open", "look", "key", "type", "click", "read", "close", "name")
 # the deployed agent's keys (agent.py KEYS), or one character; nothing else reaches the guest
 DESK_KEYS = ("Enter", "Backspace", "Ctrl+S", "Ctrl+N", "Ctrl+A", "Ctrl+Q", "Escape", "Tab")
 DESK_PATH = re.compile(r"desk/[A-Za-z0-9_-]{1,40}\.txt")
@@ -41,6 +47,12 @@ DEPLOYED_OPS = frozenset({"ping", "display.capture", "hid.key", "hid.type", "hid
 # keys after which the screen is expected to change (a dialog, a new document, a saved title): wait for it
 SETTLE_KEYS = ("Enter", "Ctrl+S", "Ctrl+N", "Ctrl+Q")
 DISCARD = ("Don't Save", "Close without Saving", "Discard")
+# M40 (12-13): the eyes
+MAX_ELEMENTS = 60
+RING = 8              # screens kept for CLICK #n: 2 a click, 3 commands a reply
+EYES_FAILS = 3        # failures in a row before the eyes rest
+EYES_REST = 600.0
+REMATCH_RADIUS = 24   # a thing with no text is the same thing within this many pixels
 
 Reader = Callable[[bytes, int, int], list]
 
@@ -251,6 +263,28 @@ def _command_problem(part: list[str], first: bool) -> str | None:
 # The desktop, as VM.Desktop serves it
 # ---------------------------------------------------------------------------
 
+NAME_WORD = re.compile(r"[a-z0-9 -]{1,24}")
+
+
+def effect(change: dict, after) -> str | None:
+    """What a click did, as a word for a nameless icon (vocab "did"): the window closed, a title came up, a menu
+    opened, a toggle flipped; None when nothing that plain happened."""
+    summary = change.get("summary") or ""
+    if change.get("nothing"):
+        return None
+    if '" gone' in summary and "window" in summary and "appeared" not in summary:
+        return "close"
+    title = re.search(r'window (?:now )?"([^"]+)"(?: appeared| in front)?', summary)
+    if title and ("appeared" in summary or "in front" in summary or "now" in summary):
+        words = re.sub(r"[^a-z0-9 -]", " ", title.group(1).lower()).split()
+        return ("opens " + " ".join(words))[:24].strip() if words else None
+    if summary.startswith("menu appeared"):
+        return "menu"
+    if re.search(r"now (on|off)", summary):
+        return "toggle"
+    return None
+
+
 class Refused(Exception):
     """A request the component rejects (bad parameters, a rule): not the model's to fix by another try."""
 
@@ -274,9 +308,16 @@ class Desk:
     settle_polls = 4      # ~3 s more for a dialog or a saved title
     settle_wait = 0.6
 
-    def __init__(self, reader: Reader | None = None, sleep: Callable[[float], None] = time.sleep):
+    def __init__(self, reader: Reader | None = None, sleep: Callable[[float], None] = time.sleep, eyes=None,
+                 clock: Callable[[], float] = time.monotonic):
         self.reader = reader or read_screen
         self.sleep = sleep
+        # M40: the eyes (perception/eyes), attached by the daemon; None is M39 exactly
+        self.eyes = eyes
+        self.clock = clock
+        self.eyes_fails = 0
+        self.eyes_rest_until = 0.0
+        self._scene_ids = itertools.count(1)   # never reused in a run
         self.reset(None)
 
     def reset(self, boots) -> None:
@@ -286,6 +327,10 @@ class Desk:
         self.xterm = False            # sticky: a terminal was opened in this boot
         self.pending = ""             # the terminal line typed since its last Enter
         self.last: dict | None = None  # the last screen handed back
+        self.ring: list[tuple] = []   # M40: (scene id, Scene, png) of the last RING screens
+        self.last_png: bytes | None = None
+        self.last_scene = None
+        self.blinkers = Blinkers(self.clock)
 
     def needs_fresh(self, app: str, programs_ran: bool) -> bool:
         """Must the desktop be fresh for ``app``? A terminal only where nothing else ran in this boot; nothing
@@ -298,14 +343,64 @@ class Desk:
 
     def look(self, vm) -> tuple[dict, list]:
         raw = vm.call("display.capture")
+        return self._see(raw, base64.b64decode(raw["png"]))
+
+    def _read_lines(self, raw: dict, png: bytes) -> list:
         try:
-            lines = self.reader(base64.b64decode(raw["png"]), int(raw["width"]), int(raw["height"]))
+            return self.reader(png, int(raw["width"]), int(raw["height"]))
         except VMError:
             raise
         except Exception as exc:  # noqa: BLE001 - the OCR helper (a Swift process) failed
             raise VMError("OCR_FAILED", f"could not read the screen: {exc}") from exc
-        self.last = screen(raw, lines)
-        return self.last, lines
+
+    # --- the eyes (M40) ---
+
+    def eyes_on(self) -> bool:
+        """Are the eyes to be used now: attached, built, and not resting after failures."""
+        return self.eyes is not None and self.clock() >= self.eyes_rest_until and self.eyes.ready()
+
+    def _eyes_failed(self, exc: Exception) -> None:
+        self.eyes_fails += 1
+        log.warning("the eyes failed (%d in a row): %s", self.eyes_fails, exc)
+        if self.eyes_fails >= EYES_FAILS:
+            self.eyes_fails = 0
+            self.eyes_rest_until = self.clock() + EYES_REST
+
+    def eyes_status(self) -> dict:
+        stats = self.eyes.stats() if self.eyes is not None else {}
+        return {"on": self.eyes_on(), "cooling": self.eyes is not None and self.clock() < self.eyes_rest_until,
+                "known": stats.get("known", 0), "named_today": stats.get("named_today", 0)}
+
+    def _see(self, raw: dict, png: bytes, prev: bytes | None = None) -> tuple[dict, list]:
+        """A capture as the screen handed back: with the eyes, M39's lines plus the numbered things; when the
+        eyes fail, the reader's lines alone (never OCR_FAILED for the eyes' sake)."""
+        scene = None
+        if self.eyes_on():
+            try:
+                lines, scene, _ = self.eyes.see(png, int(raw["width"]), int(raw["height"]),
+                                                str(raw.get("focus") or ""), prev)
+                self.eyes_fails = 0
+            except Exception as exc:  # noqa: BLE001 - any failure of the eyes falls back to the reader
+                self._eyes_failed(exc)
+                scene = None
+        if scene is None:
+            lines = self._read_lines(raw, png)
+        shown = screen(raw, lines)
+        if self.eyes is not None:
+            if scene is not None:
+                number = next(self._scene_ids)
+                scene.id = number
+                shown["scene"] = number
+                shown["elements"] = [{"id": e.id, "kind": e.kind, "text": e.text, "state": list(e.state),
+                                      "name": e.name} for e in scene.numbered()[:MAX_ELEMENTS]]
+                shown["view"] = self.eyes.view(scene)
+                self.ring = (self.ring + [(number, scene, png)])[-RING:]
+            shown["eyes_off"] = scene is None
+        self.last, self.last_png, self.last_scene = shown, png, scene
+        return shown, lines
+
+    def _from_ring(self, number) -> tuple | None:
+        return next((entry for entry in self.ring if entry[0] == number), None)
 
     def _changed(self, before: dict | None, now: dict) -> bool:
         if before is None:
@@ -314,6 +409,17 @@ class Desk:
         return before["focus"] != now["focus"] or texts(before) != texts(now)
 
     def settle(self, vm, before: dict | None, wait_for_change: bool) -> dict:
+        return self.settle_change(vm, before, wait_for_change)[0]
+
+    def settle_change(self, vm, before: dict | None, wait_for_change: bool):
+        """The screen after an action, and (with the eyes) what changed. M40: the eyes compare pixels first
+        (the cheap ``diff``), poll while nothing changed, then read the last frame once."""
+        before_png, before_scene = self.last_png, self.last_scene
+        if self.eyes_on() and before_png is not None and before_scene is not None:
+            try:
+                return self._settle_eyes(vm, before, before_png, before_scene, wait_for_change)
+            except Exception as exc:  # noqa: BLE001 - the M39 way below
+                self._eyes_failed(exc)
         self.sleep(self.act_wait)
         now, _ = self.look(vm)
         for _ in range(self.settle_polls if wait_for_change else 0):
@@ -321,7 +427,31 @@ class Desk:
                 break
             self.sleep(self.settle_wait)
             now, _ = self.look(vm)
-        return now
+        return now, None
+
+    def _settle_eyes(self, vm, before, before_png: bytes, before_scene, wait_for_change: bool):
+        self.sleep(self.act_wait)
+        raw = vm.call("display.capture")
+        png = base64.b64decode(raw["png"])
+        self.blinkers.seen_focus(str(raw.get("focus") or ""))
+        kept = filter_diff(self.eyes.diff(before_png, png), self.blinkers.current())
+        first = kept
+        for _ in range(self.settle_polls if wait_for_change else 0):
+            if kept or str(raw.get("focus") or "") != (before or {}).get("focus", ""):
+                break
+            self.sleep(self.settle_wait)
+            raw = vm.call("display.capture")
+            png = base64.b64decode(raw["png"])
+            kept = filter_diff(self.eyes.diff(before_png, png), self.blinkers.current())
+            # a small box that changed and then changed back, with the window the same, blinks
+            self.blinkers.learn(first, kept, str(raw.get("focus") or "") == (before or {}).get("focus", ""))
+            first = kept
+        now, _ = self._see(raw, png, prev=before_png)
+        if self.last_scene is None:   # the eyes failed on the full read: lines only, no change
+            return now, None
+        boxes = filter_diff(self.last_scene.diff, self.blinkers.current())
+        change = compare(before_scene, self.last_scene, boxes, (self.last_scene.diff or {}).get("shift"))
+        return now, change
 
     # --- acting ---
 
@@ -329,7 +459,17 @@ class Desk:
         handler = getattr(self, f"_{action}", None)
         if action not in ACTIONS or handler is None:
             raise Refused("INVALID_PARAMS", f"unknown action {action!r}; one of {', '.join(ACTIONS)}")
-        return handler(vm, params)
+        result = handler(vm, params)
+        if self.eyes is not None and isinstance(result, dict):
+            result["eyes"] = self.eyes_status()   # M40: the drive keeps it for the outlook (12-13)
+        return result
+
+    def _acted(self, vm, before: dict | None, wait: bool) -> dict:
+        now, change = self.settle_change(vm, before, wait)
+        out = {"screen": now}
+        if change is not None:
+            out["change"] = change.as_dict()
+        return out
 
     def _open(self, vm, params) -> dict:
         app = params.get("app")
@@ -359,6 +499,8 @@ class Desk:
         if app == "xterm":
             self.xterm, self.pending = True, ""
         want = file.rsplit("/", 1)[-1].casefold() if file else None
+        if self.eyes is not None:
+            self.eyes.new_session()
         shown = None
         for poll in range(self.open_polls):
             if poll:
@@ -367,6 +509,13 @@ class Desk:
             # 12-13 (live on the G16): xterm is titled before bash draws its prompt, so the first screen read
             # empty and the model saw "no text"; a terminal counts as open once something is on it
             if self._is_open(app, want, shown["focus"]) and (app != "xterm" or shown["lines"]):
+                # M40: her sight names an icon only here, when the drive says she is alone (names: 1); never in
+                # close, which runs as the user arrives (12-13)
+                if params.get("names") == 1 and self.eyes is not None and self.eyes_on():
+                    try:
+                        self.eyes.flush_names(limit=1)
+                    except Exception as exc:  # noqa: BLE001 - naming is a nicety
+                        log.info("naming failed: %s", exc)
                 return {"screen": shown}
         return {"screen": shown, "error": "NOT_OPEN",
                 "message": f"{app} did not come to the front (the window is {shown['focus'] if shown else ''!r})"}
@@ -395,7 +544,7 @@ class Desk:
         vm.call("hid.key", key=key)
         if self.xterm:
             self.pending = "" if key == "Enter" else self.pending[:-1] if key == "Backspace" else self.pending + key
-        return {"screen": self.settle(vm, before, key in SETTLE_KEYS)}
+        return self._acted(vm, before, key in SETTLE_KEYS)
 
     def _terminal_key(self, key: str) -> str | None:
         if key in ("Tab", "Escape") or key.startswith("Ctrl+"):
@@ -430,10 +579,14 @@ class Desk:
                 vm.call("hid.key", key="Enter")
         if self.xterm:
             self.pending = (self.pending + text).split("\n")[-1]
-        return {"screen": self.settle(vm, before, "\n" in text)}
+        return self._acted(vm, before, "\n" in text)
 
     def _click(self, vm, params) -> dict:
-        text = params.get("text")
+        text, element = params.get("text"), params.get("element")
+        if (text is None) == (element is None):
+            raise Refused("INVALID_PARAMS", "click names either the text to click or an element (#n), not both")
+        if element is not None:
+            return self._click_element(vm, element, params.get("scene"))
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_LINE:
             raise Refused("INVALID_PARAMS", "click names the text to click (what the screen shows)")
         shown, lines = self.look(vm)
@@ -441,8 +594,102 @@ class Desk:
             x, y = find_text(lines, text, int(params.get("occurrence") or 1))
         except VMError as exc:
             return {"screen": shown, "error": exc.code, "message": str(exc)}
+        if self.last_scene is not None:   # M40: on the word's own box, not an estimate within the line
+            word = next((b for t, b in self.last_scene.words if holds(b, (x, y), 1)), None)
+            if word is not None:
+                x = round(centre(word)[0])
         vm.call("hid.click", x=x, y=y)
-        return {"screen": self.settle(vm, shown, True)}
+        return self._acted(vm, shown, True)
+
+    @staticmethod
+    def _element_params(element, number) -> tuple[int, int]:
+        if not isinstance(element, int) or isinstance(element, bool) or not 1 <= element <= MAX_ELEMENTS:
+            raise Refused("INVALID_PARAMS", f"element is a number from 1 to {MAX_ELEMENTS}")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise Refused("INVALID_PARAMS", "an element is named with the screen (scene) it was shown on")
+        return element, number
+
+    def _element(self, element, number):
+        """(Scene, png, Element) or an error value: the screen must still be kept and have that number."""
+        element, number = self._element_params(element, number)
+        entry = self._from_ring(number)
+        if entry is None:
+            return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": "that screen is gone; look again"}
+        _, scene, png = entry
+        el = scene.find(element)
+        if el is None:
+            return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": f"there is no #{element} on that screen"}
+        return scene, png, el
+
+    def _rematch(self, el, scene, now_scene):
+        """Where the thing is on a fresh scene, or why it cannot be clicked. Strict: same kind and the same
+        (non-empty) text, or with no text the same picture within 24 px; two candidates are no answer; and a
+        point under a menu or dialog that has opened since is not clicked (12-13: CLICK #9 of the old screen
+        would land on the File menu's items)."""
+        if el.text.strip():
+            found = [e for e in now_scene.numbered() if e.kind == el.kind and squash(e.text) == squash(el.text)
+                     and abs(centre(e.box)[1] - centre(el.box)[1]) <= max(40, el.box[3])]
+        else:
+            found = [e for e in now_scene.numbered() if e.kind == el.kind and e.dh and el.dh
+                     and hamming(e.dh, el.dh) <= 6
+                     and max(abs(a - b) for a, b in zip(centre(e.box), centre(el.box))) <= REMATCH_RADIUS]
+        if len(found) != 1:
+            return None, (f"#{el.id} is no longer on screen" if not found
+                          else f"#{el.id} cannot be told apart from others now; look again")
+        point = found[0].click
+        top = now_scene.top
+        if top is not None and holds(top, point) and not (scene.top is not None and meet(scene.top, top)):
+            return None, "covered by a menu/dialog; look again"
+        return point, None
+
+    def _click_element(self, vm, element, number) -> dict:
+        found = self._element(element, number)
+        if isinstance(found, dict):
+            return found
+        scene, png, el = found
+        if not self.eyes_on():
+            return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": "the numbered view is off; look again"}
+        raw = vm.call("display.capture")
+        now_png = base64.b64decode(raw["png"])
+        try:
+            kept = filter_diff(self.eyes.diff(png, now_png), self.blinkers.current())
+        except Exception as exc:  # noqa: BLE001 - then the full read decides
+            self._eyes_failed(exc)
+            kept = [el.box]
+        shown = self.last
+        if not any(meet(el.box, b) or holds(b, centre(el.box)) for b in kept):
+            # nothing changed where it is: its point stands, no read needed (saves ~0.4 s)
+            point, before_scene = el.click, scene
+            self.last_png, self.last_scene = now_png, scene
+        else:
+            shown, _ = self._see(raw, now_png)
+            if self.last_scene is None:
+                return {"screen": shown, "error": "NOT_ON_SCREEN", "message": "the numbered view is off; look again"}
+            point, why = self._rematch(el, scene, self.last_scene)
+            if point is None:
+                return {"screen": shown, "error": "NOT_ON_SCREEN", "message": why}
+        vm.call("hid.click", x=int(point[0]), y=int(point[1]))
+        out = self._acted(vm, shown, True)
+        if self.eyes is not None and "change" in out:
+            self.eyes.learn_effect(el, effect(out["change"], self.last_scene))
+        return out
+
+    def _name(self, vm, params) -> dict:
+        """M40: her own word for an icon or an object (NAME #n word). No guest op."""
+        word = params.get("text")
+        if not isinstance(word, str) or not NAME_WORD.fullmatch(" ".join(word.lower().split())):
+            raise Refused("INVALID_PARAMS", "a name is 1 to 24 of a-z, 0-9, space and -")
+        found = self._element(params.get("element"), params.get("scene"))
+        if isinstance(found, dict):
+            return found
+        _, _, el = found
+        if not el.dh or self.eyes is None:
+            return {"screen": self.last, "error": "NOT_AN_ICON",
+                    "message": f"#{el.id} has no picture to name (it is {el.kind} {el.text!r})"}
+        word = " ".join(word.lower().split())
+        if not self.eyes.name(el, word):
+            return {"screen": self.last, "error": "NOT_AN_ICON", "message": f"#{el.id} could not be named"}
+        return {"screen": self.last, "named": word}
 
     def _read(self, vm, params) -> dict:
         path = check_path(params.get("path"))
@@ -475,5 +722,10 @@ class Desk:
                     break
         except Exception:  # noqa: BLE001 - closing is tidying; the next boot is fresh anyway
             pass
+        if self.eyes is not None:
+            try:
+                self.eyes.vocab.save(force=True)   # the counts; never naming here (12-13)
+            except Exception as exc:  # noqa: BLE001
+                log.info("could not keep the eyes' words: %s", exc)
         self.app = None
         return {}

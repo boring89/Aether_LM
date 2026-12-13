@@ -258,6 +258,7 @@ def run() -> int:
             app.drives.enable_lanes()
         app.drives.desktop_on = settings.DESKTOP  # M39: using the VM's desktop, in the daemon only
         _pace(app, "local" if settings.is_local_url(settings.MODEL_URL) else "remote")
+    _attach_eyes(app)  # M40: the eyes on the workshop's desktop, in the daemon only
     daemon = Daemon(app)
     daemon.yielder = _standby(app) if not settings.is_local_url(settings.MODEL_URL) else _yielder(app)
     daemon.visitor = _visitor(daemon)
@@ -329,6 +330,27 @@ def _away(app, reason: str | None) -> None:
     app.drives.held = reason
     if getattr(app, "maintenance", None) is not None:
         app.maintenance.model_away = reason
+
+
+def _attach_eyes(app) -> None:
+    """M40 (12-13): give the workshop desk its eyes (AETHER_EYES, on by default). The helper compiles in a
+    background thread, so no open waits on it; until it is built, and if the build fails, the desk reads lines
+    as in M39. Any trouble here leaves the eyes off, never the daemon down."""
+    if not settings.EYES or getattr(app, "vm", None) is None:
+        return
+    try:
+        if not app.vm.desk_offered():
+            return
+        from .perception.eyes import Eyes, EyesKit
+        from .perception.eyes.namer import Namer
+        from .perception.eyes.vocab import Vocabulary
+
+        eyes = Eyes(EyesKit(), Vocabulary(settings.DATA_DIR / "mind" / "eyes.json"), Namer(timeout=30.0),
+                    settings.EYES_NAMES_PER_DAY)
+        app.vm.desk.eyes = eyes
+        eyes.start()
+    except Exception as exc:  # noqa: BLE001 - the desk keeps its M39 lines
+        logging.getLogger(__name__).warning("the eyes were not attached: %s", exc)
 
 
 def _pace(app, where: str | None) -> None:

@@ -59,6 +59,11 @@ DRIVES_LANES = int(os.environ.get("AETHER_LANES", "2"))
 # M39 (12-13): Aether uses its VM's desktop (aether.drives.desktop). Read only by the daemon, as the lanes are, so the
 # tests of everything else run without it. 0 turns it off.
 DESKTOP = os.environ.get("AETHER_DESKTOP", "1").lower() in ("1", "true", "yes")
+# M40 (12-13): general eyes for the desktop (aether.perception.eyes): elements, change after each action, a visual
+# vocabulary she builds. Read only by the daemon, as DESKTOP is; 0 leaves M39's OCR lines alone. Her sight names at
+# most EYES_NAMES_PER_DAY unknown icons a day (one small picture each).
+EYES = os.environ.get("AETHER_EYES", "1").lower() not in ("0", "false", "no")
+EYES_NAMES_PER_DAY = int(os.environ.get("AETHER_EYES_NAMES_PER_DAY", "12"))
 # Claude visits (12-10): on only when an API key is there (aether.visitor.load_key); AETHER_VISITOR=0 turns it off
 VISITOR = os.environ.get("AETHER_VISITOR", "1").lower() in ("1", "true", "yes")
 VISITOR_MODEL = os.environ.get("AETHER_VISITOR_MODEL", "claude-sonnet-5-5")  # the user's choice (12-10)
@@ -109,6 +114,7 @@ MODELS_DIR = Path(os.environ.get("AETHER_MODELS_DIR", Path.home() / "models"))
 WHISPER_MODEL = Path(os.environ.get("AETHER_WHISPER_MODEL", MODELS_DIR / "ggml-base.bin"))
 WHISPER_CLI = os.environ.get("AETHER_WHISPER_CLI", "whisper-cli")
 VISION_BIN = Path(os.environ.get("AETHER_VISION_BIN", DATA_DIR / "bin" / "aether-vision"))
+EYES_BIN = Path(os.environ.get("AETHER_EYES_BIN", DATA_DIR / "bin" / "aether-eyes"))  # M40
 # M28: pictures, drawing and the garden. Built, but off until the user turns it on (AETHER_SIGHT=1).
 SIGHT = os.environ.get("AETHER_SIGHT", "0").lower() in ("1", "true", "yes")
 IMAGES_DIR = Path(os.environ.get("AETHER_IMAGES_DIR", DATA_DIR / "images"))

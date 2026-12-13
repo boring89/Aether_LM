@@ -1,0 +1,709 @@
+"""A screen as numbered things (M40, 12-13): the interpreting half of the eyes.
+
+``build_scene`` turns one parse of the helper (eyes.swift) into a ``Scene``: windows, menus and their items,
+buttons, fields, toggles, tabs, icons, text, and in a scene with no windows (a board, a map) a grid, regions and
+objects. Each thing gets a kind from a closed set, its text, states that are measured (disabled, on, focused...)
+rather than guessed, and a click point the model never sees: she acts by number, the host clicks the point.
+
+Nothing here is written for one toolkit. The rules (rules.py) are about boxes, fills, outlines, pitches and
+contrasts; the thresholds came from the G16 workshop's GTK screens and four drawn scenes, and docs/m40.md says
+where they fail.
+"""
+
+from __future__ import annotations
+
+import statistics
+from dataclasses import dataclass, field
+
+from . import rules as R
+from .grid import Grid, cell_fill, find_grid
+from .rules import Box, box, centre, holds, inside, join, right
+
+KINDS = ("window", "menu", "item", "button", "field", "toggle", "tab", "icon", "text", "grid", "object", "region")
+STATES = ("disabled", "on", "off", "focused", "selected", "empty", "submenu", "dropdown")
+INTERACTIVE = ("item", "button", "field", "toggle", "tab", "icon", "object")
+HEADERS = ("window", "menu", "grid")   # shown, but not numbered: nothing to click
+MAX_ELEMENTS = 60
+MAX_TEXT = 60
+
+
+@dataclass
+class Element:
+    kind: str
+    text: str = ""
+    state: tuple = ()
+    box: Box = (0, 0, 0, 0)       # pixels: host only, never rendered
+    click: tuple = (0, 0)         # pixels: host only
+    id: int = 0                   # 1..N in reading order; 0 for headers
+    name: str = ""                # what her vocabulary calls it (sure)
+    guess: str = ""               # a near match or a tentative name
+    parent: int = 0               # the header (window, menu, grid) it is in, by index in Scene.elements
+    at: str = ""                  # a zone in its window, or a cell
+    dh: str = ""                  # its picture's dHash (icons, text-less buttons, objects)
+    fp: str | None = None         # its picture's feature print (float16, base64)
+    ink: float = 0.0              # the label's contrast (for sibling-relative states)
+    extra: dict = field(default_factory=dict)
+
+    def label(self) -> str:
+        """How it is called in words: its text, else its name, else what it looks like, else its kind."""
+        return self.text or self.name or self.guess or self.extra.get("look", "") or self.kind
+
+    def as_dict(self) -> dict:
+        return {"id": self.id, "kind": self.kind, "text": self.text, "state": list(self.state), "name": self.name,
+                "guess": self.guess, "at": self.at, "box": list(self.box), "click": list(self.click), "dh": self.dh}
+
+
+@dataclass
+class Scene:
+    id: int
+    focus: str
+    w: int
+    h: int
+    elements: list[Element]
+    lines: list[tuple]                    # M39's reader tuples (text, left, centre y, width), as read_pixels
+    words: list[tuple] = field(default_factory=list)   # (text, box) of every OCR word, for text clicks
+    grid: Grid | None = None
+    top: Box | None = None                # the topmost panel: an open menu or a dialog
+    cut: bool = False
+    frame: object = None
+    ms: dict = field(default_factory=dict)
+    more: int = 0                         # things past MAX_ELEMENTS, not numbered
+    diff: dict | None = None              # the helper's difference from the frame before (parse --prev)
+
+    def numbered(self) -> list[Element]:
+        return [e for e in self.elements if e.id > 0]
+
+    def find(self, number: int) -> Element | None:
+        return next((e for e in self.elements if e.id == number), None)
+
+    def as_dict(self) -> dict:
+        """A stable JSON form: the hook for reflexes she may write herself later."""
+        return {"id": self.id, "focus": self.focus, "size": [self.w, self.h], "cut": self.cut,
+                "grid": self.grid.as_dict() if self.grid else None, "top": list(self.top) if self.top else None,
+                "elements": [e.as_dict() for e in self.elements]}
+
+
+def reader_lines(raw: dict) -> list[tuple]:
+    """The OCR lines exactly as M39's reader gives them (hal.components.read_pixels): confidence >= 0.3,
+    (text, left, centre y, width) in pixels, sorted by (y rounded to 2 places, x) as fractions."""
+    w, h = raw["w"], raw["h"]
+    kept = [l for l in raw["lines"] if l["c"] >= 0.3]
+    kept.sort(key=lambda l: (round(l["f"][1], 2), l["f"][0]))
+    return [(l["t"], round(l["f"][0] * w), round((l["f"][1] + l["f"][3] / 2) * h), round(l["f"][2] * w))
+            for l in kept]
+
+
+def clean(text: str) -> str:
+    return " ".join(text.split())[:MAX_TEXT]
+
+
+# --------------------------------------------------------------------------- the builder
+
+class _Builder:
+    """One parse to one scene. Things found are marked used, so each mark on the screen is one element."""
+
+    def __init__(self, raw: dict, focus: str, vocab=None):
+        self.raw, self.focus, self.vocab = raw, focus, vocab
+        self.W, self.H = raw["w"], raw["h"]
+        self.screen = (0, 0, self.W, self.H)
+        self.edges = raw.get("edges") or []
+        self.flats = raw.get("flats") or []
+        self.cands = raw.get("cands") or []
+        self.boxes = R.outlined(self.edges, self.flats)
+        R.parents(self.boxes)
+        self.rects = [box(r) for r in raw.get("rects") or []]
+        self.elements: list[Element] = []
+        self.used: set[int] = set()     # id() of groups, boxes, blobs consumed
+        self.windows: list[dict] = []
+        self.panels: list[Box] = []     # open menus
+        self.grid: Grid | None = None
+
+    # --- reading ---
+
+    def read(self) -> None:
+        self.words: list[tuple] = []
+        self.glyphs: list[dict] = []
+        self.groups: list[dict] = []
+        holders = sorted(self.boxes, key=lambda b: R.area(b["box"]))
+
+        def container(wb):
+            point = centre(wb)
+            return next((b for b in holders if holds(b["box"], point) and b["box"][3] >= wb[3] + 2
+                         and b["box"][2] >= wb[2] + 2), None)
+
+        for index, line in enumerate(l for l in self.raw["lines"] if l["c"] >= 0.3):
+            words = [{"t": w["t"], "box": box(w), "ink": w.get("ink", 0), "line": index} for w in line["words"]]
+            self.words += [(w["t"], w["box"]) for w in words]
+            words = [w for w in words if not self.button_row(w)]
+            height = R.line_height(words)
+            keep = []
+            for w in words:
+                g = R.is_glyph(w, self.edges, height, alone=len(words) == 1)
+                if g is not None:
+                    self.glyphs.append({"x": g["x"], "y": g["y"], "w": g["w"], "h": g["h"], "ch": g.get("ch", 0),
+                                        "text": False, "glyph": w["t"]})
+                else:
+                    keep.append(w)
+            for part in R.text_groups(keep, height, container):
+                self.groups.append({"text": clean(" ".join(w["t"] for w in part)), "box": join(w["box"] for w in part),
+                                    "words": part, "ink": statistics.median(w["ink"] for w in part),
+                                    "h": statistics.median(w["box"][3] for w in part), "line": index})
+        # the icon pool: compact non-text outlines, glyph-words, small bordered fills (a window's buttons whose
+        # outline joined the frame's)
+        word_boxes = [w["box"] for g in self.groups for w in g["words"] if len(w["t"]) > 1]
+        pool = [e for e in self.edges if not e["text"] and 6 <= e["w"] <= 120 and 6 <= e["h"] <= 120
+                and 0.2 <= e["w"] / e["h"] <= 5]
+        pool += self.glyphs
+        pool += [{**f, "ch": R.chroma(f["fill"]), "text": False, "flat": True} for f in self.flats
+                 if f["border"] is not None and 1 <= f["bw"] <= 2 and 6 <= f["w"] <= 24 and 6 <= f["h"] <= 24]
+        # a mark inside another is a part of it (the dot of an "i"), unless the outer one is a frame around a
+        # fill (a button's border): then the inner one is what is on the button
+        frames = {id(b["edge"]) for b in self.boxes
+                  if b["edge"] is not None and b["box"][2] >= 20 and b["box"][3] >= 20}
+        kept = []
+        for p in sorted(pool, key=lambda p: -p["w"] * p["h"]):
+            pb = box(p)
+            if any(R.meet(pb, wb) * 2 >= R.area(pb) for wb in word_boxes):
+                continue
+            if any(inside(pb, box(k), 1) and (id(k) not in frames or R.iou(pb, box(k)) >= 0.9) for k in kept):
+                continue
+            kept.append(p)
+        self.pool = kept
+
+    def button_row(self, word: dict) -> bool:
+        """12-13: OCR reads a row of small window buttons as one word, "00x": two or more small marks under a
+        word of only 0, o and x are icons, not text."""
+        if not 2 <= len(word["t"]) <= 4 or set(word["t"]) - set("0oOxX×_-"):
+            return False
+        wb = word["box"]
+        small = [b for b in self.edges + self.flats
+                 if 6 <= b["w"] <= 24 and 6 <= b["h"] <= 24 and inside(box(b), wb, 2)]
+        return len(small) >= 2
+
+    def free_groups(self) -> list[dict]:
+        return [g for g in self.groups if id(g) not in self.used]
+
+    def free_pool(self) -> list[dict]:
+        return [p for p in self.pool if id(p) not in self.used]
+
+    def add(self, kind: str, text: str = "", state=(), bbox: Box = (0, 0, 0, 0), **extra) -> Element:
+        element = Element(kind, clean(text), tuple(state), tuple(int(v) for v in bbox))
+        element.extra.update(extra)
+        self.elements.append(element)
+        return element
+
+    def picture(self, element: Element, bbox: Box) -> None:
+        """Its dHash and print: the candidate on its box, else the largest inside it."""
+        best = max((c for c in self.cands if R.iou(box(c), bbox) >= 0.5), default=None,
+                   key=lambda c: R.iou(box(c), bbox))
+        if best is None:
+            best = max((c for c in self.cands if inside(box(c), bbox, 1)), default=None, key=lambda c: c["w"] * c["h"])
+        if best is not None:
+            element.dh, element.fp = best["dh"], best.get("fp")
+            element.extra["sd"] = best.get("sd", 0)
+
+    # --- windows ---
+
+    def junk(self, g: dict) -> bool:
+        """12-13: OCR reads a row of window buttons as "00x" or "x": a group mostly on icons is not text."""
+        gb = g["box"]
+        return sum(R.meet(gb, box(p)) for p in self.pool if inside(box(p), gb, 3)) * 2 >= R.area(gb)
+
+    def find_windows(self) -> None:
+        for g in self.groups:
+            if self.junk(g):
+                self.used.add(id(g))
+        outlines = [box(e) for e in self.edges] + [b["box"] for b in self.boxes] + self.rects
+        for w in R.title_bars(self.flats, self.free_groups(), outlines):
+            for g in w["groups"]:
+                self.used.add(id(g))
+            el = self.add("window", w["title"], (), w["box"], bar=w["bar"])
+            if self.focus and self._same_title(w["title"]):
+                el.state = ("focused",)
+            self.windows.append({"box": w["box"], "bar": w["bar"], "element": el})
+
+    def _same_title(self, title: str) -> bool:
+        squash = lambda s: "".join(s.split()).casefold()  # noqa: E731
+        return squash(title) == squash(self.focus) or squash(self.focus) in squash(title)
+
+    # --- menus and lists ---
+
+    def find_stacks(self) -> None:
+        """An open menu: a column of rows at a regular pitch on a panel, under the word that opened it. 12-13: a
+        column with no opener is left alone (a table's column of times, a list): its rows are text, or items when
+        an icon leads them."""
+        menus: list[dict] = []
+        runs = sorted(R.stacks(self.free_groups()), key=lambda r: (r[0]["box"][0] // 8, r[0]["box"][1]))
+        for run in runs:
+            run = [g for g in run if id(g) not in self.used]   # a shortcut column, already taken by its rows
+            if len(run) < 3:
+                continue
+            pitch = statistics.median([centre(b["box"])[1] - centre(a["box"])[1] for a, b in zip(run, run[1:])])
+            panel = R.panel_of(run, self.boxes, pitch, self.W)
+            # 12-13: a separator breaks a menu's pitch; the rows after it, in the same column just below, are
+            # the same menu
+            menu = next((m for m in menus if abs(m["x"] - run[0]["box"][0]) <= 4
+                         and 0 < centre(run[0]["box"])[1] - m["last"] <= 3 * m["pitch"]), None)
+            if menu is None:
+                opener = R.opener(panel, self.free_groups(), run)
+                if opener is None:
+                    continue
+                menu = {"x": run[0]["box"][0], "pitch": pitch, "header": self.add("menu", opener["text"], (), panel)}
+                menus.append(menu)
+            else:
+                panel = join([menu["header"].box, panel])
+                menu["header"].box = panel
+            menu["last"] = centre(run[-1]["box"])[1]
+            family = ("menu", id(menu))
+            for g in run:
+                self.used.add(id(g))
+                cy = centre(g["box"])[1]
+                row = (panel[0], int(cy - pitch / 2), panel[2], int(pitch))
+                item = self.add("item", g["text"], (), row, label=g["box"], family=family)
+                item.ink = g["ink"]
+                for other in self.free_groups():
+                    ob = other["box"]
+                    if abs(centre(ob)[1] - cy) <= 5 and ob[0] > right(g["box"]) + 8 and holds(panel, centre(ob)):
+                        self.used.add(id(other))
+                        item.extra["shortcut"] = other["text"]
+                for p in self.free_pool():
+                    pb = box(p)
+                    if (holds(row, centre(pb)) and pb[0] > panel[0] + 0.75 * panel[2] and pb[2] <= 14
+                            and pb[3] <= 14):
+                        self.used.add(id(p))
+                        item.state += ("submenu",)
+        self.panels = [m["header"].box for m in menus]
+        for e in self.elements:   # rows were cut before the panel grew
+            if e.extra.get("family") and e.extra["family"][0] == "menu":
+                m = next(m for m in menus if id(m) == e.extra["family"][1])
+                pb = m["header"].box
+                y0, y1 = max(e.box[1], pb[1]), min(R.bottom(e.box), R.bottom(pb))
+                e.box = (pb[0], y0, pb[2], y1 - y0)
+
+    # --- toggles ---
+
+    def find_toggles(self) -> None:
+        made: list[Box] = []
+        for b in sorted(self.boxes, key=lambda b: -R.area(b["box"])):
+            bb = b["box"]
+            if any(inside(bb, m, 2) for m in made):
+                continue
+            state = R.toggle_state(b, self.boxes)
+            if state is None:
+                continue
+            cy = centre(bb)[1]
+            labels = [e for e in self.elements if e.kind == "item" and abs(centre(e.extra["label"])[1] - cy)
+                      <= bb[3] / 2 + 3 and 0 <= e.extra["label"][0] - right(bb) <= 2.5 * bb[3] + 4]
+            groups = [g for g in self.free_groups() if abs(centre(g["box"])[1] - cy) <= bb[3] / 2 + 3
+                      and 0 <= g["box"][0] - right(bb) <= 2.5 * bb[3] + 4]
+            ring = max((e for e in self.edges if inside(bb, box(e), 4) and R.area(box(e)) <= 2 * R.area(bb)),
+                       default=None, key=lambda e: R.area(box(e)))
+            outer = join([bb, box(ring)]) if ring is not None else bb
+            if labels:
+                item = labels[0]
+                item.kind, item.state = "toggle", (state,) + item.state
+                item.extra["check"] = outer
+            elif groups:
+                g = min(groups, key=lambda g: g["box"][0])
+                self.used.add(id(g))
+                el = self.add("toggle", g["text"], (state,), join([outer, g["box"]]), label=g["box"], check=outer)
+                el.ink = g["ink"]
+            else:
+                continue
+            made.append(outer)
+            self.used.add(id(b))
+            for p in self.free_pool():
+                if R.iou(box(p), outer) >= 0.4 or inside(box(p), outer, 3):
+                    self.used.add(id(p))
+
+    # --- tabs ---
+
+    def find_tabs(self) -> None:
+        """A row of at least two labels, each with a small mark to its right (a close button, an unsaved dot)
+        before the next label: tabs. The one with a strong-coloured bar under it is selected."""
+        groups = sorted(self.free_groups(), key=lambda g: g["box"][0])
+        rows: list[list[dict]] = []
+        for g in groups:
+            row = next((r for r in rows if abs(centre(r[0]["box"])[1] - centre(g["box"])[1]) <= 4), None)
+            (row.append(g) if row is not None else rows.append([g]))
+        bars = [f for f in self.flats if f["h"] <= 5 and f["w"] >= 20 and R.saturated(f["fill"])]
+        for row in rows:
+            pairs = []
+            for i, g in enumerate(row):
+                limit = row[i + 1]["box"][0] if i + 1 < len(row) else g["box"][0] + 260
+                marks = [p for p in self.free_pool() if 6 <= p["w"] <= 16 and 6 <= p["h"] <= 16
+                         and abs(p["w"] - p["h"]) <= 2
+                         and abs(centre(box(p))[1] - centre(g["box"])[1]) <= 6 and right(g["box"]) < p["x"] < limit]
+                if marks:
+                    pairs.append((g, min(marks, key=lambda p: p["x"])))
+            if len(pairs) < 2:
+                continue
+            for g, mark in pairs:
+                self.used.add(id(g))
+                gx = centre(g["box"])[0]
+                bar = next((f for f in bars if f["x"] <= gx <= f["x"] + f["w"]
+                            and 0 <= f["y"] - R.bottom(g["box"]) <= 30), None)
+                tab = self.add("tab", g["text"], ("selected",) if bar else (), join([g["box"], box(mark)]),
+                               label=g["box"], family=("tabs", centre(g["box"])[1] // 8))
+                tab.ink = g["ink"]
+                tab.extra["mark"] = mark   # the close mark stays an icon of its own
+
+    # --- buttons, fields, segmented bars ---
+
+    def find_buttons(self) -> None:
+        """Buttons and fields. First bars cut into slots (a path bar's crumbs, a dialog's row of buttons that
+        share their borders): an outline or a closed rect 12-60 px tall that two or more fills of its height
+        cover side by side. Then single boxes: an outline around a fill, or a fill unlike its surroundings."""
+        bars = [box(e) for e in self.edges] + self.rects
+        for rb in sorted(set(bars), key=lambda b: -b[2]):
+            if not (12 <= rb[3] <= 60 and rb[2] >= 2 * rb[3]):
+                continue
+            slots = [b for b in self.boxes if b["flat"] is not None and inside(b["box"], rb, 1)
+                     and b["box"][3] >= rb[3] - 6 and b["box"][2] >= 10 and R.area(b["box"]) < R.area(rb) * 0.95]
+            slots.sort(key=lambda b: b["box"][0])
+            slots = [s for i, s in enumerate(slots)
+                     if not any(right(t["box"]) - s["box"][0] > 2 for t in slots[:i])]
+            if len(slots) < 2 or sum(s["box"][2] for s in slots) < 0.7 * rb[2]:
+                continue
+            for s in slots:
+                if id(s) not in self.used:
+                    self.button(s, family=("bar", rb), slot=rb)
+                    self.used.add(id(s))
+        for b in sorted(self.boxes, key=lambda b: R.area(b["box"])):
+            bb = b["box"]
+            if id(b) in self.used or not 16 <= bb[3] <= 60 or bb[2] < 16:
+                continue
+            if bb[2] > 400:   # only a field is that wide
+                light = R.luma(b["fill"]) >= 200 and R.chroma(b["fill"]) <= 30
+                if b["framed"] and light and bb[2] >= 4 * bb[3] and not any(inside(bb, p, 2) for p in self.panels):
+                    self.field(b, [g for g in self.free_groups() if holds(bb, centre(g["box"]))][:1])
+                continue
+            if any(holds(w["bar"], centre(bb)) for w in self.windows) or any(inside(bb, p, 2) for p in self.panels):
+                continue
+            fill = R.parent_fill(self.boxes, self.boxes.index(b))
+            if not (b["framed"] or (fill is not None and R.cdiff(b["fill"], fill) > 24)):
+                continue
+            self.button(b, family=("in", b.get("parent")))
+
+    def button(self, b: dict, family, slot: Box | None = None) -> None:
+        bb = b["box"]
+        groups = [g for g in self.free_groups() if holds(bb, centre(g["box"]))]
+        marks = [p for p in self.free_pool() if inside(box(p), bb, 1) and box(p) != bb]
+        words = sum(len(g["words"]) for g in groups)
+        if len(groups) > 1 or words > 3:
+            return
+        # 12-13: a framed box holding only a smaller framed box is a frame around a button, not one
+        marks = [p for p in marks if R.iou(box(p), bb) < 0.7]
+        # a drop-down's arrow: a small flat mark (twice as wide as tall) at the box's right end
+        arrow = next((p for p in marks if p["w"] <= 14 and p["h"] <= 10 and p["w"] >= 1.6 * p["h"]
+                      and centre(box(p))[0] > bb[0] + 0.7 * bb[2] and (groups or len(marks) > 1)), None)
+        icons = [p for p in marks if p is not arrow]
+        light = R.luma(b["fill"]) >= 200 and R.chroma(b["fill"]) <= 30
+        if b["framed"] and bb[2] >= 4 * bb[3] and light and words <= 1 and arrow is None and not icons and slot is None:
+            self.field(b, groups)
+            return
+        if not groups and not icons:
+            return
+        self.used.add(id(b))
+        for thing in groups + marks + [p for p in self.free_pool() if R.iou(box(p), bb) >= 0.7]:
+            self.used.add(id(thing))   # its outline too: a button is not also an icon
+        state = ("dropdown",) if arrow is not None else ()
+        el = self.add("button", groups[0]["text"] if groups else "", state, bb, family=family, fill=b["fill"],
+                      border=b["border"], inset=b.get("inset", 0))
+        if groups:
+            el.ink = groups[0]["ink"]
+            el.extra["label"] = groups[0]["box"]
+        else:
+            icon = max(icons, key=lambda p: p["w"] * p["h"])
+            colours = (icon.get("lo", b["fill"]), icon.get("hi", b["fill"]), icon.get("cc", b["fill"]))
+            el.ink = max(abs(R.luma(c) - R.luma(b["fill"])) for c in colours)
+            self.picture(el, bb)
+            el.extra["icon"] = box(icon)
+        if slot is not None:
+            el.extra["slot"] = slot
+
+    def field(self, b: dict, inside_groups: list[dict]) -> None:
+        bb = b["box"]
+        self.used.add(id(b))
+        cy = centre(bb)[1]
+        labels = [g for g in self.free_groups() if g not in inside_groups and abs(centre(g["box"])[1] - cy) <= bb[3] / 2
+                  and 0 <= bb[0] - right(g["box"]) <= 80]
+        label = max(labels, key=lambda g: g["box"][0]) if labels else None
+        if label is not None:
+            self.used.add(id(label))
+        value = inside_groups[0]["text"] if inside_groups else ""
+        for g in inside_groups:
+            self.used.add(id(g))
+        state = ("empty",) if not value else ()
+        if b["border"] is not None and R.saturated(b["border"]):
+            state = ("focused",) + state
+        self.add("field", label["text"] if label else value, state, bb, value=value, family=("field", 0))
+
+    # --- table headers and list rows ---
+
+    def find_headers(self) -> None:
+        """A row of two or more labels just above a large box (within 30 px of its top, across its width) is the
+        box's column headers: each one's cell runs from just before its label to the next cell. 12-13: the file
+        chooser's Name / Size / Type / Modified; a column's sort arrow is part of its header."""
+        tables = [b for b in [box(f) for f in self.flats] + self.rects if b[2] >= 200 and b[3] >= 100]
+        for t in sorted(set(tables), key=lambda b: b[1]):
+            heads = sorted((g for g in self.free_groups() if 4 <= t[1] - centre(g["box"])[1] <= 30
+                            and t[0] <= g["box"][0] and right(g["box"]) <= right(t)), key=lambda g: g["box"][0])
+            if len(heads) < 2 or abs(centre(heads[0]["box"])[1] - centre(heads[-1]["box"])[1]) > 4:
+                continue
+            pad = max(0, heads[0]["box"][0] - t[0])
+            if pad > 24:
+                continue
+            # 12-13: and the cells are drawn: a rule along the box's top starts where a later cell starts (a
+            # window's menu bar above its text area has no such breaks)
+            hrules = [r for r in self.raw.get("rules") or [] if r["o"] == "h" and t[1] - 3 <= r["y"] <= t[1] + 1]
+            if not any(abs(r["x"] - (g["box"][0] - pad)) <= 4 for r in hrules for g in heads[1:]):
+                continue
+            cy = statistics.median(centre(g["box"])[1] for g in heads)
+            half = t[1] - cy
+            for i, g in enumerate(heads):
+                x0 = g["box"][0] - pad
+                x1 = heads[i + 1]["box"][0] - pad if i + 1 < len(heads) else right(t)
+                cell = (x0, int(cy - half), x1 - x0, int(2 * half))
+                self.used.add(id(g))
+                el = self.add("text", g["text"], (), cell, label=g["box"], header=True)
+                el.ink = g["ink"]
+                for p in self.free_pool():
+                    if holds(cell, centre(box(p))) and p["w"] <= 14 and p["h"] <= 14:
+                        self.used.add(id(p))
+
+    def widen_rows(self) -> None:
+        """An item led by an icon is a row of a list: it reaches across the list, between the vertical rules on
+        either side of it (a sidebar's edge, a pane's divider), so its box is the row one would click. Its click
+        stays on the label."""
+        rules = [r for r in self.raw.get("rules") or [] if r["o"] == "v"]
+        for e in self.elements:
+            if e.kind != "item" or not isinstance(e.extra.get("icon"), dict):
+                continue
+            cy = centre(e.box)[1]
+            spans = [r for r in rules if r["y"] <= cy <= r["y"] + r["len"]]
+            left = [r["x"] for r in spans if r["x"] < e.box[0]]
+            right_ = [r["x"] for r in spans if r["x"] >= right(e.box)]
+            if not left or not right_:
+                continue
+            x0, x1 = max(left) + 1, min(right_)
+            h = e.box[3] + 9
+            e.box = (x0, int(cy - h / 2), x1 - x0, h)
+
+    # --- icons, text, objects ---
+
+    def find_icons(self, scene_mode: bool) -> None:
+        for p in self.free_pool():
+            pb = box(p)
+            pc = centre(pb)
+            # an icon just left of a label is that label's (a folder before "desk"): folded into the item
+            # 12-13: an icon as tall as the text at least, and not a flat arrow (a column's sort mark is not "Size")
+            row = [g for g in self.groups if abs(centre(g["box"])[1] - pc[1]) <= max(pb[3], g["box"][3]) / 2 + 2
+                   and 0 <= g["box"][0] - right(pb) <= 32 and pb[3] >= 0.8 * g["h"] and pb[2] >= 0.5 * pb[3]
+                   and pb[3] >= 0.5 * pb[2]]
+            target = None
+            if row:
+                g = min(row, key=lambda g: g["box"][0])
+                target = next((e for e in self.elements if e.extra.get("label") == g["box"]), None)
+                if target is None and id(g) not in self.used:
+                    self.used.add(id(g))
+                    target = self.add("item", g["text"], (), join([pb, g["box"]]), label=g["box"],
+                                      family=("list", pb[0] // 8))
+                    target.ink = g["ink"]
+            if target is not None and target.kind in ("item", "text", "toggle"):
+                self.used.add(id(p))
+                if target.kind == "text":
+                    target.kind = "item"
+                holder = Element("icon", box=pb)
+                self.picture(holder, pb)
+                target.extra["icon"] = {"box": pb, "dh": holder.dh, "fp": holder.fp, "sd": holder.extra.get("sd", 0)}
+                continue
+            if scene_mode:
+                continue
+            self.used.add(id(p))
+            el = self.add("icon", "", (), pb)
+            self.picture(el, pb)
+
+    def find_text(self) -> None:
+        icons = [e.box for e in self.elements if e.kind in ("icon", "button", "toggle")]
+        for g in self.free_groups():
+            gb = g["box"]
+            covered = sum(R.meet(gb, b) for b in icons)
+            if covered * 2 >= R.area(gb):   # 12-13: OCR reads a row of window buttons as "00x": not text
+                self.used.add(id(g))
+                continue
+            self.used.add(id(g))
+            el = self.add("text", g["text"], (), gb, label=gb)
+            el.ink = g["ink"]
+
+    def find_scene(self) -> None:
+        """No window: a board, a map, a drawing. A grid if there is one, objects on it or on the regions, and the
+        regions themselves by colour."""
+        self.grid = find_grid(self.flats)
+        members = set(self.grid.members) if self.grid else set()
+        if self.grid is not None:
+            self.add("grid", f"{self.grid.cols}x{self.grid.rows}", (), self.grid.box)
+        objects = 0
+        for p in self.free_pool():
+            pb = box(p)
+            if self.grid is None and pb[2] * pb[3] > 0.25 * self.W * self.H:
+                continue
+            bodies = [f for f in self.flats if inside(box(f), pb, 2) and f["area"] * 4 >= R.area(pb)
+                      and self.flats.index(f) not in members]
+            body = max(bodies, key=lambda f: f["area"], default=None)
+            under = (cell_fill(self.flats, self.grid, centre(pb)) if self.grid and holds(self.grid.box, centre(pb))
+                     else None)
+            if body is None:
+                # 12-13: a gap in a faint outline (white on a cream square) let its inside run into the cell:
+                # the outline's own row-by-row fill stands in, coloured by its colour farthest from the cell
+                if "fr" not in p:
+                    continue
+                colours = [p["lo"], p["hi"], p["cc"]]
+                fill = max(colours, key=lambda c: R.cdiff(c, under)) if under is not None else p["cc"]
+                body = {"fr": p["fr"], "pr": p["pr"], "pc": p["pc"], "w": p["w"], "h": p["h"], "fill": fill}
+            hollow = under is not None and R.cdiff(body["fill"], under) <= 30
+            look = f"{R.colour_word(body['fill'])} {'ring' if hollow else R.shape(body)}"
+            self.used.add(id(p))
+            el = self.add("object", "", (), pb, look=look)
+            el.text = look
+            self.picture(el, pb)
+            objects += 1
+        if not objects and self.grid is None:
+            return
+        regions: dict[str, list[dict]] = {}
+        for i, f in enumerate(self.flats):
+            if i in members or f["area"] < 0.015 * self.W * self.H:
+                continue
+            if self.grid is not None and (inside(box(f), self.grid.box, 2) or inside(self.grid.box, box(f), 2)):
+                continue
+            regions.setdefault(R.colour_word(f["fill"]), []).append(f)
+        for word, parts in regions.items():
+            whole = join(box(f) for f in parts)
+            big = max(parts, key=lambda f: f["area"])
+            el = self.add("region", word, (), whole, part=box(big))
+            el.extra["area"] = sum(f["area"] for f in parts)
+
+    # --- states that need siblings ---
+
+    def sibling_states(self) -> None:
+        families: dict = {}
+        for e in self.elements:
+            fam = e.extra.get("family")
+            if fam is not None and e.kind in ("item", "button", "tab", "toggle"):
+                families.setdefault(repr(fam), []).append(e)
+        for members in families.values():
+            if len(members) < 2:
+                continue
+            for e in members:
+                others = [o for o in members if o is not e]
+                usual = statistics.median(o.ink for o in others)
+                # 12-13: contrast against the box's own background, so white on blue is as strong as black on
+                # white; a disabled label has under ~0.6 of its siblings' (GTK's grey: 0.47-0.52)
+                if usual > 0 and e.ink <= 0.62 * usual and "disabled" not in e.state:
+                    e.state += ("disabled",)
+            fills = [tuple(e.extra["fill"]) for e in members if e.extra.get("fill") is not None]
+            if len(fills) == len(members) and all(e.kind == "button" for e in members):
+                for e in members:
+                    others = [tuple(o.extra["fill"]) for o in members if o is not e]
+                    common = max(set(others), key=others.count)
+                    if R.cdiff(e.extra["fill"], common) > 40:
+                        if len(members) > 2:
+                            e.state += ("selected",)   # one of a row drawn unlike the rest: toggled, current
+                        elif R.saturated(e.extra["fill"]) and not R.saturated(common):
+                            # two unlike buttons (OK and Cancel) have no majority: the strong colour marks the
+                            # default one
+                            e.state += ("selected",)
+                borders = [e.extra.get("border") for e in members]
+                for e in members:
+                    b = e.extra.get("border")
+                    if b is not None and R.saturated(b) and not any(o is not None and R.saturated(o)
+                                                                    for o in borders if o is not b):
+                        e.state += ("focused",)
+            # a focus ring inside a button leaves its fill smaller than its siblings' (12-13, the dialog's
+            # default Save: a dotted ring inset 2 px): in a row of buttons of about one size, the one inset on both
+            # sides has the focus
+            row = [e for e in members if e.kind == "button" and abs(centre(e.box)[1] - centre(members[0].box)[1]) <= 3]
+            if len(row) >= 2 and len(row) == len(members):
+                hs, ws = statistics.median(e.box[3] for e in row), statistics.median(e.box[2] for e in row)
+                for e in row:
+                    if (e.box[3] <= hs - 2 and e.box[2] <= ws - 2 and max(e.box[2] for e in row) <= 1.3 * ws
+                            and "focused" not in e.state):
+                        e.state += ("focused",)
+
+    # --- order, numbers, zones, clicks ---
+
+    def finish(self) -> tuple[list[Element], Box | None]:
+        dialogs = [w for w in self.windows if any(o is not w and R.area(o["box"]) > R.area(w["box"])
+                                                  and R.meet(o["box"], w["box"]) for o in self.windows)]
+        top = self.panels[-1] if self.panels else (min(dialogs, key=lambda w: R.area(w["box"]))["box"] if dialogs
+                                                   else None)
+        for e in self.elements:
+            holder = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
+                           if inside(e.box, w["box"], 2) and e.kind != "window"), self.screen)
+            if self.grid is not None and e.kind == "object" and self.grid.cell(centre(e.box)):
+                e.at = self.grid.cell(centre(e.box))
+            elif e.kind not in HEADERS:
+                e.at = R.zone(e.box, holder)
+            label = e.extra.get("label")
+            if e.kind == "field":
+                e.click = (e.box[0] + 12, round(centre(e.box)[1]))
+            elif e.kind == "toggle" and e.extra.get("check"):
+                e.click = tuple(round(v) for v in centre(e.extra["check"]))
+            elif e.kind in ("item", "text", "tab") and isinstance(label, tuple):
+                e.click = tuple(round(v) for v in centre(label))
+            else:
+                e.click = tuple(round(v) for v in centre(e.box))
+            if e.kind in ("icon", "object") or (e.kind == "button" and not e.text):
+                if e.dh and self.vocab is not None:
+                    found = self.vocab.match(e.dh, e.fp, sd=e.extra.get("sd", 99))
+                    if found:
+                        e.name, e.guess = found
+            icon = e.extra.get("icon")
+            if isinstance(icon, dict) and icon.get("dh") and self.vocab is not None and e.text:
+                self.vocab.saw_label(icon["dh"], icon.get("fp"), e.text, sd=icon.get("sd", 99))
+
+        def band(e: Element) -> tuple:
+            in_top = top is not None and holds(top, centre(e.box)) and e.kind != "window"
+            cx, cy = centre(e.box)
+            return (0 if in_top else 1, int(e.box[1] // 12) if e.kind != "item" else int(cy // 12), e.box[0])
+
+        headers = [e for e in self.elements if e.kind in HEADERS]
+        things = sorted((e for e in self.elements if e.kind not in HEADERS), key=band)
+        keep = [e for e in things if e.kind in INTERACTIVE]
+        rest = [e for e in things if e.kind not in INTERACTIVE]
+        chosen = set(map(id, (keep + rest)[:MAX_ELEMENTS]))
+        things = [e for e in things if id(e) in chosen]
+        for n, e in enumerate(things, 1):
+            e.id = n
+        ordered = []
+        for h in sorted(headers, key=lambda h: (0 if top is not None and inside(h.box, top, 2) and h.kind == "menu"
+                                                 else 1, h.box[1])):
+            ordered.append(h)
+        ordered += things
+        for e in ordered:   # each thing's header: the smallest window or menu holding it
+            holders = [i for i, h in enumerate(ordered) if h.kind in HEADERS and h is not e and inside(e.box, h.box, 2)]
+            e.parent = min(holders, key=lambda i: R.area(ordered[i].box)) + 1 if holders else 0
+        self.more = len(keep) + len(rest) - len(things)
+        return ordered, top
+
+
+def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame=None) -> Scene:
+    """One parse of the helper as a scene (see the module's docstring)."""
+    b = _Builder(raw, focus, vocab)
+    b.read()
+    b.find_windows()
+    b.find_stacks()
+    b.find_toggles()
+    b.find_buttons()
+    b.find_tabs()
+    b.find_headers()
+    scene_mode = not b.windows
+    b.find_icons(scene_mode)
+    b.widen_rows()
+    b.find_text()
+    if scene_mode:
+        b.find_scene()
+    b.sibling_states()
+    elements, top = b.finish()
+    return Scene(scene_id, focus, b.W, b.H, elements, reader_lines(raw), b.words, b.grid, top,
+                 bool(raw.get("cut")), frame, dict(raw.get("ms") or {}), b.more, raw.get("diff"))

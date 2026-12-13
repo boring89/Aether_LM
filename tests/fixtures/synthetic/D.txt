@@ -1,0 +1,27 @@
+# 480x320: an options dialog: checkboxes, radios, an info icon, OK (default) and Cancel (M40 scene D)
+@bg #2b2b2b
+@rect 40 30 400 260 #ececec
+@rect 40 30 400 28 #3c6eb4
+@text 52 36 15 #ffffff Options
+@line 416 38 428 50 2 #ffffff
+@line 428 38 416 50 2 #ffffff
+@rect 70 80 16 16 #6a6a6a
+@rect 71 81 14 14 #ffffff
+@text 96 80 14 #202020 Show grid
+@rect 70 112 16 16 #3c6eb4
+@line 73 120 77 124 2 #ffffff
+@line 77 124 84 115 2 #ffffff
+@text 96 112 14 #202020 Sound
+@ring 78 160 8 1.5 #6a6a6a
+@text 96 152 14 #202020 Easy
+@ring 78 190 8 1.5 #3c6eb4
+@ellipse 78 190 4 4 #3c6eb4
+@text 96 182 14 #202020 Hard
+@ring 400 100 10 2 #3c6eb4
+@rect 399 98 3 8 #3c6eb4
+@rect 399 93 3 3 #3c6eb4
+@rect 280 240 70 30 #3c6eb4
+@text 304 246 14 #ffffff OK
+@rect 358 240 70 30 #a0a0a0
+@rect 359 241 68 28 #f8f8f8
+@text 371 246 14 #202020 Cancel

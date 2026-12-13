@@ -46,6 +46,15 @@ KEY Ctrl+A
 TYPE 279
 KEY Ctrl+S"""
 
+# M40 (12-13): put before "For example:" when the screen comes numbered (the constant above stays as it is,
+# so a reader of M39's prompt, and its example, are unchanged)
+EYES_NOTE = """With the eyes on, the screen is a numbered list of things (windows, menus, buttons, fields, icons, text):
+CLICK #<n>        clicks thing n of the numbered list (not a line)
+NAME #<n> <word>  remembers your own word for icon or object n (1-3 plain words), so next time it shows by name
+"disabled" means it cannot be used now; "icon ?" means not named yet; "close?" is a guess.
+每個結果會說畫面變了什麼；nothing changed 表示動作沒有效果，換個方法。
+"""
+
 WORDS = ("apple", "river", "stone", "cloud", "tiger", "maple", "bread", "chair", "lemon", "ocean", "piano",
          "robot", "sugar", "train", "wheat", "zebra", "eagle", "flame", "grape", "honey", "ivory", "jelly",
          "koala", "llama", "mango", "noble", "olive", "pearl", "quilt", "raven", "sheep", "tulip", "umbra",
@@ -146,7 +155,7 @@ def climb(state: dict, good: bool) -> None:
 
 @dataclass
 class Action:
-    verb: str            # KEY, TYPE, CLICK, LINE (CLICK #n), DONE, GIVE UP
+    verb: str            # KEY, TYPE, CLICK, LINE (CLICK #n), NAME (NAME #n word), DONE, GIVE UP
     arg: str = ""
     n: int = 1
 
@@ -157,6 +166,8 @@ class Action:
             return f'CLICK "{self.arg[:60]}"' + (f" {self.n}" if self.n > 1 else "")
         if self.verb == "LINE":
             return f"CLICK #{self.n}"
+        if self.verb == "NAME":
+            return f"NAME #{self.n} {self.arg}"
         return f"{self.verb} {self.arg}".strip()
 
 
@@ -166,7 +177,7 @@ MAX_ACTIONS = 3
 MAX_CLICK = 100  # characters of a click's text, as VM.Desktop takes (vm/desktop.py MAX_LINE)
 # 12-13: in capitals only, as the prompt writes them, so a line of prose ("Type the total then save.") is passed
 # over, not typed; a colon after the verb ("TYPE: 279", as THINK: has one) is dropped
-_VERBS = r"(KEY|TYPE|CLICK|DONE|GIVE\s*UP)"
+_VERBS = r"(KEY|TYPE|CLICK|NAME|DONE|GIVE\s*UP)"
 _VERB = re.compile(_VERBS + r"\b\s*[:：]?\s*(.*)")
 _EMPHASIS = re.compile(r"^[*_]{1,2}" + _VERBS + r"(\s*[:：]?)[*_]{1,2}")  # **TYPE** or __KEY:__
 
@@ -228,13 +239,48 @@ def parse_actions(text: str) -> tuple[list[Action], str | None]:
                 return [], f"CLICK text is at most {MAX_CLICK} characters: name a short piece of what the screen shows"
             else:
                 actions.append(Action("CLICK", click, max(1, int(quoted.group(3) or 1) if quoted else 1)))
+        elif verb == "NAME":
+            named = re.fullmatch(r"#\s*(\d{1,3})\s+[\"']?([^\"']+?)[\"']?", rest)
+            if not named:
+                return [], "NAME needs a number and a word, as NAME #7 close"
+            word = " ".join(named.group(2).lower().split())
+            if not re.fullmatch(r"[a-z0-9 -]{1,24}", word) or len(word.split()) > 3:
+                return [], "a NAME is 1-3 plain words (a-z, 0-9, -), at most 24 characters"
+            actions.append(Action("NAME", word, int(named.group(1))))
         else:
             actions.append(Action(verb))
         if actions[-1].verb in ("DONE", "GIVE UP") or len(actions) >= MAX_ACTIONS:
             break
     if not actions:
-        return [], "no command found: reply with KEY, TYPE, CLICK, DONE or GIVE UP lines"
+        return [], "no command found: reply with KEY, TYPE, CLICK, NAME, DONE or GIVE UP lines"
     return actions, None
+
+
+def desk_prompt(screen: dict) -> str:
+    """The system prompt: DESK_PROMPT, with EYES_NOTE before its example when the screen comes numbered."""
+    if "scene" not in (screen or {}):
+        return DESK_PROMPT
+    head, example = DESK_PROMPT.split("For example:", 1)
+    return f"{head}{EYES_NOTE}For example:{example}"
+
+
+def said_as(action: Action, screen: dict) -> str:
+    """An action as a done line tells it. 12-13: on a numbered screen by what it pointed at, never as #n: the
+    next view numbers afresh, and an old #9 would point at something else."""
+    if action.verb not in ("LINE", "NAME") or "scene" not in (screen or {}):
+        return action.describe()
+    thing = next((e for e in screen.get("elements") or [] if e.get("id") == action.n), None)
+    if thing is None:
+        what = "a numbered thing"
+    else:
+        label = thing.get("text") or thing.get("name") or "?"
+        what = f'{thing.get("kind")} "{label}"' if thing.get("text") else f'{thing.get("kind")} {label}'
+    return f"NAME {what} {action.arg}" if action.verb == "NAME" else f"CLICK {what}"
+
+
+def done_line(text: str, limit: int = 120) -> str:
+    text = re.sub(r"#(?=\d)", "", text)   # no "#5" from a summary either
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
 # --------------------------------------------------------------------------- the activity
@@ -318,6 +364,7 @@ class DesktopMixin:
         if self.record:
             self.record("desktop", {"level": task.level, "kind": task.kind, "good": good, "steps": result["steps"],
                                     "calls": result["calls"], "reason": result["reason"],
+                                    "named": result.get("named", 0), "nothing": result.get("nothing", 0),
                                     "expected": task.expected[:200], "got": (result["got"] or "")[:200]})
         self._did("desktop", f"用電腦：{task.short}（第{task.level}級，{'做到了' if good else '沒做到'}）", away=True)
         return result
@@ -334,8 +381,10 @@ class DesktopMixin:
 
     def _desktop_session(self, task: Task) -> dict:
         desk = self._desk()
-        opened = self._desk_call({"action": "open", "app": task.app, "file": task.file, "seed": task.seed},
-                                 120 + VM_BOOT_WAIT)
+        # M40: her sight may name an icon while the desktop opens, only when no one is about (12-13)
+        names = 1 if not self.held and not self.asleep() else None
+        opened = self._desk_call({"action": "open", "app": task.app, "file": task.file, "seed": task.seed,
+                                  "names": names}, 120 + VM_BOOT_WAIT)
         try:
             if opened.get("error"):
                 raise _Interrupted(f"{task.app} did not open: {opened.get('message', opened['error'])}")
@@ -352,26 +401,33 @@ class DesktopMixin:
         desk["now"] = {"goal": task.short, "level": task.level, "kind": task.kind, "step": 0, "at": self.clock()}
         done: list[str] = []
         note, got, unread, said_done, calls = "", None, 0, 0, 0
+        counts = {"named": 0, "nothing": 0}   # M40
 
         def act(params: dict) -> dict:
             value = self._desk_call(params)
             if value.get("boots") != boots:
                 raise _Interrupted("the desktop was reset (the VM booted again)")
+            if isinstance(value.get("eyes"), dict):
+                desk["eyes"] = value["eyes"]   # M40: for the outlook, which cannot reach the desk (12-13)
             return value
+
+        keep_eyes = opened.get("eyes")
+        if isinstance(keep_eyes, dict):
+            desk["eyes"] = keep_eyes
 
         def finish(good: bool, reason: str) -> dict:
             verdict = "做到了" if good else "沒做到"
             memory = (f"我在工作坊的電腦上{task.short}（第 {task.level} 級）：{verdict}，用了 {calls} 步。"
                       + ("" if good or got is None else f"檔案最後寫著：{norm(got)[:80]}"))
             return {"good": good, "steps": calls, "calls": calls, "reason": reason, "got": got, "memory": memory,
-                    "level": task.level, "kind": task.kind}
+                    "level": task.level, "kind": task.kind, **counts}
 
         for step in range(self.desktop_steps):
             if (self.held or self.asleep()
                     or (self.inner["last_user"], self.inner.get("last_visit")) != quiet_since):
                 raise _SteppedAside("someone came, or the computer is wanted")
             desk["now"]["step"] = step + 1
-            reply = self.model.chat([{"role": "system", "content": DESK_PROMPT},
+            reply = self.model.chat([{"role": "system", "content": desk_prompt(screen)},
                                      {"role": "user", "content": self._desk_view(task, screen, done, note,
                                                                                  self.desktop_steps - step)}])
             calls += 1
@@ -392,8 +448,9 @@ class DesktopMixin:
                     ended = action.verb
                     break
                 params = self._desk_params(action, shown)
+                said = said_as(action, shown)
                 if isinstance(params, str):
-                    done.append(f"{action.describe()} -> not done: {params}")
+                    done.append(done_line(f"{said} -> not done: {params}"))
                     break
                 try:
                     value = act(params)
@@ -402,13 +459,22 @@ class DesktopMixin:
                         raise
                     # 12-13: parameters the model chose that VM.Desktop takes otherwise than the parser does:
                     # one step lost, as an unknown key is, not the session
-                    done.append(f"{action.describe()} -> not done: {str(exc).split(': ', 1)[-1]}")
+                    done.append(done_line(f"{said} -> not done: {str(exc).split(': ', 1)[-1]}"))
                     break
                 screen = value.get("screen") or screen
                 if value.get("error"):
-                    done.append(f"{action.describe()} -> not done: {value.get('message') or value['error']}")
+                    done.append(done_line(f"{said} -> not done: {value.get('message') or value['error']}"))
                     break
-                done.append(f"{action.describe()} -> ok")
+                change = value.get("change")
+                if action.verb == "NAME":
+                    counts["named"] += 1
+                    done.append(done_line(f"{said} -> ok, remembered"))
+                elif isinstance(change, dict):
+                    counts["nothing"] += bool(change.get("nothing"))
+                    done.append(done_line(f"{said} -> ok, but nothing changed" if change.get("nothing")
+                                          else f"{said} -> ok: {change.get('summary', '')}"))
+                else:
+                    done.append(f"{said} -> ok")
             got = self._desk_read(task, act)
             if task.check(got):
                 return finish(True, "done")
@@ -428,13 +494,23 @@ class DesktopMixin:
     @staticmethod
     def _desk_params(action: Action, screen: dict) -> dict | str:
         """The VM.Desktop request for an action, or why there is none. CLICK #n names line n's text, counted
-        among the lines that read the same, so it is still a click on text that OCR found."""
+        among the lines that read the same, so it is still a click on text that OCR found. M40: on a numbered
+        screen (one with a ``scene``, even an empty one) #n is thing n of that screen instead."""
         if action.verb == "KEY":
             return {"action": "key", "key": action.arg}
         if action.verb == "TYPE":
             return {"action": "type", "text": action.arg}
         if action.verb == "CLICK":
             return {"action": "click", "text": action.arg[:MAX_CLICK], "occurrence": max(1, min(9, action.n))}
+        if "scene" in screen:
+            ids = {e.get("id") for e in screen.get("elements") or []}
+            if action.n not in ids:
+                return f"there is no #{action.n}"
+            if action.verb == "NAME":
+                return {"action": "name", "element": action.n, "scene": screen["scene"], "text": action.arg}
+            return {"action": "click", "element": action.n, "scene": screen["scene"]}
+        if action.verb == "NAME":
+            return "no numbered things on this screen"
         lines = screen.get("lines") or []
         if not 1 <= action.n <= len(lines):
             return f"there is no line #{action.n} on the screen"
@@ -447,9 +523,14 @@ class DesktopMixin:
     @staticmethod
     def _desk_view(task: Task, screen: dict, done: list[str], note: str, left: int) -> str:
         lines = screen.get("lines") or []
-        shown = "\n".join(f"[{i}] {line['text']}" for i, line in enumerate(lines, 1)) or "(no text on the screen)"
+        if screen.get("view") is not None:   # M40: the numbered things in place of the lines
+            shown = screen["view"] or "(nothing on the screen)"
+            title = "What is on the screen:"
+        else:
+            shown = "\n".join(f"[{i}] {line['text']}" for i, line in enumerate(lines, 1)) or "(no text on the screen)"
+            title = "The screen's text:"
         return (f"Task: {task.goal}\n\nWindow title: {screen.get('focus') or '(none)'}\n"
-                f"The screen's text:\n{shown}\n\n"
+                f"{title}\n{shown}\n\n"
                 + ("What you did so far:\n" + "\n".join(f"- {d}" for d in done[-4:]) + "\n\n" if done else "")
                 + (f"{note}\n\n" if note else "")
                 + f"Steps left: {left}. Reply with THINK: and then your commands.")

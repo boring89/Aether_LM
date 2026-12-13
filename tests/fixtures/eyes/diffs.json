@@ -1,0 +1,148 @@
+{
+ "A>A2": {
+  "boxes": [
+   [
+    232,
+    296,
+    48,
+    48,
+    1200
+   ],
+   [
+    232,
+    233,
+    48,
+    47,
+    1152
+   ]
+  ],
+  "frac": 0.0071,
+  "resized": false,
+  "shift": null
+ },
+ "B>B2": {
+  "boxes": [
+   [
+    236,
+    236,
+    28,
+    28,
+    640
+   ],
+   [
+    276,
+    236,
+    28,
+    28,
+    640
+   ],
+   [
+    291,
+    141,
+    18,
+    18,
+    276
+   ],
+   [
+    511,
+    211,
+    18,
+    18,
+    276
+   ]
+  ],
+  "frac": 0.0038,
+  "resized": false,
+  "shift": null
+ },
+ "mousepad-file-menu>mousepad-edit-menu": {
+  "boxes": [
+   [
+    192,
+    157,
+    382,
+    398,
+    17176
+   ]
+  ],
+  "frac": 0.0218,
+  "resized": false,
+  "shift": null
+ },
+ "mousepad>mousepad": {
+  "boxes": [],
+  "frac": 0,
+  "resized": false,
+  "shift": null
+ },
+ "mousepad>mousepad-file-menu": {
+  "boxes": [
+   [
+    192,
+    157,
+    304,
+    374,
+    9305
+   ],
+   [
+    220,
+    336,
+    63,
+    34,
+    450
+   ]
+  ],
+  "frac": 0.0124,
+  "resized": false,
+  "shift": null
+ },
+ "mousepad>mousepad-new-tab": {
+  "boxes": [
+   [
+    192,
+    178,
+    640,
+    55,
+    24609
+   ],
+   [
+    394,
+    136,
+    236,
+    11,
+    1482
+   ]
+  ],
+  "frac": 0.0332,
+  "resized": false,
+  "shift": null
+ },
+ "mousepad>mousepad-quit-dialog": {
+  "boxes": [
+   [
+    255,
+    335,
+    516,
+    133,
+    33390
+   ],
+   [
+    192,
+    178,
+    640,
+    51,
+    24828
+   ],
+   [
+    192,
+    132,
+    640,
+    19,
+    11972
+   ]
+  ],
+  "frac": 0.0893,
+  "resized": false,
+  "shift": null
+ }
+}

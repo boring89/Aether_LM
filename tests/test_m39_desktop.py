@@ -568,7 +568,8 @@ class FakeDesk(AbstractComponent):
     def define(self, dmz):
         opt = lambda t: Schema(t, optional=True)  # noqa: E731
         dmz.capability("VM.Desktop", Schema.struct(action=str, app=opt(str), file=opt(str), seed=opt(dict),
-                                                   key=opt(str), text=opt(str), occurrence=opt(int), path=opt(str)),
+                                                   key=opt(str), text=opt(str), occurrence=opt(int), path=opt(str),
+                                                   element=opt(int), scene=opt(int), names=opt(int)),
                        "desktop", Risk.MEDIUM)
 
     def screen(self):

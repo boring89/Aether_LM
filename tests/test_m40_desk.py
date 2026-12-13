@@ -1,0 +1,613 @@
+"""M40 (12-13): the eyes wired into the desk (VM.Desktop) and the desktop activity, with fake eyes and guests."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from aether.core import Result
+from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, Action, DesktopMixin, desk_prompt, done_line,
+                                   parse_actions)
+from aether.perception.eyes.eyes import Eyes
+from aether.perception.eyes.render import render
+from aether.perception.eyes.scene import Element, Scene, build_scene
+from aether.perception.eyes.vocab import Vocabulary
+from aether.perception.vision import PerceptionError
+from aether.vm.desktop import DEPLOYED_OPS, Desk, Refused
+from test_m39_desktop import LINE_TASK, FakeDesk, FakeGuest
+
+FIXTURES = Path(__file__).parent / "fixtures"
+DH = "0001130705130101"
+
+
+def element(kind, text="", box=(0, 0, 10, 10), number=0, state=(), dh="", click=None):
+    e = Element(kind, text, tuple(state), box)
+    e.id, e.dh = number, dh
+    e.click = click or (box[0] + box[2] // 2, box[1] + box[3] // 2)
+    return e
+
+
+def made(*elements, top=None, focus="notes.txt - Mousepad", lines=(("File Edit", 10, 10, 80),)) -> Scene:
+    return Scene(0, focus, 1024, 768, list(elements), list(lines), [], None, top)
+
+
+def save_screen(top=None, save_at=(480, 280)):
+    return made(element("window", "notes.txt - Mousepad", (100, 100, 600, 400)),
+                element("button", "Save", (save_at[0], save_at[1], 60, 30), 1),
+                element("icon", "", (680, 104, 12, 12), 2, dh=DH),
+                element("text", "hello", (120, 200, 40, 12), 3), top=top)
+
+
+class FakeVM:
+    def __init__(self, focus="notes.txt - Mousepad"):
+        self.ops: list[tuple[str, dict]] = []
+        self.focus, self.captures = focus, 0
+
+    def call(self, op, **params):
+        self.ops.append((op, params))
+        if op == "display.capture":
+            self.captures += 1
+            return {"width": 1024, "height": 768, "frame": self.captures, "focus": self.focus, "pointer": [0, 0],
+                    "png": base64.b64encode(f"screen {self.captures}".encode()).decode()}
+        return {}
+
+    def sent(self, *ops):
+        return [(op, p) for op, p in self.ops if op in ops]
+
+
+class FakeVocab:
+    def __init__(self):
+        self.saves = []
+
+    def save(self, force=False):
+        self.saves.append(force)
+
+
+class FakeEyes:
+    """Scenes handed out in turn (the last one again and again), diffs from a list of box lists."""
+
+    def __init__(self, *scenes, boxes=()):
+        self.scenes = list(scenes)
+        self.boxes = list(boxes)
+        self.calls: list[str] = []
+        self.fail_see = 0
+        self.up = True
+        self.vocab = FakeVocab()
+        self.named: list[tuple] = []
+        self.effects: list = []
+
+    def ready(self):
+        return self.up
+
+    def see(self, png, width, height, focus="", prev=None):
+        self.calls.append("see")
+        if self.fail_see:
+            self.fail_see -= 1
+            raise PerceptionError("EYES_FAILED", "the helper fell over")
+        scene = copy.deepcopy(self.scenes[0] if len(self.scenes) == 1 else self.scenes.pop(0))
+        return scene.lines, scene, {}
+
+    def view(self, scene):
+        return render(scene)
+
+    def diff(self, before, after):
+        self.calls.append("diff")
+        return {"boxes": [list(b) + [99] for b in (self.boxes.pop(0) if self.boxes else [])]}
+
+    def name(self, el, word):
+        self.calls.append("name")
+        self.named.append((el.id, word))
+        return True
+
+    def learn_effect(self, el, effect):
+        self.effects.append((el.id, effect))
+
+    def new_session(self):
+        pass
+
+    def flush_names(self, limit=1):
+        self.calls.append("flush")
+        return 0
+
+    def stats(self):
+        return {"known": 3, "tentative": 0, "named_today": 1, "left": 11}
+
+
+def reader(png, width, height):
+    return [("read by the reader", 10, 20, 200)]
+
+
+class DeskTest(unittest.TestCase):
+    def setUp(self):
+        self.now = [1000.0]
+        self.vm = FakeVM()
+
+    def desk(self, eyes=None):
+        return Desk(reader, sleep=lambda s: None, eyes=eyes, clock=lambda: self.now[0])
+
+    def test_without_eyes_it_is_m39(self):
+        desk = self.desk()
+        shown, lines = desk.look(self.vm)
+        self.assertEqual(set(shown), {"focus", "frame", "lines"})
+        self.assertEqual(lines, reader(b"", 0, 0))
+        result = desk.serve(self.vm, "key", {"key": "a"})
+        self.assertEqual(set(result), {"screen"})
+        self.assertEqual(set(result["screen"]), {"focus", "frame", "lines"})
+
+    def test_a_look_numbers_the_screen(self):
+        desk = self.desk(FakeEyes(save_screen()))
+        shown, lines = desk.look(self.vm)
+        self.assertEqual(shown["scene"], 1)
+        self.assertEqual([(e["id"], e["kind"], e["text"]) for e in shown["elements"]],
+                         [(1, "button", "Save"), (2, "icon", ""), (3, "text", "hello")])
+        self.assertIn('#1 button "Save"', shown["view"])
+        self.assertFalse(shown["eyes_off"])
+        self.assertEqual(shown["lines"], [{"text": "File Edit", "x": 10, "y": 10, "w": 80}])
+        self.assertEqual(desk.look(self.vm)[0]["scene"], 2, "never reused")
+        self.assertEqual(desk.serve(self.vm, "look", {})["eyes"],
+                         {"on": True, "cooling": False, "known": 3, "named_today": 1})
+
+    def test_a_click_where_nothing_changed_uses_the_point_it_had(self):
+        eyes = FakeEyes(save_screen(), boxes=[[], [[480, 280, 60, 30]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        result = desk.serve(self.vm, "click", {"element": 1, "scene": number})
+        self.assertEqual(self.vm.sent("hid.click"), [("hid.click", {"x": 510, "y": 295})])
+        self.assertEqual(eyes.calls, ["see", "diff", "diff", "see"], "no read before the click")
+        self.assertIn("change", result)
+        self.assertEqual(set(result["change"]), {"summary", "nothing", "appeared", "gone", "changed"})
+
+    def test_a_click_after_a_change_finds_it_again(self):
+        eyes = FakeEyes(save_screen(), save_screen(save_at=(500, 290)), boxes=[[[470, 270, 100, 60]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        desk.serve(self.vm, "click", {"element": 1, "scene": number})
+        self.assertEqual(self.vm.sent("hid.click"), [("hid.click", {"x": 530, "y": 305})])
+
+    def test_a_gone_screen_or_number_is_told_not_raised(self):
+        desk = self.desk(FakeEyes(save_screen()))
+        number = desk.look(self.vm)[0]["scene"]
+        gone = desk.serve(self.vm, "click", {"element": 1, "scene": number + 5})
+        self.assertEqual(gone["error"], "NOT_ON_SCREEN")
+        self.assertIn("look again", gone["message"])
+        missing = desk.serve(self.vm, "click", {"element": 9, "scene": number})
+        self.assertEqual((missing["error"], missing["message"]), ("NOT_ON_SCREEN", "there is no #9 on that screen"))
+        self.assertEqual(self.vm.sent("hid.click"), [])
+
+    def test_a_click_names_text_or_a_thing_not_both(self):
+        desk = self.desk(FakeEyes(save_screen()))
+        number = desk.look(self.vm)[0]["scene"]
+        for params in ({"text": "Save", "element": 1, "scene": number}, {}, {"element": 1},
+                       {"element": 0, "scene": number}, {"element": "1", "scene": number}):
+            with self.assertRaises(Refused) as caught:
+                desk.serve(self.vm, "click", params)
+            self.assertEqual(caught.exception.code, "INVALID_PARAMS", params)
+
+    def test_a_stale_click_under_a_new_menu_is_refused(self):
+        """CLICK #2 opened File; CLICK #9 from the old screen would land on a menu item (12-13)."""
+        covered = save_screen(top=(450, 250, 200, 200))
+        covered.elements.insert(1, element("menu", "File", (450, 250, 200, 200)))
+        eyes = FakeEyes(save_screen(), covered, boxes=[[[450, 250, 200, 200]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        result = desk.serve(self.vm, "click", {"element": 1, "scene": number})
+        self.assertEqual((result["error"], result["message"]),
+                         ("NOT_ON_SCREEN", "covered by a menu/dialog; look again"))
+        self.assertEqual(self.vm.sent("hid.click"), [])
+
+    def test_three_like_icons_each_click_its_own(self):
+        def icons(dx=0, spacing=40):
+            return made(*[element("icon", "", (100 + dx + i * spacing, 100, 12, 12), i + 1, dh=DH) for i in range(3)])
+
+        eyes = FakeEyes(icons(), icons(), boxes=[[[90, 90, 140, 40]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        desk.serve(self.vm, "click", {"element": 2, "scene": number})
+        self.assertEqual(self.vm.sent("hid.click")[-1], ("hid.click", {"x": 146, "y": 106}))
+        eyes = FakeEyes(icons(), icons(dx=100, spacing=100), boxes=[[[90, 90, 400, 40]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        result = desk.serve(self.vm, "click", {"element": 2, "scene": number})
+        self.assertEqual(result["error"], "NOT_ON_SCREEN")
+        eyes = FakeEyes(icons(), icons(spacing=16), boxes=[[[90, 90, 140, 40]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        result = desk.serve(self.vm, "click", {"element": 2, "scene": number})
+        self.assertIn("cannot be told apart", result["message"])
+
+    def test_failing_eyes_fall_back_to_the_reader_then_rest(self):
+        eyes = FakeEyes(save_screen())
+        eyes.fail_see = 3
+        desk = self.desk(eyes)
+        for _ in range(3):
+            shown, lines = desk.look(self.vm)
+            self.assertEqual(lines, reader(b"", 0, 0))
+            self.assertTrue(shown["eyes_off"])
+            self.assertNotIn("scene", shown)
+        self.assertEqual(eyes.calls, ["see"] * 3)
+        desk.look(self.vm)
+        self.assertEqual(eyes.calls, ["see"] * 3, "resting for 600 s")
+        self.assertTrue(desk.eyes_status()["cooling"])
+        self.now[0] += 601
+        self.assertIn("scene", desk.look(self.vm)[0])
+
+    def test_settle_polls_the_diff_and_reads_once(self):
+        eyes = FakeEyes(save_screen())
+        desk = self.desk(eyes)
+        desk.look(self.vm)
+        eyes.calls.clear()
+        result = desk.serve(self.vm, "key", {"key": "Enter"})
+        self.assertEqual(eyes.calls, ["diff"] * 5 + ["see"])
+        self.assertTrue(result["change"]["nothing"])
+        self.assertEqual(result["change"]["summary"], "nothing changed")
+        eyes.calls.clear()
+        desk.serve(self.vm, "type", {"text": "abc"})
+        self.assertEqual(eyes.calls, ["diff", "see"], "no polls when no change is awaited")
+
+    def test_naming_a_thing(self):
+        eyes = FakeEyes(save_screen())
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        before = len(self.vm.ops)
+        result = desk.serve(self.vm, "name", {"element": 2, "scene": number, "text": "Close"})
+        self.assertEqual((result["named"], eyes.named), ("close", [(2, "close")]))
+        self.assertEqual(len(self.vm.ops), before, "no guest op")
+        text = desk.serve(self.vm, "name", {"element": 3, "scene": number, "text": "hello"})
+        self.assertEqual(text["error"], "NOT_AN_ICON")
+        with self.assertRaises(Refused):
+            desk.serve(self.vm, "name", {"element": 2, "scene": number, "text": "close!"})
+
+    def test_names_only_on_an_open_that_asks_and_never_on_close(self):
+        eyes = FakeEyes(save_screen())
+        desk = self.desk(eyes)
+        self.vm.focus = "apple-1.txt - Mousepad"
+        desk.serve(self.vm, "open", {"app": "mousepad", "file": "desk/apple-1.txt"})
+        self.assertNotIn("flush", eyes.calls)
+        desk.serve(self.vm, "open", {"app": "mousepad", "file": "desk/apple-1.txt", "names": 1})
+        self.assertEqual(eyes.calls.count("flush"), 1)
+        desk.app = "mousepad"
+        desk.serve(self.vm, "close", {})
+        self.assertEqual(eyes.calls.count("flush"), 1)
+        self.assertEqual(eyes.vocab.saves, [True], "the counts are kept at close")
+        self.assertLessEqual({op for op, _ in self.vm.ops}, DEPLOYED_OPS)
+
+    def test_a_text_click_lands_on_the_words_own_box(self):
+        s = save_screen()
+        s.lines = [("Do you want to save", 100, 206, 300)]
+        s.words = [("Do", (100, 200, 20, 12)), ("you", (124, 200, 30, 12)), ("want", (160, 200, 40, 12)),
+                   ("to", (205, 200, 15, 12)), ("save", (225, 200, 175, 12))]
+        desk = self.desk(FakeEyes(s))
+        desk.serve(self.vm, "click", {"text": "save"})
+        self.assertEqual(self.vm.sent("hid.click"), [("hid.click", {"x": 312, "y": 206})])
+
+
+class BlockingKit:
+    def __init__(self, fail=False):
+        self.go, self.fail = threading.Event(), fail
+
+    def ready(self):
+        return self.go.is_set() and not self.fail
+
+    def ensure(self):
+        self.go.wait(10)
+        if self.fail:
+            raise PerceptionError("BUILD_FAILED", "no compiler")
+
+    def close(self):
+        pass
+
+
+class RecordedKit:
+    """The helper's recorded output for a fixture, as if it had just run."""
+
+    def __init__(self, name):
+        self.raw = json.loads((FIXTURES / "eyes" / f"{name}.json").read_text())
+
+    def ready(self):
+        return True
+
+    def ensure(self):
+        pass
+
+    def parse(self, png, prev=None, **kw):
+        return self.raw
+
+    def diff(self, a, b):
+        return {"diff": {"boxes": [], "frac": 0}}
+
+    def close(self):
+        pass
+
+
+class EyesTest(unittest.TestCase):
+    def test_the_compile_is_not_on_the_open_path(self):
+        kit = BlockingKit()
+        eyes = Eyes(kit, Vocabulary(None))
+        start = time.monotonic()
+        eyes.start()
+        desk = Desk(reader, sleep=lambda s: None, eyes=eyes)
+        shown, lines = desk.look(FakeVM())
+        self.assertLess(time.monotonic() - start, 1.0)
+        self.assertEqual(lines, reader(b"", 0, 0))
+        self.assertTrue(shown["eyes_off"])
+        kit.go.set()
+        eyes._thread.join(5)
+        self.assertTrue(eyes.ready())
+
+    def test_a_failed_build_turns_them_off_for_the_run(self):
+        kit = BlockingKit(fail=True)
+        kit.go.set()
+        eyes = Eyes(kit, Vocabulary(None))
+        eyes.start()
+        eyes._thread.join(5)
+        self.assertFalse(eyes.ready())
+        self.assertIn("BUILD_FAILED", eyes.dead)
+        with self.assertRaises(PerceptionError):
+            eyes.see(b"png", 1024, 768)
+
+    def test_see_gives_m39_lines_and_a_scene(self):
+        eyes = Eyes(RecordedKit("mousepad-save-as"), Vocabulary(None))
+        lines, scene, raw = eyes.see(b"png", 1024, 768, "Save As")
+        self.assertEqual(lines, build_scene(raw).lines)
+        self.assertGreater(len(scene.numbered()), 20)
+        self.assertTrue(eyes.vocab.seen, "the icons were counted")
+
+
+# --------------------------------------------------------------------------- the activity
+
+class EyedDesk(FakeDesk):
+    """M39's fake desktop with numbered screens: #1 is a button, #2 is gone when clicked, #3 is text."""
+
+    def __init__(self):
+        super().__init__()
+        self.scene, self.numbered = 0, True
+
+    def screen(self):
+        shown = super().screen()
+        if self.numbered:
+            self.scene += 1
+            shown.update(scene=self.scene, eyes_off=False,
+                         elements=[{"id": 1, "kind": "button", "text": "Save", "state": [], "name": ""},
+                                   {"id": 2, "kind": "icon", "text": "", "state": [], "name": ""},
+                                   {"id": 3, "kind": "text", "text": "File Edit", "state": [], "name": ""}],
+                         view='window "notes"\n#1 button "Save"\n#2 icon ? (top right)\n#3 text "File Edit"')
+        return shown
+
+    def on_request(self, name, params):
+        if params.get("element") is not None:
+            self.requests.append(dict(params))
+            n = params["element"]
+            value = {"screen": self.screen(), "boots": self.boots,
+                     "eyes": {"on": True, "cooling": False, "known": 4, "named_today": 0}}
+            if params["action"] == "name":
+                if n == 3:
+                    value.update(error="NOT_AN_ICON", message="#3 has no picture to name")
+                else:
+                    value["named"] = params["text"]
+            elif n == 2:
+                value.update(error="NOT_ON_SCREEN", message="#2 is no longer on screen")
+            else:
+                value["change"] = {"summary": "menu appeared: New, Open #4", "nothing": False, "appeared": [4],
+                                   "gone": [], "changed": []}
+            return Result.completed(source=self.name, value=value)
+        result = super().on_request(name, params)
+        if result.ok and isinstance(result.value, dict) and "screen" in result.value and params["action"] != "open":
+            result.value["change"] = {"summary": "nothing changed", "nothing": True, "appeared": [], "gone": [],
+                                      "changed": []}
+        return result
+
+
+class ActivityTest(unittest.TestCase):
+    def setUp(self):
+        import random
+        from unittest import mock
+
+        from aether.app.application import Application
+        from aether.drives import desktop as desktop_module
+        from aether.security import Budgets
+        from test_m22 import Clock
+        from test_m39_desktop import Typist
+
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "ws").mkdir()
+        self.model = Typist()
+        self.app = Application(self.model, workspace=self.tmp / "ws", data_dir=self.tmp / "data", body=None,
+                               vectors=False, budgets=Budgets(()), perception=False, library=False)
+        self.vm = EyedDesk()
+        self.app.core.register(self.vm)
+        self.clock = Clock()
+        drives = self.drives = self.app.drives
+        drives.tick_interval = 3600
+        drives.clock = self.clock
+        drives.rng = random.Random(5)
+        drives.desktop_on = True
+        drives.inner.update(last_user=self.clock.t, curiosity_at=self.clock.t, integrity_at=self.clock.t,
+                            awake_since=self.clock.t)
+        drives.should_sleep = lambda away: False
+        self.task = mock.patch.object(desktop_module, "make_task", lambda rng, level: LINE_TASK)
+        self.task.start()
+        self.app.start()
+
+    def tearDown(self):
+        self.task.stop()
+        self.app.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def done_lines(self, call: int) -> list[str]:
+        text = self.model.prompts[call][1]["content"]
+        part = text.split("What you did so far:\n", 1)[1].split("\n\n", 1)[0] if "What you did so far" in text else ""
+        return [line[2:] for line in part.splitlines()]
+
+    def test_numbers_click_things_and_the_session_goes_on_after_a_miss(self):
+        self.model.replies = ["THINK: the button\nCLICK #1", "THINK: the icon\nCLICK #2",
+                              "THINK: name it\nNAME #3 menu bar", "THINK: name the icon\nNAME #1 save",
+                              "TYPE hello brave world\nKEY Ctrl+S"]
+        result = self.drives.use_the_computer()
+        self.assertTrue(result["good"], result)
+        clicks = [r for r in self.vm.requests if r.get("element") is not None]
+        self.assertEqual([(r["action"], r["element"]) for r in clicks],
+                         [("click", 1), ("click", 2), ("name", 3), ("name", 1)])
+        self.assertTrue(all(r["scene"] >= 1 for r in clicks))
+        self.assertEqual(self.done_lines(1), ['CLICK button "Save" -> ok: menu appeared: New, Open 4'])
+        self.assertEqual(self.done_lines(2)[-1], "CLICK icon ? -> not done: 2 is no longer on screen")
+        self.assertEqual(self.done_lines(3)[-1], 'NAME text "File Edit" menu bar -> not done: 3 has no picture to name')
+        self.assertEqual(self.done_lines(4)[-1], 'NAME button "Save" save -> ok, remembered')
+        for call in range(len(self.model.prompts)):
+            for line in self.done_lines(call):
+                self.assertNotRegex(line, r"#\d")
+                self.assertLessEqual(len(line), 120)
+        self.assertEqual((result["named"], result["nothing"]), (1, 2), "TYPE and KEY changed nothing here")
+        self.assertEqual(self.drives.inner["desktop"]["eyes"]["known"], 4)
+        record = [r for r in self.drives.outlook() if r["what"].startswith("desktop")][0]
+        self.assertEqual(record["what"], "desktop (level 1; eyes on (4 known))")
+
+    def test_the_prompt_carries_the_eyes_note_and_the_view(self):
+        self.model.replies = ["TYPE hello brave world\nKEY Ctrl+S"]
+        self.drives.use_the_computer()
+        system, user = self.model.prompts[0][0]["content"], self.model.prompts[0][1]["content"]
+        self.assertTrue(system.startswith("你正在用一台電腦"))
+        self.assertIn(EYES_NOTE + "For example:", system)
+        self.assertIn('#1 button "Save"', user)
+        self.assertNotIn("[1]", user)
+        self.assertEqual(self.vm.requests[0].get("names"), 1)
+
+    def test_when_the_eyes_fail_mid_session_numbers_are_lines_again(self):
+        def blind(call):
+            if call == 1:   # the screen after this reply comes with no numbers
+                self.vm.numbered = False
+        self.model.on_call = blind
+        self.model.replies = ["THINK: look\nKEY Tab", "THINK: line one\nCLICK #1", "TYPE hello brave world\nKEY Ctrl+S"]
+        result = self.drives.use_the_computer()
+        self.assertTrue(result["good"])
+        user = self.model.prompts[1][1]["content"]
+        self.assertIn("[1] File Edit Search View Document Help", user)
+        texts = [r for r in self.vm.requests if r["action"] == "click"]
+        self.assertEqual(texts[-1], {"action": "click", "text": "File Edit Search View Document Help",
+                                     "occurrence": 1})
+
+    def test_stepping_aside_asks_for_no_names(self):
+        self.drives.held = "the user is here"
+        self.drives.use_the_computer()
+        self.assertNotIn("names", self.vm.requests[0])
+
+
+class GrammarTest(unittest.TestCase):
+    def test_name_is_parsed_in_capitals_only(self):
+        actions, error = parse_actions("THINK: x\nNAME #7 Close Tab")
+        self.assertIsNone(error)
+        self.assertEqual([(a.verb, a.arg, a.n) for a in actions], [("NAME", "close tab", 7)])
+        self.assertEqual(actions[0].describe(), "NAME #7 close tab")
+        self.assertEqual(parse_actions("NAME close")[1], "NAME needs a number and a word, as NAME #7 close")
+        self.assertIn("1-3 plain words", parse_actions("NAME #2 a b c d")[1])
+        self.assertEqual(parse_actions("name #7 close\nKEY Tab")[0][0].verb, "KEY")
+        self.assertEqual([a.verb for a in parse_actions("CLICK #3\nDONE")[0]], ["LINE", "DONE"])
+
+    def test_params_on_a_numbered_screen_and_off_it(self):
+        numbered = {"scene": 4, "elements": [{"id": 1}, {"id": 2}], "lines": [{"text": "Save"}]}
+        params = DesktopMixin._desk_params
+        self.assertEqual(params(Action("LINE", n=2), numbered), {"action": "click", "element": 2, "scene": 4})
+        self.assertEqual(params(Action("NAME", "close", 1), numbered),
+                         {"action": "name", "element": 1, "scene": 4, "text": "close"})
+        self.assertEqual(params(Action("LINE", n=9), numbered), "there is no #9")
+        self.assertEqual(params(Action("LINE", n=1), {"scene": 5, "elements": [], "lines": [{"text": "a"}]}),
+                         "there is no #1", "an empty scene is still a scene")
+        plain = {"lines": [{"text": "Save"}]}
+        self.assertEqual(params(Action("LINE", n=1), plain), {"action": "click", "text": "Save", "occurrence": 1})
+        self.assertEqual(params(Action("NAME", "x", 1), plain), "no numbered things on this screen")
+
+    def test_the_prompt_keeps_its_start_and_example(self):
+        self.assertNotIn(EYES_NOTE, DESK_PROMPT)
+        self.assertEqual(desk_prompt({"lines": []}), DESK_PROMPT)
+        with_eyes = desk_prompt({"scene": 1, "elements": []})
+        self.assertTrue(with_eyes.startswith("你正在用一台電腦"))
+        self.assertEqual(with_eyes.split("For example:\n")[1], DESK_PROMPT.split("For example:\n")[1])
+        self.assertLess(with_eyes.index("NAME #<n>"), with_eyes.index("For example:"))
+
+    def test_done_lines_drop_numbers(self):
+        self.assertEqual(done_line("CLICK x -> ok: #5 moved"), "CLICK x -> ok: 5 moved")
+        self.assertEqual(len(done_line("x" * 300)), 120)
+
+
+class SchemaTest(unittest.TestCase):
+    def setUp(self):
+        from aether.vm.component import VMComponent
+
+        self.tmp = Path(tempfile.mkdtemp())
+        self.guest = FakeGuest(self.tmp)
+        self.vm = VMComponent(self.guest, open_apps=(), fresh_from=object(), on_demand=True,
+                              reader=lambda png, w, h: [("Save", 0, 10, 40)])
+        self.vm.push = lambda *a, **k: None
+        self.vm.desk.sleep = lambda s: None
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_vm_desktop_takes_element_scene_and_names(self):
+        self.guest.titles = ["apple-1.txt - Mousepad"]
+        opened = self.vm.on_request("VM.Desktop", {"action": "open", "app": "mousepad", "file": "desk/apple-1.txt",
+                                                   "names": 1})
+        self.assertTrue(opened.ok, opened.message)
+        click = self.vm.on_request("VM.Desktop", {"action": "click", "element": 1, "scene": 1})
+        self.assertTrue(click.ok, click.message)
+        self.assertEqual(click.value["error"], "NOT_ON_SCREEN")
+        name = self.vm.on_request("VM.Desktop", {"action": "name", "element": 1, "scene": 1, "text": "save"})
+        self.assertTrue(name.ok, name.message)
+        for bad in ({"action": "click", "element": 61, "scene": 1}, {"action": "click", "element": 1, "scene": 0}):
+            self.assertFalse(self.vm.on_request("VM.Desktop", bad).ok, bad)
+        both = self.vm.on_request("VM.Desktop", {"action": "click", "element": 1, "scene": 1, "text": "Save"})
+        self.assertEqual(both.code, "INVALID_PARAMS")
+        self.assertLessEqual({op for op, _ in self.guest.ops}, DEPLOYED_OPS)
+
+
+class AttachTest(unittest.TestCase):
+    """The daemon gives the workshop desk its eyes, only there, and never stops for them."""
+
+    def app(self, offered=True):
+        class VM:
+            def __init__(self):
+                self.desk = Desk(reader)
+
+            def desk_offered(self):
+                return offered
+
+        class App:
+            vm = VM()
+        return App()
+
+    def test_attached_only_to_the_fresh_workshop_and_built_in_the_background(self):
+        from unittest import mock
+
+        from aether import daemon
+        from aether.config import settings
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            with mock.patch.object(settings, "EYES", True), mock.patch.object(settings, "DATA_DIR", tmp), \
+                    mock.patch.object(Eyes, "start") as start:
+                app = self.app()
+                daemon._attach_eyes(app)
+                self.assertIsInstance(app.vm.desk.eyes, Eyes)
+                start.assert_called_once()
+                self.assertEqual(app.vm.desk.eyes.vocab.path, tmp / "mind" / "eyes.json")
+                elsewhere = self.app(offered=False)
+                daemon._attach_eyes(elsewhere)
+                self.assertIsNone(elsewhere.vm.desk.eyes)
+            with mock.patch.object(settings, "EYES", False):
+                off = self.app()
+                daemon._attach_eyes(off)
+                self.assertIsNone(off.vm.desk.eyes)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_the_flag_is_read_by_the_daemon(self):
+        import inspect
+
+        from aether import daemon
+        self.assertIn("_attach_eyes(app)", inspect.getsource(daemon.run))

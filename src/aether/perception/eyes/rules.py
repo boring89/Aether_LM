@@ -1,0 +1,363 @@
+"""The rules that turn the helper's measurements into things on a screen (M40, 12-13).
+
+Each rule is a small function over plain measurements (boxes in pixels, colours, OCR words), with nothing
+specific to one toolkit or one game: a title bar is a short band with text across the top of an outlined area, a
+menu is a column of rows at a regular pitch under the word that opened it, a disabled control is one whose label
+is much fainter than its siblings'. The thresholds were set on the G16 workshop's GTK screens and four drawn
+scenes (tests/fixtures); docs/m40.md lists them and where they fail.
+
+A box is ``(x, y, w, h)``, origin top-left.
+"""
+
+from __future__ import annotations
+
+import colorsys
+import statistics
+
+Box = tuple[int, int, int, int]
+
+
+# --------------------------------------------------------------------------- geometry and colour
+
+def box(d: dict) -> Box:
+    return (int(d["x"]), int(d["y"]), int(d["w"]), int(d["h"]))
+
+
+def right(b: Box) -> int:
+    return b[0] + b[2]
+
+
+def bottom(b: Box) -> int:
+    return b[1] + b[3]
+
+
+def area(b: Box) -> int:
+    return max(0, b[2]) * max(0, b[3])
+
+
+def centre(b: Box) -> tuple[float, float]:
+    return b[0] + b[2] / 2, b[1] + b[3] / 2
+
+
+def holds(b: Box, point: tuple[float, float], tol: float = 0) -> bool:
+    x, y = point
+    return b[0] - tol <= x <= right(b) + tol and b[1] - tol <= y <= bottom(b) + tol
+
+
+def inside(inner: Box, outer: Box, tol: int = 1) -> bool:
+    return (inner[0] >= outer[0] - tol and inner[1] >= outer[1] - tol
+            and right(inner) <= right(outer) + tol and bottom(inner) <= bottom(outer) + tol)
+
+
+def meet(a: Box, b: Box) -> int:
+    w = min(right(a), right(b)) - max(a[0], b[0])
+    h = min(bottom(a), bottom(b)) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0
+
+
+def iou(a: Box, b: Box) -> float:
+    m = meet(a, b)
+    return m / (area(a) + area(b) - m) if m else 0.0
+
+
+def join(boxes) -> Box:
+    boxes = list(boxes)
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    return (x0, y0, max(right(b) for b in boxes) - x0, max(bottom(b) for b in boxes) - y0)
+
+
+def luma(rgb) -> float:
+    r, g, b = rgb
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def chroma(rgb) -> int:
+    return max(rgb) - min(rgb)
+
+
+def cdiff(a, b) -> int:
+    return sum(abs(int(x) - int(y)) for x, y in zip(a, b))
+
+
+def saturated(rgb) -> bool:
+    _, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+    return s > 0.4 and v > 0.25
+
+
+COLOURS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink")
+
+
+def colour_word(rgb) -> str:
+    """One of 12 plain colour names, by hue, saturation and value."""
+    h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+    if v < 0.22:
+        return "black"
+    if s < 0.18:
+        return "white" if v > 0.85 else "grey"
+    deg = h * 360
+    if 15 <= deg < 45 and v < 0.6:
+        return "brown"
+    for limit, name in ((15, "red"), (40, "orange"), (68, "yellow"), (160, "green"), (195, "cyan"), (255, "blue"),
+                        (295, "purple"), (345, "pink"), (361, "red")):
+        if deg < limit:
+            return name
+    return "red"
+
+
+def zone(b: Box, frame: Box) -> str:
+    """Where a box is within a frame (a window, or the whole screen), in nine plain words."""
+    cx, cy = centre(b)
+    fx, fy = (cx - frame[0]) / max(1, frame[2]), (cy - frame[1]) / max(1, frame[3])
+    row = "top" if fy < 1 / 3 else "bottom" if fy > 2 / 3 else ""
+    col = "left" if fx < 1 / 3 else "right" if fx > 2 / 3 else ""
+    return f"{row} {col}".strip() or "middle"
+
+
+# --------------------------------------------------------------------------- words, glyphs, text groups
+
+def line_height(words: list[dict]) -> float:
+    longer = [w["box"][3] for w in words if len(w["t"]) > 1] or [w["box"][3] for w in words]
+    return statistics.median(longer) if longer else 10.0
+
+
+def is_glyph(word: dict, edges: list[dict], height: float, alone: bool) -> dict | None:
+    """12-13: OCR reads icons as one-character "words" (the sidebar's folder as "•", a sort arrow as "7", a
+    checkbox as "O", a dropdown's arrow as "→"). Such a word is an icon, not text, when its box is an outline's
+    that is taller than the line's text, colourful, or wider than a letter; or when it is a symbol on its own
+    outline (or alone on its line). Returns the outline (or the word's own box) to stand for the icon."""
+    if len(word["t"]) != 1:
+        return None
+    wb = word["box"]
+    match = max(((iou(wb, box(e)), e) for e in edges if e["w"] >= 5 and e["h"] >= 5), default=(0, None),
+                key=lambda pair: pair[0])
+    e = match[1] if match[0] >= 0.5 else None
+    if e is not None and (e["h"] > 1.2 * height or e["ch"] > 60 or e["w"] > 1.3 * e["h"]):
+        return e
+    if not word["t"].isalnum():
+        if e is not None and not e["text"] and e["w"] * e["h"] >= 30:
+            return e
+        if e is None and alone and wb[2] >= 5 and wb[3] >= 5:
+            return {"x": wb[0], "y": wb[1], "w": wb[2], "h": wb[3], "ch": 0, "text": False}
+    return None
+
+
+def text_groups(words: list[dict], height: float, container) -> list[list[dict]]:
+    """A line's words (left to right) as groups: a new group where the ink gap is wider than the text is tall
+    (12-13: OCR's word boxes are padded ~5 px, so the gap is measured on boxes tightened to their ink), or where
+    the next word sits in another box (one OCR line "Encoding: Default (UTF-8)" is a label and a dropdown)."""
+    groups: list[list[dict]] = []
+    for word in sorted(words, key=lambda w: w["box"][0]):
+        if groups:
+            last = groups[-1][-1]
+            gap = word["box"][0] - right(last["box"])
+            if gap <= height and container(word["box"]) is container(last["box"]):
+                groups[-1].append(word)
+                continue
+        groups.append([word])
+    return groups
+
+
+# --------------------------------------------------------------------------- boxes: outlines and fills
+
+def outlined(edges: list[dict], flats: list[dict]) -> list[dict]:
+    """Boxes drawn as an outline around a fill (a button, a field, a checkbox): an edge component and the
+    largest flat region inside it, inset at most 4 px on every side. The border is the outline's colour farthest
+    from the fill."""
+    out, used = [], set()
+    for e in edges:
+        eb = box(e)
+        if eb[2] < 8 or eb[3] < 8:
+            continue
+        best = None
+        for i, f in enumerate(flats):
+            fb = box(f)
+            if (0 <= fb[0] - eb[0] <= 4 and 0 <= right(eb) - right(fb) <= 4 and 0 <= fb[1] - eb[1] <= 4
+                    and 0 <= bottom(eb) - bottom(fb) <= 4 and area(fb) * 2 >= area(eb)):
+                if best is None or f["area"] > flats[best]["area"]:
+                    best = i
+        if best is None:
+            continue
+        f = flats[best]
+        border = max((e["lo"], e["hi"], e["cc"]), key=lambda c: cdiff(c, f["fill"]))
+        out.append({"box": eb, "fill": f["fill"], "border": border, "framed": True, "fr": f["fr"], "flat": f,
+                    "edge": e, "inset": box(f)[1] - eb[1]})
+        used.add(best)
+    for i, f in enumerate(flats):
+        if i in used:
+            continue
+        bordered = f["border"] is not None and 1 <= f["bw"] <= 2
+        out.append({"box": box(f), "fill": f["fill"], "border": f["border"] if bordered else None,
+                    "framed": bordered, "fr": f["fr"], "flat": f, "edge": None, "inset": 0})
+    return out
+
+
+def parents(boxes: list[dict]) -> None:
+    """Each box's parent: the smallest larger box holding it (sorted by area, so the first that holds it)."""
+    order = sorted(range(len(boxes)), key=lambda i: area(boxes[i]["box"]))
+    for pos, i in enumerate(order):
+        boxes[i]["parent"] = None
+        for j in order[pos + 1:]:
+            if area(boxes[j]["box"]) > area(boxes[i]["box"]) and inside(boxes[i]["box"], boxes[j]["box"]):
+                boxes[i]["parent"] = j
+                break
+
+
+def parent_fill(boxes: list[dict], i: int):
+    j = boxes[i].get("parent")
+    while j is not None:
+        if boxes[j].get("fill") is not None:
+            return boxes[j]["fill"]
+        j = boxes[j].get("parent")
+    return None
+
+
+# --------------------------------------------------------------------------- windows
+
+def title_bars(flats: list[dict], groups: list[dict], outlines: list[Box]) -> list[dict]:
+    """A window: a band 14-34 px tall with text in it, across the top of an outlined area of the same width
+    (the window's frame). Returns {box, bar, title, groups}."""
+    found = []
+    for f in flats:
+        fb = box(f)
+        if not (14 <= fb[3] <= 34 and fb[2] >= 100):
+            continue
+        texts = [g for g in groups if holds(fb, centre(g["box"]))]
+        if not texts:
+            continue
+        # 12-13: the frame holds the bar (starts at most 6 px above it); a menubar or a menu's row has its
+        # body below it, not around it
+        body = [b for b in outlines if abs(b[0] - fb[0]) <= 4 and abs(right(b) - right(fb)) <= 4
+                and fb[1] - 6 <= b[1] <= fb[1] and b[3] >= fb[3] + 20]
+        if not body:
+            continue
+        whole = join([fb, max(body, key=area)])
+        if any(abs(w["box"][1] - whole[1]) <= 4 and abs(w["box"][0] - whole[0]) <= 4 for w in found):
+            continue
+        title = " ".join(g["text"] for g in sorted(texts, key=lambda g: g["box"][0]))
+        found.append({"box": whole, "bar": fb, "title": title, "groups": texts})
+    return found
+
+
+# --------------------------------------------------------------------------- menus and lists
+
+def stacks(groups: list[dict]) -> list[list[dict]]:
+    """Columns of rows: groups whose left edges line up (within 4 px), at a regular pitch (within 20% of the
+    median), at least three, with the pitch at least 1.7x the text height. 12-13: text areas and terminals have
+    lines 1.3x their height apart; menus and lists 2-2.5x."""
+    columns: list[list[dict]] = []
+    for g in sorted(groups, key=lambda g: g["box"][0]):
+        for col in columns:
+            if abs(col[0]["box"][0] - g["box"][0]) <= 4:
+                col.append(g)
+                break
+        else:
+            columns.append([g])
+    runs = []
+    for col in columns:
+        col.sort(key=lambda g: centre(g["box"])[1])
+        run: list[dict] = []
+        for g in col:
+            if run:
+                pitch = centre(g["box"])[1] - centre(run[-1]["box"])[1]
+                usual = statistics.median([centre(b["box"])[1] - centre(a["box"])[1] for a, b in zip(run, run[1:])]
+                                          or [pitch])
+                if pitch < 4 or abs(pitch - usual) > 0.2 * usual:
+                    runs.append(run)
+                    run = []
+            run.append(g)
+        runs.append(run)
+    out = []
+    for run in runs:
+        if len(run) < 3:
+            continue
+        pitch = statistics.median([centre(b["box"])[1] - centre(a["box"])[1] for a, b in zip(run, run[1:])])
+        height = statistics.median([g["h"] for g in run])
+        if pitch >= 1.7 * height:
+            out.append(run)
+    return out
+
+
+def panel_of(run: list[dict], boxes: list[dict], pitch: float, width: int = 1024) -> Box:
+    """The panel a column of rows is drawn on: the boxes holding its rows that share one left edge and width
+    (a menu's sections), joined; else the rows themselves padded by half a pitch."""
+    holders = []
+    for g in run:
+        gb = g["box"]
+        best = None
+        for b in boxes:
+            bb = b["box"]
+            if (inside(gb, bb, 0) and gb[2] + 20 <= bb[2] <= 0.6 * width and bb[3] < 600
+                    and (best is None or area(bb) < area(best))):
+                best = bb
+        if best is not None:
+            holders.append(best)
+    if holders:
+        key = statistics.mode([(h[0] // 4, h[2] // 4) for h in holders])
+        same = [h for h in holders if (h[0] // 4, h[2] // 4) == key]
+        if len(same) * 2 >= len(run):
+            return join(same)
+    rows = join(g["box"] for g in run)
+    return (rows[0] - 4, int(rows[1] - pitch / 2), rows[2] + 8, int(rows[3] + pitch))
+
+
+def opener(panel: Box, groups: list[dict], run: list[dict]) -> dict | None:
+    """The word that opened a drop-down menu: just above the panel (within 12 px), over its left part."""
+    for g in groups:
+        if g in run:
+            continue
+        gb = g["box"]
+        if 0 <= panel[1] - bottom(gb) <= 12 and panel[0] - 4 <= centre(gb)[0] <= panel[0] + 0.6 * panel[2]:
+            return g
+    return None
+
+
+# --------------------------------------------------------------------------- toggles
+
+def toggle_state(b: dict, boxes: list[dict]) -> str | None:
+    """Is a small square or round box a checkbox or radio, and is it on? None when it is neither.
+
+    - a hollow square: a border of 1-2 px around a light, plain fill -> off;
+    - a square filled with a strong colour, with something (a tick) cut out of it -> on;
+    - a ring's inside (a plain disc, filling about pi/4 of its box) -> off; with a dot in it (the inside then
+      fills under 60% of its box, and a smaller box sits in it) -> on.
+    12-13: a folder icon (16x12, two blues) is none of these; a toggle also needs its label to its right."""
+    fb, f = b["box"], b["flat"]
+    if f is None or not (9 <= fb[2] <= 22 and 9 <= fb[3] <= 22 and abs(fb[2] - fb[3]) <= 2):
+        return None
+    fill, fr = b["fill"], f["fr"]
+    if b["framed"] and b["border"] is not None and chroma(fill) <= 30 and luma(fill) > 180 and fr >= 0.85:
+        return "off"
+    inner = box(f)
+    whole = all(abs(a - b) <= 2 for a, b in zip(inner, fb))   # a checkbox's fill covers its square
+    if chroma(fill) > 80 and 0.5 <= fr < 0.9 and whole:
+        return "on"
+    if b["edge"] is None:
+        return None
+    if 0.6 <= fr <= 0.86 and chroma(fill) <= 30:
+        return "off"
+    cx, cy = centre(fb)
+    dots = [x for x in boxes if x is not b and inside(x["box"], fb, 0) and area(x["box"]) * 2 < area(fb)
+            and abs(x["box"][2] - x["box"][3]) <= 2 and abs(centre(x["box"])[0] - cx) <= 2
+            and abs(centre(x["box"])[1] - cy) <= 2]
+    if fr < 0.6 and dots:   # a dot in the middle of a ring
+        return "on"
+    return None
+
+
+# --------------------------------------------------------------------------- shapes
+
+def shape(flat: dict) -> str:
+    """A filled region's shape from how much of its box it fills and its row and column profiles."""
+    fr, rows, cols = flat["fr"], flat.get("pr") or [1, 1, 1], flat.get("pc") or [1, 1, 1]
+    w, h = flat["w"], flat["h"]
+
+    def rising(p):
+        return abs(p[0] - 0.25) <= 0.17 and abs(p[1] - 0.5) <= 0.15 and abs(p[2] - 0.75) <= 0.17
+
+    if fr >= 0.9:
+        return "square" if 0.8 <= w / max(1, h) <= 1.25 else "bar"
+    if 0.35 <= fr <= 0.65 and (rising(rows) or rising(rows[::-1]) or rising(cols) or rising(cols[::-1])):
+        return "triangle"
+    if 0.68 <= fr <= 0.86 and min(rows[1], cols[1]) >= 0.9 and min(rows[0], rows[2], cols[0], cols[2]) >= 0.6:
+        return "disc"
+    return "blob"

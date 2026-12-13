@@ -1,0 +1,11 @@
+# 800x600: grass, a river, a road and six things on them (M40 scene B)
+@bg #5b8c3a
+@poly 0 380 800 300 800 360 0 440 #3a6ec8
+@line 400 0 400 600 16 #9a9a9a
+@rect 120 100 40 40 #c0392b
+@ellipse 250 250 14 14 #8e44ad
+@ellipse 520 220 9 9 #f1c40f
+@ellipse 650 500 9 9 #f1c40f
+@ellipse 150 520 16 16 #1e5631
+@ellipse 175 505 16 16 #1e5631
+@poly 700 80 730 92 700 104 #ffffff

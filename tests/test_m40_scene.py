@@ -1,0 +1,314 @@
+"""M40 (12-13): the eyes' interpretation - recorded measurements of real and drawn screens in, scenes out.
+
+Pure Python: the helper's output for each fixture is recorded in tests/fixtures/eyes (scripts/eyes_record.py),
+so these tests need no Swift and no macOS.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import unittest
+from pathlib import Path
+
+from aether.perception.eyes.change import Blinkers, compare, filter_diff
+from aether.perception.eyes.kit import VERSION
+from aether.perception.eyes.render import render
+from aether.perception.eyes.rules import centre, iou
+from aether.perception.eyes.scene import build_scene
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
+           "mousepad-save-as", "mousepad-quit-dialog", "xterm")
+DRAWN = ("A", "A2", "B", "B2", "C", "D")
+
+
+def raw(name: str) -> dict:
+    return json.loads((FIXTURES / "eyes" / f"{name}.json").read_text())
+
+
+def scene(name: str):
+    return build_scene(raw(name))
+
+
+def kinds(s, kind):
+    return [e for e in s.elements if e.kind == kind]
+
+
+def texts(s, kind=None):
+    return [e.text for e in s.elements if kind is None or e.kind == kind]
+
+
+def change(a: str, b: str):
+    d = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())[f"{a}>{b}"]
+    return compare(scene(a), scene(b), filter_diff(d), d.get("shift"))
+
+
+class RecordingTest(unittest.TestCase):
+    def test_every_recording_is_of_this_helper(self):
+        for name in SCREENS + DRAWN:
+            self.assertEqual(raw(name)["v"], VERSION, name)
+
+    def test_the_lines_are_m39s_lines(self):
+        """Scene.lines is what the M39 reader gives: (text, left, centre y, width), confidence >= 0.3."""
+        s = scene("mousepad-save-as")
+        self.assertEqual(len(s.lines), 17)
+        self.assertTrue(all(isinstance(t, str) and all(isinstance(v, int) for v in rest) for t, *rest in s.lines))
+        ys = [round(l["f"][1], 2) for l in sorted((l for l in raw("mousepad-save-as")["lines"] if l["c"] >= 0.3),
+                                                    key=lambda l: (round(l["f"][1], 2), l["f"][0]))]
+        self.assertEqual(ys, sorted(ys))
+
+    def test_python_is_fast_on_every_fixture(self):
+        for name in SCREENS + DRAWN:
+            data = raw(name)
+            start = time.perf_counter()
+            view = render(build_scene(data))
+            self.assertLess(time.perf_counter() - start, 0.2, name)
+            self.assertLessEqual(len(view), 2400, name)
+
+    def test_as_dict_is_plain_json(self):
+        for name in ("mousepad-save-as", "A"):
+            json.dumps(scene(name).as_dict())
+
+
+class ScreensTest(unittest.TestCase):
+    def test_the_menu_bar_splits_into_its_six_words(self):
+        s = scene("mousepad")
+        for word in ("File", "Edit", "Search", "View", "Document", "Help"):
+            self.assertIn(word, texts(s, "text"))
+
+    def test_file_menu(self):
+        s = scene("mousepad-file-menu")
+        menus = kinds(s, "menu")
+        self.assertEqual([m.text for m in menus], ["File"])
+        items = kinds(s, "item")
+        self.assertEqual(len(items), 14)
+        self.assertEqual(sorted(e.text for e in items if "disabled" in e.state), ["Detach Tab", "Save"])
+        self.assertEqual(sum("submenu" in e.state for e in items), 2)
+        self.assertFalse([t for t in texts(s) if "Ctr" in t], "a shortcut is part of its item, not a thing")
+        self.assertEqual(s.top, menus[0].box)
+
+    def test_edit_menu(self):
+        s = scene("mousepad-edit-menu")
+        items = {e.text: e for e in kinds(s, "item")}
+        for word in ("Undo", "Redo", "Cut", "Copy"):
+            self.assertIn("disabled", items[word].state, word)
+        self.assertNotIn("disabled", items["Paste"].state)
+        self.assertEqual(sum("submenu" in e.state for e in items.values()), 3)
+        self.assertEqual(len(kinds(s, "menu")), 1, "a separator does not split the menu")
+
+    def test_search_menu_toggles(self):
+        toggles = kinds(scene("mousepad-search-menu"), "toggle")
+        self.assertEqual([(e.text, e.state) for e in toggles],
+                         [("Incremental Search", ("off",)), ("Highlight All", ("off",))])
+
+    def test_save_as_against_the_hand_boxed_truth(self):
+        s = scene("mousepad-save-as")
+        truth = json.loads((FIXTURES / "screens" / "truth.json").read_text())["mousepad-save-as.png"]["boxes"]
+        self.assertEqual(len(truth), 26)
+        hits = sum(max(iou(e.box, tuple(b)) for e in s.elements) >= 0.5 for _, *b in truth)
+        self.assertGreaterEqual(hits, 22)
+
+    def test_save_as_states(self):
+        s = scene("mousepad-save-as")
+        fields = kinds(s, "field")
+        self.assertEqual([(f.text, f.state) for f in fields], [("Name:", ("focused", "empty"))])
+        buttons = {e.text: e for e in kinds(s, "button") if e.text}
+        self.assertIn("disabled", buttons["Save"].state)
+        self.assertNotIn("disabled", buttons["Cancel"].state)
+        self.assertEqual(sorted(e.text for e in s.elements if "dropdown" in e.state), ["Default (UTF-8)", "Text Files"])
+        self.assertIn("selected", buttons["world"].state)
+        self.assertEqual(sorted(e.text for e in kinds(s, "item")),
+                         ["Desktop", "Home", "Other Locations", "desk", "games", "world"])
+
+    def test_glyph_words_are_icons_not_text(self):
+        """OCR reads the sidebar's folder as "•", the dropdown's arrow as "→": stripped from the text."""
+        s = scene("mousepad-save-as")
+        for t in texts(s):
+            self.assertFalse(re.search(r"[•→®~]", t), t)
+        self.assertIn("Home", texts(s, "item"))
+        self.assertIn("Text Files", texts(s, "button"))
+        self.assertTrue(any("•" in l[0] or "→" in l[0] or "+" in l[0] for l in s.lines), "the lines stay as read")
+
+    def test_quit_dialog(self):
+        s = scene("mousepad-quit-dialog")
+        dialog = next(e for e in kinds(s, "window") if e.text == "Save Changes")
+        self.assertEqual(s.top, dialog.box)
+        inside = [e for e in kinds(s, "button") if e.parent and s.elements[e.parent - 1] is dialog]
+        self.assertEqual(sorted(e.text for e in inside), ["Cancel", "Don't Save", "Save"])
+        self.assertEqual([e.text for e in inside if "focused" in e.state], ["Save"])
+        dot = [e for e in kinds(s, "icon") if abs(centre(e.box)[0] - 804) <= 4 and abs(centre(e.box)[1] - 196) <= 4]
+        self.assertEqual(len(dot), 1, "the tab's red unsaved dot is an icon")
+        self.assertEqual(min(e.id for e in s.numbered() if e.parent and s.elements[e.parent - 1] is dialog), 1,
+                         "the dialog's things are numbered first")
+
+    def test_new_tab(self):
+        s = scene("mousepad-new-tab")
+        tabs = kinds(s, "tab")
+        self.assertEqual([t.text for t in tabs], ["notes.txt", "Untitled 1"])
+        self.assertEqual([t.text for t in tabs if "selected" in t.state], ["Untitled 1"])
+        closes = [e for e in kinds(s, "icon") if 185 <= e.box[1] <= 195 and e.box[2] <= 12]
+        self.assertEqual(len(closes), 2)
+
+    def test_xterm_is_text_and_its_view_keeps_every_line(self):
+        s = scene("xterm")
+        self.assertGreaterEqual(len(kinds(s, "text")), 8)
+        self.assertFalse(kinds(s, "menu"))
+        terminal = (270, 233, 484, 316)
+        self.assertFalse([e for e in kinds(s, "button") if iou(e.box, terminal) > 0 or
+                          terminal[0] <= centre(e.box)[0] <= terminal[0] + terminal[2]
+                          and terminal[1] <= centre(e.box)[1] <= terminal[1] + terminal[3]])
+        view = render(s)
+        for text, *_ in s.lines:
+            for word in text.split():
+                if word not in ("00x",):
+                    self.assertIn(word, view, text)
+
+    def test_text_areas_are_not_menus(self):
+        for name in ("mousepad", "xterm", "mousepad-new-tab"):
+            self.assertFalse(kinds(scene(name), "menu"), name)
+            self.assertFalse(kinds(scene(name), "item"), name)
+
+    def test_every_screen_has_its_three_window_buttons(self):
+        for name in SCREENS:
+            s = scene(name)
+            for window in kinds(s, "window"):
+                top_right = [e for e in kinds(s, "icon") if e.box[2] <= 14 and e.box[3] <= 14
+                             and window.box[1] <= e.box[1] <= window.box[1] + 24
+                             and e.box[0] >= window.box[0] + window.box[2] - 60]
+                self.assertEqual(len(top_right), 3, f"{name}: {window.text}")
+
+
+class DrawnTest(unittest.TestCase):
+    def test_a_board_and_its_pieces(self):
+        s = scene("A")
+        self.assertEqual((s.grid.cols, s.grid.rows), (8, 8))
+        self.assertEqual(sorted((e.at, e.text) for e in kinds(s, "object")),
+                         [("r1c5", "black disc"), ("r3c6", "black square"), ("r5c4", "white triangle"),
+                          ("r7c2", "red disc"), ("r8c5", "white disc")])
+        self.assertIn("grid 8x8 (cells r1c1 top-left to r8c8)", render(s))
+
+    def test_a_map_regions_and_things(self):
+        s = scene("B")
+        self.assertEqual(sorted(e.text for e in kinds(s, "region")), ["blue", "green", "grey"])
+        objects = kinds(s, "object")
+        self.assertEqual(len(objects), 6)
+        coins = [e for e in objects if e.text == "yellow disc"]
+        self.assertEqual(len(coins), 2, "both coins carry the same label")
+
+    def test_an_icon_toolbar(self):
+        s = scene("C")
+        buttons = kinds(s, "button")
+        self.assertEqual(len(buttons), 8)
+        self.assertEqual([e.id for e in buttons if "disabled" in e.state], [4])
+        self.assertEqual([e.id for e in buttons if "selected" in e.state], [5])
+        self.assertTrue(all(not e.text for e in buttons))
+
+    def test_an_options_dialog(self):
+        s = scene("D")
+        toggles = {e.text: e.state for e in kinds(s, "toggle")}
+        self.assertEqual(toggles, {"Show grid": ("off",), "Sound": ("on",), "Easy": ("off",), "Hard": ("on",)})
+        buttons = {e.text: e.state for e in kinds(s, "button")}
+        self.assertNotIn("disabled", buttons["OK"], "white on blue is as strong as black on white")
+        self.assertTrue({"selected", "focused"} & set(buttons["OK"]))
+        self.assertNotIn("disabled", buttons["Cancel"])
+        self.assertEqual(len(kinds(s, "icon")), 2, "the close cross and the info sign")
+
+
+class ChangeTest(unittest.TestCase):
+    def test_a_menu_appears(self):
+        c = change("mousepad", "mousepad-file-menu")
+        self.assertTrue(c.summary.startswith("menu appeared: New, New Window"), c.summary)
+        self.assertGreaterEqual(len(c.appeared), 10)
+        self.assertFalse(c.nothing)
+
+    def test_the_same_frame_is_nothing(self):
+        c = change("mousepad", "mousepad")
+        self.assertTrue(c.nothing)
+        self.assertEqual(c.summary, "nothing changed")
+
+    def test_a_caret_is_nothing(self):
+        s = scene("mousepad")
+        for caret in ([[260, 181, 1, 16, 16]], [[446, 339, 6, 13, 78]]):   # a text caret; a terminal's block
+            c = compare(s, s, filter_diff({"boxes": caret}))
+            self.assertTrue(c.nothing, caret)
+
+    def test_a_piece_moves_on_the_board(self):
+        c = change("A", "A2")
+        self.assertEqual(c.summary, "white triangle moved r5c4 -> r4c4")
+
+    def test_a_map_has_a_move_a_loss_and_a_find(self):
+        c = change("B", "B2")
+        self.assertIn("purple disc moved", c.summary)
+        self.assertIn("gone: yellow disc", c.summary)
+        self.assertIn("appeared: yellow disc", c.summary)
+
+    def test_a_dialog_appears(self):
+        c = change("mousepad", "mousepad-quit-dialog")
+        self.assertTrue(c.summary.startswith('window "Save Changes" appeared'), c.summary)
+
+    def test_summaries_name_things_never_by_number(self):
+        d = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())
+        for pair in d:
+            a, b = pair.split(">")
+            c = change(a, b)
+            self.assertNotRegex(c.summary, r"#\d")
+            self.assertLessEqual(len(c.summary), 160)
+
+
+class BlinkerTest(unittest.TestCase):
+    def test_a_small_box_that_changes_back_is_a_blinker(self):
+        now = [0.0]
+        b = Blinkers(lambda: now[0])
+        b.seen_focus("notes.txt - Mousepad")
+        b.learn([(400, 300, 2 + 8, 16)], [], same_focus=True)
+        self.assertEqual(len(b.current()), 1)
+        self.assertEqual(filter_diff({"boxes": [[401, 302, 8, 12, 40]]}, b.current()), [])
+        now[0] = 601
+        self.assertEqual(b.current(), [], "forgotten after 10 minutes")
+
+    def test_a_late_dialog_is_never_learned(self):
+        b = Blinkers(lambda: 0.0)
+        b.learn([(255, 335, 516, 133)], [], same_focus=True)      # too big
+        b.learn([(400, 300, 10, 16)], [(400, 300, 10, 16)], True)  # did not change back
+        b.learn([(500, 300, 10, 16)], [], same_focus=False)       # the window changed
+        self.assertEqual(b.current(), [])
+
+    def test_a_new_window_forgets_them(self):
+        b = Blinkers(lambda: 0.0)
+        b.seen_focus("a")
+        b.learn([(400, 300, 10, 16)], [], True)
+        b.seen_focus("b")
+        self.assertEqual(b.current(), [])
+
+
+class RenderTest(unittest.TestCase):
+    def test_the_save_as_view(self):
+        view = render(scene("mousepad-save-as"))
+        lines = view.splitlines()
+        self.assertEqual(lines[0], 'window "Save As"')
+        for expected in ('field "Name:" (focused, empty)', 'item "Home"', 'button "world" (selected)',
+                         'button "Default (UTF-8)" (dropdown)', 'button "Text Files" (dropdown)',
+                         'button "Cancel"', 'button "Save" (disabled)', "icon ? (top right, 1st of 3)"):
+            self.assertTrue(any(expected in line for line in lines), expected)
+        self.assertTrue(all(len(line) <= 80 for line in lines))
+
+    def test_no_pixel_values_in_any_view(self):
+        for name in SCREENS + DRAWN:
+            for line in render(scene(name)).splitlines():
+                rest = re.sub(r'"[^"]*"', "", line)              # quoted text
+                rest = re.sub(r"^#\d+ ", "", rest)               # the number
+                rest = re.sub(r"\br\d+c\d+\b", "", rest)         # cells
+                rest = re.sub(r"\b\d+(st|nd|rd|th) of \d+", "", rest)  # telling the same apart
+                rest = re.sub(r"\(\+\d+ more not shown\)", "", rest)
+                rest = re.sub(r"^grid \d+x\d+", "", rest)
+                self.assertFalse(re.search(r"\d", rest), f"{name}: {line}")
+
+    def test_over_the_budget_things_are_left_out_and_counted(self):
+        s = scene("mousepad-edit-menu")
+        view = render(s, budget=500)
+        self.assertLessEqual(len(view), 500)
+        self.assertRegex(view.splitlines()[-1], r"^\(\+\d+ more not shown\)$")
+        self.assertIn('item "Undo" (disabled)', view, "the open menu goes last")
+        self.assertNotIn("icon ?", view, "unnamed icons outside the menu go first")
