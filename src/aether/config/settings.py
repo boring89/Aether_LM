@@ -79,6 +79,14 @@ HABITAT_DISK_MB = int(os.environ.get("AETHER_HABITAT_DISK_MB", "256"))
 BODY = os.environ.get("AETHER_BODY", "auto")
 # M29: the daemon keeps the VM (when provisioned) as a workshop where Aether runs its own programs
 WORKSHOP = os.environ.get("AETHER_WORKSHOP", "1").lower() in ("1", "true", "yes")
+# 12-13: where the workshop VM runs (docs/vm-g16-plan.md). "local": this Mac, as before. "aethervm@<G16>": under
+# QEMU on the G16, by ssh with a key that may only run aether-vmctl there, and a host key pinned in its own file.
+# The Mac's VM stands in while the G16 is away, unless AETHER_VM_FALLBACK=none (then the workshop waits).
+VM_HOST = os.environ.get("AETHER_VM_HOST", "local").strip() or "local"
+VM_KEY = Path(os.environ.get("AETHER_VM_KEY", str(Path.home() / ".ssh" / "aether-vm"))).expanduser()
+VM_KNOWN_HOSTS = Path(os.environ.get("AETHER_VM_KNOWN_HOSTS",
+                                     str(Path.home() / ".ssh" / "aether-vm.known_hosts"))).expanduser()
+VM_FALLBACK = os.environ.get("AETHER_VM_FALLBACK", "local").strip().lower() or "local"
 # M30: step aside (hold the drives, stop the model server) while something else keeps the GPU busy
 YIELD = os.environ.get("AETHER_YIELD", "1").lower() in ("1", "true", "yes")
 NETWORK = os.environ.get("AETHER_NETWORK", "0").lower() in ("1", "true", "yes")

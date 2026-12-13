@@ -2,6 +2,9 @@
 
     PYTHONPATH=src .venv/bin/python -m aether.vm.provision [--image ~/models/vm/disk.raw] [--max-mb 500]
 
+    # 12-13, on the G16 as ych (docs/vm-g16-plan.md step 7): build images/golden.qcow2 for aether-vmctl
+    PYTHONPATH=src python3 -m aether.vm.provision --backend qemu [--dry-run] [--max-mb 350]
+
 Steps (the only time the guest has a network):
 1. clone the image (APFS copy-on-write) to data/vm/disk.raw and grow it to 6 GB;
 2. point grub (on the FAT EFI partition, the only one macOS can write) at the
@@ -18,16 +21,24 @@ Afterwards the VM always starts without a network device.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
+from .images import IMAGES, verify_extracted, verify_image
 from .machine import VirtualMachine, VMError, clone, vm_dir
 
 PACKAGES = ("xvfb", "openbox", "xterm", "mousepad", "xdotool", "imagemagick", "python3", "dbus-x11",
             "fonts-dejavu-core", "cloud-guest-utils")
+# M30: the games' interpreters, installed on the Mac later with --install; the G16's image has them from the start
+GAME_PACKAGES = ("frotz", "stockfish")
 AGENT = Path(__file__).with_name("agent.py")
 DISK_GB = 6
 
@@ -79,19 +90,158 @@ def attach(disk: Path) -> str:
     return out.split()[0]
 
 
-def boot_entry(disk: Path) -> tuple[str, str, str]:
-    """(kernel version, root PARTUUID, /boot filesystem UUID) from Debian's own grub.cfg on the disk."""
-    data = disk.read_bytes()
-    kernel = re.search(rb"linux\t/boot/vmlinuz-(\S+) root=PARTUUID=(\S+) ro", data)
-    uuid = re.search(rb"search\.fs_uuid (\S+) root", data)
+def run_tool(argv: list[str], env: dict | None = None) -> str:
+    """Run a host tool; its stdout, or VMError. Tests pass a fake in its place."""
+    done = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, **(env or {})})
+    if done.returncode != 0:
+        raise VMError("COMMAND_FAILED", f"{argv[0]} exited {done.returncode}: {done.stderr.strip()[-300:]}")
+    return done.stdout
+
+
+class BootDisk:
+    """Writes grub.cfg into the disk's FAT EFI partition (12-13: one per host, so the G16 can
+    provision too). The config goes to both EFI/debian and EFI/BOOT (the removable-media path)."""
+
+    FOLDERS = ("debian", "BOOT")
+
+    def write_boot_config(self, disk: Path, text: str) -> None:
+        raise NotImplementedError
+
+
+class MacBootDisk(BootDisk):
+    """macOS: attach the raw disk with hdiutil and mount its EFI partition (s15)."""
+
+    def write_boot_config(self, disk: Path, text: str) -> None:
+        device = attach(disk)
+        mount = disk.parent / "efi-mount"
+        mount.mkdir(exist_ok=True)
+        try:
+            subprocess.run(["mount", "-t", "msdos", f"{device}s15", str(mount)], check=True, capture_output=True)
+            try:
+                for folder in self.FOLDERS:
+                    (mount / "EFI" / folder / "grub.cfg").write_text(text)
+            finally:
+                subprocess.run(["umount", str(mount)], check=True, capture_output=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", device], check=True, capture_output=True)
+            mount.rmdir()
+
+
+EFI_TYPE = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+
+
+class LinuxBootDisk(BootDisk):
+    """Linux (the G16), no root: find the EFI partition with sfdisk and write into the FAT
+    filesystem in place with mtools (``-i disk@@offset``), so nothing is mounted."""
+
+    def __init__(self, runner=None):
+        self.runner = runner or run_tool
+
+    def efi_offset(self, disk: Path) -> int:
+        table = json.loads(self.runner(["sfdisk", "-J", str(disk)]))["partitiontable"]
+        sector = int(table.get("sectorsize", 512))
+        for part in table.get("partitions", []):
+            if str(part.get("type", "")).upper() == EFI_TYPE:
+                return int(part["start"]) * sector
+        raise VMError("NO_EFI_PARTITION", f"no EFI system partition on {disk}")
+
+    def write_boot_config(self, disk: Path, text: str) -> None:
+        offset = self.efi_offset(disk)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "grub.cfg"
+            source.write_text(text)
+            for folder in self.FOLDERS:
+                # MTOOLS_SKIP_CHECK: cloud images' FAT geometry does not match what mtools expects
+                self.runner(["mcopy", "-o", "-i", f"{disk}@@{offset}", str(source), f"::/EFI/{folder}/grub.cfg"],
+                            env={"MTOOLS_SKIP_CHECK": "1"})
+
+
+BOOT_DISKS = {"mac": MacBootDisk, "qemu": LinuxBootDisk}
+ARCH = {"mac": "arm64", "qemu": "x86_64"}
+boot_disk: BootDisk = MacBootDisk()  # main() sets it from --backend
+
+# ----------------------------------------------------------------------
+# The G16 (12-13, docs/vm-g16-plan.md step 7): the same console-driven provisioning under QEMU, run by
+# ych in a build folder. Never through aether-vmctl, which refuses any network: here the one networked
+# boot uses QEMU's user-mode NAT (slirp: no tap, no bridge, nothing on the host's LAN interface). The
+# result is converted to golden.qcow2, which the user installs into /srv/aether-vm/images with sudo.
+# ----------------------------------------------------------------------
+
+OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
+OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
+QEMU_CORES = "12-19"  # the efficiency cores, like aether-vmctl: the model server keeps the performance cores
+SANDBOX = "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"
+
+
+def qemu_provision_command(disk: Path, efi: Path, *, cpus: int, memory_mb: int, network: bool,
+                           ovmf_code: str = OVMF_CODE, cores: str = QEMU_CORES) -> list[str]:
+    """qemu with the guest's console (hvc0) on its stdin/stdout, as the Mac host binary has it; a NIC only
+    when ``network`` (the one provisioning boot), otherwise none at all."""
+    nic = ["-nic", "user,model=virtio-net-pci"] if network else ["-nic", "none"]
+    return [
+        "taskset", "-c", cores, "qemu-system-x86_64",
+        "-name", "aether-provision",
+        "-machine", "q35,accel=kvm", "-cpu", "host",
+        "-smp", str(int(cpus)), "-m", str(int(memory_mb)),
+        "-nodefaults", "-no-user-config", *nic,
+        "-display", "none", "-vga", "none",
+        "-sandbox", SANDBOX,
+        "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+        "-drive", f"if=pflash,format=raw,file={efi}",
+        "-drive", f"file={disk},if=virtio,format=raw",
+        "-device", "virtio-rng-pci",
+        "-device", "virtio-serial-pci",
+        "-chardev", "stdio,id=con,signal=off",
+        "-device", "virtconsole,chardev=con",
+    ]
+
+
+class QemuVM(VirtualMachine):
+    """A VirtualMachine whose host process is qemu (the G16's provisioning build). No vsock: ych cannot
+    open /dev/vhost-vsock (it belongs to aethervm's kvm group), so the agent is checked by aether-vmctl's
+    first boot (step 8), not here."""
+
+    host = "g16-build"
+
+    def __init__(self, directory: Path, *, cpus: int = 4, memory_mb: int = 4096, ovmf_code: str = OVMF_CODE,
+                 ovmf_vars: str = OVMF_VARS, cores: str = QEMU_CORES):
+        super().__init__(directory, cpus=cpus, memory_mb=memory_mb)
+        self.ovmf_code, self.ovmf_vars, self.cores = ovmf_code, ovmf_vars, cores
+
+    def host_command(self, network: bool) -> list[str]:
+        if not self.efi.exists():  # a fresh EFI store, as aether-vmctl gives every new overlay
+            shutil.copyfile(self.ovmf_vars, self.efi)
+        return qemu_provision_command(self.disk, self.efi, cpus=self.cpus, memory_mb=self.memory_mb,
+                                      network=network, ovmf_code=self.ovmf_code, cores=self.cores)
+
+
+KERNEL_LINE = re.compile(rb"linux\t/boot/vmlinuz-(\S+) root=PARTUUID=(\S+) ro")
+FS_UUID = re.compile(rb"search\.fs_uuid (\S+) root")
+
+
+def boot_entry(disk: Path, chunk: int = 64 << 20) -> tuple[str, str, str]:
+    """(kernel version, root PARTUUID, /boot filesystem UUID) from Debian's own grub.cfg on the disk.
+    12-13: read in chunks (with an overlap, so a line split between two is still found) instead of
+    whole: the disk is 6 GB, more than the G16 should hold in memory next to the model."""
+    kernel = uuid = None
+    overlap = 4096
+    tail = b""
+    with open(disk, "rb") as fh:
+        for block in iter(lambda: fh.read(chunk), b""):
+            data = tail + block
+            kernel = kernel or KERNEL_LINE.search(data)
+            uuid = uuid or FS_UUID.search(data)
+            if kernel and uuid:
+                break
+            tail = data[-overlap:]
     if not kernel or not uuid:
         raise VMError("NO_BOOT_ENTRY", "cannot find Debian's grub entry on the disk")
     return kernel.group(1).decode(), kernel.group(2).decode(), uuid.group(1).decode()
 
 
-def write_grub(disk: Path, extra: str = "") -> None:
+def grub_config(disk: Path, extra: str = "") -> str:
     version, partuuid, fs_uuid = boot_entry(disk)
-    config = f"""# Aether: boot straight to Linux with the console on the virtio console (hvc0).
+    return f"""# Aether: boot straight to Linux with the console on the virtio console (hvc0).
 search.fs_uuid {fs_uuid} root
 set prefix=($root)'/boot/grub'
 set timeout=0
@@ -101,19 +251,32 @@ menuentry "Debian (Aether)" {{
   initrd ($root)/boot/initrd.img-{version}
 }}
 """
-    device = attach(disk)
-    mount = disk.parent / "efi-mount"
-    mount.mkdir(exist_ok=True)
-    try:
-        subprocess.run(["mount", "-t", "msdos", f"{device}s15", str(mount)], check=True, capture_output=True)
-        try:
-            for folder in ("debian", "BOOT"):
-                (mount / "EFI" / folder / "grub.cfg").write_text(config)
-        finally:
-            subprocess.run(["umount", str(mount)], check=True, capture_output=True)
-    finally:
-        subprocess.run(["hdiutil", "detach", device], check=True, capture_output=True)
-        mount.rmdir()
+
+
+def write_grub(disk: Path, extra: str = "") -> None:
+    boot_disk.write_boot_config(disk, grub_config(disk, extra))
+
+
+def check_image(image: Path, arch: str = "arm64") -> None:
+    """Verify the downloaded archive next to the raw image against its pinned SHA512, then the raw image
+    (what is cloned) against the archive's own copy of it (BAD_IMAGE on any mismatch).
+
+    12-13 (review): it fails closed: no pinned hash, or no archive to check against, is BAD_IMAGE. The one
+    exception is the Mac's arm64 image without its archive, which only warns, so today's Mac provisioning
+    does not start failing because the archive was moved; the G16's (x86_64) never goes on unverified."""
+    entry = IMAGES[arch]
+    archive = Path(image).parent / entry["file"]
+    if not entry["sha512"]:
+        raise VMError("BAD_IMAGE", f"no SHA512 pinned for the {arch} image: pin it in images.py first")
+    if not archive.is_file():
+        if arch != "arm64":
+            raise VMError("BAD_IMAGE", f"{archive.name} is not next to {image}; the image cannot be verified")
+        say(f"warning: {archive.name} is not next to {image}; the image is not verified")
+        return
+    verify_image(archive, entry["sha512"])
+    say(f"{archive.name}: SHA512 matches the pinned hash; checking {Path(image).name} against it")
+    verify_extracted(image, archive, entry["raw"])
+    say(f"{Path(image).name} is the archive's {entry['raw']}")
 
 
 def firstboot_and_login(vm: VirtualMachine, timeout: float = 240) -> None:
@@ -136,15 +299,34 @@ def firstboot_and_login(vm: VirtualMachine, timeout: float = 240) -> None:
     raise VMError("LOGIN_TIMEOUT", "no login prompt")
 
 
-def put_file(vm: VirtualMachine, path: str, text: str) -> None:
+GUEST_PATH = re.compile(r"/[A-Za-z0-9._/-]+")
+STORY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def stories(games: Path) -> list[Path]:
+    """The story files that go into /srv/world/games: plain names only (no dot files, no spaces)."""
+    return [p for p in sorted(games.iterdir()) if p.is_file() and STORY_NAME.fullmatch(p.name)]
+PACKAGE_LINE = re.compile(r"[a-z0-9][a-z0-9.+-]*(:[a-z0-9]+)? [0-9][A-Za-z0-9.+:~-]*")  # "name version", installed
+
+
+def put_bytes(vm: VirtualMachine, path: str, data: bytes) -> None:
     """Write a file in the guest through the console: base64 in short lines (a heredoc's terminator
-    would share its line with run()'s status echo, and long lines can overflow the tty buffer)."""
+    would share its line with run()'s status echo, and long lines can overflow the tty buffer).
+    12-13: the guest checks the SHA256 of what it decoded, so a character lost on the console fails loudly."""
     import base64
-    data = base64.b64encode(text.encode()).decode()
+    if not GUEST_PATH.fullmatch(path):
+        raise VMError("PROVISION_FAILED", f"not a plain guest path: {path!r}")
+    encoded = base64.b64encode(data).decode()
     check(vm, "rm -f /tmp/aether.b64")
-    for i in range(0, len(data), 512):
-        check(vm, f"printf '%s' '{data[i:i + 512]}' >> /tmp/aether.b64")
-    check(vm, f"base64 -d /tmp/aether.b64 > {path} && rm /tmp/aether.b64")
+    for i in range(0, len(encoded), 512):
+        check(vm, f"printf '%s' '{encoded[i:i + 512]}' >> /tmp/aether.b64")
+    digest = hashlib.sha256(data).hexdigest()
+    check(vm, f"base64 -d /tmp/aether.b64 > {path} && rm /tmp/aether.b64 && "
+              f"echo '{digest}  {path}' | sha256sum -c --quiet -")
+
+
+def put_file(vm: VirtualMachine, path: str, text: str) -> None:
+    put_bytes(vm, path, text.encode())
 
 
 def check(vm: VirtualMachine, command: str, timeout: float = 600) -> str:
@@ -156,7 +338,9 @@ def check(vm: VirtualMachine, command: str, timeout: float = 600) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--image", type=Path, default=Path.home() / "models" / "vm" / "disk.raw")
+    parser.add_argument("--image", type=Path, default=None,
+                        help="the raw Debian disk (default: ~/models/vm/disk.raw on the Mac; on the G16 the "
+                             "pinned build's disk.raw in ~/aether-vm-download/<serial>, extracted if needed)")
     parser.add_argument("--max-mb", type=float, default=500)
     parser.add_argument("--resume", action="store_true",
                         help="keep the half-provisioned disk (boot 1 done) and redo boot 2")
@@ -166,7 +350,26 @@ def main(argv: list[str] | None = None) -> int:
                         help="install Debian packages in one networked boot (stops over --max-mb), then update the agent")
     parser.add_argument("--repair", action="store_true",
                         help="check and repair the VM's filesystem in one boot (no network, no login)")
+    parser.add_argument("--backend", choices=sorted(BOOT_DISKS), default="mac",
+                        help="mac: Virtualization.framework (today); qemu: the G16 (Linux, mtools)")
+    parser.add_argument("--grub-only", type=Path, metavar="DISK",
+                        help="only write Aether's boot entry into DISK's EFI partition, then stop")
+    parser.add_argument("--dir", type=Path, default=None, help="qemu: the build folder (default ~/aether-vm-build)")
+    parser.add_argument("--games", type=Path, default=None,
+                        help="qemu: the story files to put in /srv/world/games (default <dir>/games)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="qemu: boot twice without a network (clear root, then log in on the console), "
+                             "download nothing, make no golden image")
     args = parser.parse_args(argv)
+
+    global boot_disk
+    boot_disk = BOOT_DISKS[args.backend]()
+    if args.grub_only:
+        write_grub(args.grub_only)
+        say(f"boot entry written to {args.grub_only}")
+        return 0
+    if args.backend == "qemu":
+        return main_qemu(args)
 
     directory = vm_dir()
     directory.mkdir(parents=True, exist_ok=True)
@@ -181,13 +384,130 @@ def main(argv: list[str] | None = None) -> int:
     if args.resume and vm.disk.exists():
         say("resuming on the existing disk")
     else:
-        prepare(vm, args.image)
+        prepare(vm, args.image or Path.home() / "models" / "vm" / "disk.raw")
         if not boot_once(vm):
             return 1
     return finish(vm, directory, args.max_mb)
 
 
-def prepare(vm: VirtualMachine, image: Path) -> None:
+def download_dir(entry: dict) -> Path:
+    """~/aether-vm-download/<serial>: where step 6 put the pinned build on the G16."""
+    serial = re.search(r"(\d{8}-\d+)", entry["file"])
+    return Path.home() / "aether-vm-download" / (serial.group(1) if serial else "")
+
+
+def extract_image(image: Path, entry: dict) -> None:
+    """Take the raw disk out of the pinned archive next to it, once; the archive is verified first, so
+    nothing unverified is ever unpacked (check_image then checks the result against the archive)."""
+    if image.exists():
+        return
+    if image.name != entry["raw"]:
+        raise VMError("BAD_IMAGE", f"{image} is missing and is not the archive's {entry['raw']}")
+    archive = image.parent / entry["file"]
+    verify_image(archive, entry["sha512"])
+    say(f"extracting {entry['raw']} from {archive.name} (sparse)")
+    run_tool(["tar", "--sparse", "-xJf", str(archive), "-C", str(image.parent), entry["raw"]])
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def make_golden(vm: VirtualMachine, directory: Path, entry: dict, games: Path | None) -> Path:
+    """Convert the provisioned raw disk into golden.qcow2 (the backing file of every aether-vmctl boot)
+    and write golden.json: what it was built from and with, so a later image can be compared with it."""
+    golden = directory / "golden.qcow2"
+    golden.unlink(missing_ok=True)
+    say("converting the disk to golden.qcow2")
+    run_tool(["qemu-img", "convert", "-q", "-f", "raw", "-O", "qcow2", str(vm.disk), str(golden)])
+    packages = directory / "packages.txt"
+    manifest = {
+        "made": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "image": {"file": entry["file"], "sha512": entry["sha512"]},
+        "golden_sha256": file_sha256(golden),
+        "agent_sha256": hashlib.sha256(AGENT.read_bytes()).hexdigest(),
+        "units_sha256": {name: hashlib.sha256(text.encode()).hexdigest() for name, text in UNITS.items()},
+        "games": {p.name: file_sha256(p) for p in stories(games)} if games else {},
+        "packages": packages.read_text().splitlines() if packages.exists() else [],
+        "qemu": run_tool(["qemu-system-x86_64", "--version"]).splitlines()[0],
+        "ovmf": run_tool(["dpkg-query", "-W", "-f=${Version}", "ovmf"]).strip(),
+    }
+    (directory / "golden.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    return golden
+
+
+def dry_run(vm: VirtualMachine) -> int:
+    """Boot without a network and log in on the console: KVM, OVMF, grub on the removable EFI path, hvc0
+    and the file copy all work, before anything is downloaded. Root is locked again either way."""
+    say("dry run: boot without a network and log in on the console")
+    write_grub(vm.disk)
+    vm.start(network=False)
+    try:
+        firstboot_and_login(vm)
+        out = check(vm, "uname -r; tty; findmnt -no SOURCE /; ip -br link | grep -vc '^lo ' || true", 60)
+        for line in out.strip().splitlines()[-4:]:
+            say(f"  {line.strip()}")
+        put_bytes(vm, "/tmp/aether-check", os.urandom(6000))
+        say("  a 6000-byte file copied over the console and checked")
+        check(vm, "passwd -l root >/dev/null")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except (VMError, subprocess.TimeoutExpired) as exc:
+        say(f"failed: {exc}")
+        try:
+            check(vm, "passwd -l root >/dev/null", 60)
+        except VMError:
+            pass
+        return 1
+    finally:
+        vm.stop()
+    say("dry run passed: nothing was downloaded; the disk is thrown away by the next run")
+    return 0
+
+
+def main_qemu(args) -> int:
+    """The G16: prepare, boot 1 (clear root), then either the dry run or boot 2 (the one networked boot)
+    and golden.qcow2 with its manifest. Run as ych in the build folder, never as root."""
+    if os.geteuid() == 0:
+        say("run this as ych, not root: only the last step (installing golden.qcow2) takes sudo")
+        return 1
+    entry = IMAGES["x86_64"]
+    directory = Path(args.dir or Path.home() / "aether-vm-build")
+    directory.mkdir(parents=True, exist_ok=True)
+    image = Path(args.image or download_dir(entry) / entry["raw"])
+    games = Path(args.games or directory / "games")
+    for stale in ("provisioned", "golden.qcow2", "golden.json", "packages.txt"):
+        (directory / stale).unlink(missing_ok=True)
+    vm = QemuVM(directory)
+    try:
+        extract_image(image, entry)
+        prepare(vm, image, "x86_64")
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    if not boot_once(vm):
+        return 1
+    if args.dry_run:
+        return dry_run(vm)
+    if not games.is_dir() or not stories(games):
+        say(f"no story files in {games}: copy data/games there first")
+        return 1
+    code = finish(vm, directory, args.max_mb, packages=PACKAGES + GAME_PACKAGES, games=games, agent_on_vsock=False)
+    if code:
+        return code
+    golden = make_golden(vm, directory, entry, games)
+    say(f"golden image: {golden} ({golden.stat().st_size >> 20} MB on disk), manifest {directory / 'golden.json'}")
+    say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
+        f"{golden} {directory / 'golden.json'} /srv/aether-vm/images/")
+    return 0
+
+
+def prepare(vm: VirtualMachine, image: Path, arch: str = "arm64") -> None:
+    check_image(image, arch)
     vm.efi.unlink(missing_ok=True)
     say(f"cloning {image} -> {vm.disk} and growing it to {DISK_GB} GB")
     clone(image, vm.disk)
@@ -320,7 +640,11 @@ def update_agent(vm: VirtualMachine) -> int:
     return 0
 
 
-def finish(vm: VirtualMachine, directory: Path, max_mb: float) -> int:
+def finish(vm: VirtualMachine, directory: Path, max_mb: float, packages: tuple[str, ...] = PACKAGES,
+           games: Path | None = None, agent_on_vsock: bool = True) -> int:
+    """Boot 2. 12-13 (the G16): ``packages`` adds the games' interpreters, ``games`` the story files, and
+    without a vsock device (``agent_on_vsock=False``) the agent is only checked to be installed, enabled and
+    valid Python; the installed package list is kept in ``packages.txt`` for the image's manifest."""
     say("boot 2: provision with a NAT network")
     write_grub(vm.disk)
     vm.start(network=True)
@@ -329,7 +653,7 @@ def finish(vm: VirtualMachine, directory: Path, max_mb: float) -> int:
         say("logged in on the console")
         check(vm, "growpart /dev/vda 1 >/dev/null 2>&1 || true; resize2fs /dev/vda1 >/dev/null 2>&1 || true")
         check(vm, "apt-get update -qq", 600)
-        plan = check(vm, f"apt-get install --no-install-recommends --assume-no {' '.join(PACKAGES)} 2>&1 || true")
+        plan = check(vm, f"apt-get install --no-install-recommends --assume-no {' '.join(packages)} 2>&1 || true")
         need = re.search(r"Need to get ([\d.,]+) ([kMG]B)", plan)
         size_mb = 0.0
         if need:
@@ -339,8 +663,10 @@ def finish(vm: VirtualMachine, directory: Path, max_mb: float) -> int:
         if size_mb > max_mb:
             say("over the agreed limit: stopping without installing")
             return 2
-        check(vm, f"apt-get install -y -qq --no-install-recommends {' '.join(PACKAGES)} >/tmp/apt.log 2>&1 "
+        check(vm, f"apt-get install -y -qq --no-install-recommends {' '.join(packages)} >/tmp/apt.log 2>&1 "
                   "|| (tail -20 /tmp/apt.log; false)", 1800)
+        # growpart comes with cloud-guest-utils, which the image may only have now
+        check(vm, "growpart /dev/vda 1 >/dev/null 2>&1 || true; resize2fs /dev/vda1 >/dev/null 2>&1 || true")
         say("installed; adding the world")
         check(vm, "id aether >/dev/null 2>&1 || useradd -m -s /bin/bash aether")
         check(vm, "mkdir -p /srv/world /opt/aether && chown aether:aether /srv/world")
@@ -348,10 +674,29 @@ def finish(vm: VirtualMachine, directory: Path, max_mb: float) -> int:
         put_file(vm, "/opt/aether/agent.py", agent)
         for name, unit in UNITS.items():
             put_file(vm, f"/etc/systemd/system/{name}", unit)
+        if games is not None:
+            check(vm, "mkdir -p /srv/world/games")
+            for skipped in sorted(set(games.iterdir()) - set(stories(games))):
+                say(f"  skipped (not a story file name): {skipped.name}")
+            for story in stories(games):
+                put_bytes(vm, f"/srv/world/games/{story.name}", story.read_bytes())
+                say(f"  game {story.name}")
+            check(vm, "chown -R aether:aether /srv/world/games")
         check(vm, "systemctl daemon-reload && systemctl enable -q " + " ".join(UNITS))
         check(vm, "systemctl disable -q --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer "
                   "2>/dev/null || true")
-        check(vm, "systemctl start " + " ".join(UNITS) + " && sleep 4 && systemctl is-active " + " ".join(UNITS))
+        if agent_on_vsock:
+            check(vm, "systemctl start " + " ".join(UNITS) + " && sleep 4 && systemctl is-active " + " ".join(UNITS))
+        else:
+            screen = [name for name in UNITS if name != "aether-agent.service"]
+            check(vm, "systemctl start " + " ".join(screen) + " && sleep 4 && systemctl is-active " + " ".join(screen))
+            check(vm, "systemctl is-enabled -q aether-agent.service && "
+                      "python3 -c \"import ast; ast.parse(open('/opt/aether/agent.py').read())\"")
+        # 12-13 (review): each line tagged, so a prompt or kernel message glued to one cannot hide a package
+        listing = check(vm, "dpkg-query -W -f='PKG ${Package} ${Version}\\n'")
+        kept = [m.group(1) for m in (re.search(r"PKG (\S+ \S+)\s*$", line) for line in listing.splitlines())
+                if m and PACKAGE_LINE.fullmatch(m.group(1))]
+        (directory / "packages.txt").write_text("".join(name + "\n" for name in kept))
         check(vm, "apt-get clean && passwd -l root >/dev/null")
         say("root locked again; powering off")
         vm.send("poweroff\n")

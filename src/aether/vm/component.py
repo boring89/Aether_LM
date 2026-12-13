@@ -12,14 +12,14 @@ from __future__ import annotations
 
 import base64
 import re
-import shutil
 import time
 from collections import deque
 from pathlib import Path
 
 from ..core import AbstractComponent, ComponentError, Result, Schema
 from ..security import Risk
-from .machine import VirtualMachine, VMError, clone
+from .backend import VMBackend
+from .machine import VirtualMachine, VMError
 
 STATUS = "VM.Current.Status"
 ALERT = "VM.Alert"
@@ -31,7 +31,7 @@ class VMComponent(AbstractComponent):
     name = "VM"
     tick_interval = 2.0
 
-    def __init__(self, vm: VirtualMachine, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
+    def __init__(self, vm: VMBackend, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
                  boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),),
                  fresh_from: VirtualMachine | None = None, on_demand: bool = False,
                  idle_stop_after: float = 600.0):
@@ -40,6 +40,7 @@ class VMComponent(AbstractComponent):
         ``fresh_from``: boot every time from a new APFS clone of that VM's disk (M30). The workshop needs
         nothing to persist, and the long run showed a guest disk can be damaged when the host runs out of
         memory; with a fresh clone, damage lives only until the next boot and the original is never written.
+        12-13: the backend makes the fresh disk (``vm.renew``): a clone on the Mac, a new overlay on the G16.
 
         ``on_demand``: boot only when a request needs the VM, and shut it down after ``idle_stop_after``
         seconds without one (M30). The workshop is used a few minutes every few hours, and the long run
@@ -104,11 +105,7 @@ class VMComponent(AbstractComponent):
         first = min(self.boot_retry_after, self.boot_timeout)
         for attempt, wait in enumerate((first, self.boot_timeout - first)):
             if self.fresh_from is not None:
-                self.vm.stop()
-                self.vm.dir.mkdir(parents=True, exist_ok=True)
-                clone(self.fresh_from.disk, self.vm.disk)
-                shutil.copy(self.fresh_from.efi, self.vm.efi)
-                (self.vm.dir / "provisioned").write_text(f"a fresh clone of {self.fresh_from.disk}\n")
+                self.vm.renew(self.fresh_from)
             self.vm.start(network=False)  # never a network device after provisioning
             self._up = True
             try:
@@ -146,8 +143,15 @@ class VMComponent(AbstractComponent):
                 self.vm.call("fs.write", path=file, data="")
             self.vm.call("app.launch", app=app, **({"file": file} if file else {}))
 
+    def _provisioned(self) -> bool:
+        """12-13: a VM that may boot on the G16 knows itself whether it can boot; one only on this Mac,
+        booted fresh, needs its golden disk."""
+        if self.fresh_from is not None and getattr(self.vm, "host", "local") == "local":
+            return self.fresh_from.provisioned()
+        return self.vm.provisioned()
+
     def on_initialize(self):
-        if not (self.fresh_from or self.vm).provisioned():
+        if not self._provisioned():
             raise VMError("NOT_PROVISIONED", "run `python -m aether.vm.provision` first")
         if not self.on_demand:
             self._boot()
@@ -168,12 +172,15 @@ class VMComponent(AbstractComponent):
             raise VMError("STOPPED", "the VM kept failing to boot; resting for a while")
         try:
             self._boot()
-        except VMError:
+        except VMError as exc:
             self._up = False
             self.vm.stop()
-            self._restarts.append(now)
-            if len(self._restarts) >= self.max_restarts_per_hour:
-                self._given_up = True
+            # 12-13 (review): VM_AWAY (the G16 away, AETHER_VM_FALLBACK=none) booted nothing, so it is not a
+            # failed boot: a short outage must not rest the workshop for an hour after the G16 is back
+            if exc.code != "VM_AWAY":
+                self._restarts.append(now)
+                if len(self._restarts) >= self.max_restarts_per_hour:
+                    self._given_up = True
             raise
         finally:
             self._last_used = time.monotonic()  # the boot itself is not idleness
@@ -244,7 +251,21 @@ class VMComponent(AbstractComponent):
             "restarts": self.restarts,
             "boots": self.boots,
             "snapshots": len(self.vm.snapshots()),
+            **self._where(),
         }
+
+    def _where(self) -> dict:
+        """12-13: which computer the VM runs on, only when it may be another than this Mac (so a local VM's
+        status reads as before)."""
+        if not getattr(self.vm, "remote", None):
+            return {}
+        return {"host": getattr(self.vm, "host", None) or "none"}
+
+    def running(self) -> dict:
+        """What the daemon reports to top and the dashboard (12-13: in place of looking for an aether-vm
+        process, which a VM on the G16 does not have): cheap, no snapshot listing and no ssh."""
+        known = getattr(self.vm, "known_alive", None)
+        return {"alive": bool(known() if known is not None else self.vm.alive()), "host": getattr(self.vm, "host", "local") or "none"}
 
     def _publish(self) -> None:
         self.push(STATUS, self.status())

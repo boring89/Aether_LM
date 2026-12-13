@@ -187,6 +187,7 @@ def cli() -> dict:
                     "model_sleeping": d.get("model_sleeping"), "model_gb": d.get("model_gb"),
                     "gpu": yielding.get("gpu"), "yielding": bool(yielding.get("yielding")),
                     "swap_gb": d.get("swap_gb"), "vm_up": d.get("vm_up"), "leaks": len(s.get("leaks") or []),
+                    "vm_host": d.get("vm_host"),  # 12-13: from the daemon's VM component; "local" on the Mac
                     **_remote_model(s)},
         "model_use": {"busy": use.get("busy_share", 0), "hours": use.get("hours", 0), "calls": use.get("calls", 0),
                       "by": {k: v.get("calls", 0) for k, v in (use.get("by") or {}).items()}},
@@ -516,7 +517,7 @@ function renderCli(c, now) {
     <dt>模型伺服器</dt><dd>${model}</dd>
     <dt>GPU</dt><dd>${m.gpu == null ? "-" : Math.round(m.gpu) + "%"}${m.yielding ? '　<span class="warn">（讓出給你的 GPU）</span>' : ""}</dd>
     <dt>swap</dt><dd class="${m.swap_gb > 6 ? "warn" : ""}">${m.swap_gb == null ? "?" : m.swap_gb.toFixed(1) + " GB"}</dd>
-    <dt>虛擬機</dt><dd>${m.vm_up ? "開著" : "休息中"}</dd>
+    <dt>虛擬機</dt><dd>${m.vm_up ? "開著" : "休息中"}${m.vm_up && m.vm_host && !["local", "none"].includes(m.vm_host) ? `（${esc(m.vm_host.split("@").pop())}）` : ""}</dd>
     <dt>洩漏</dt><dd>${m.leaks}</dd>
     <dt>模型忙碌</dt><dd>${Math.round(u.busy * 100)}%（${u.hours.toFixed(1)} 小時內 ${u.calls} 次：${Object.entries(u.by).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${v}`).join("、") || "-"}）</dd></dl>`;
   const sub = c.subconscious || {}, best = sub.best || {}, rnd = sub.random || {};

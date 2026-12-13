@@ -93,7 +93,7 @@ class Daemon:
             return "asleep"
         if getattr(drives, "held", None):
             return "stepped aside"
-        if self._visiting.is_set() or METER.active(within=120.0) or hosting_vm_running():
+        if self._visiting.is_set() or METER.active(within=120.0) or hosting_vm_running(self.app):
             return "busy"
         return None
 
@@ -153,7 +153,7 @@ class Daemon:
                     "outlook": self._outlook(), "model_use": _model_use(),
                     "subconscious": self.app.drives.subconscious_report() if self.app.drives is not None else None,
                     "yield": self.yielder.status() if self.yielder is not None else None,
-                    "model": _model_where(self.app),
+                    "model": _model_where(self.app), "vm": _vm_state(self.app),
                     "visitor": self.visitor.status() if self.visitor is not None else None}
         if op == "wake":  # come back now from stepping aside; the model server takes a minute or two
             if self.yielder is None or not self.yielder.yielding:
@@ -277,9 +277,25 @@ def _model_use() -> dict:
     return METER.report()
 
 
-def hosting_vm_running() -> bool:
-    """Is the workshop VM up (Aether is making or playing something)?"""
+def _vm_state(app) -> dict | None:
+    """The VM component's own word on its VM (12-13): up or not, and on which computer. None without one."""
+    vm = getattr(app, "vm", None)
+    if vm is None:
+        return None
+    try:
+        return vm.running()
+    except Exception as exc:  # noqa: BLE001 - a status question must not fail on the VM
+        return {"alive": False, "host": "unknown", "error": str(exc)[:120]}
+
+
+def hosting_vm_running(app=None) -> bool:
+    """Is the workshop VM up (Aether is making or playing something)? 12-13: the VM component is asked first,
+    since a VM on the G16 is no aether-vm process here; then, as before, any aether-vm process on this Mac
+    (one the component does not own, from an earlier daemon or a provision run, still counts)."""
     import subprocess
+    state = _vm_state(app) if app is not None else None
+    if state is not None and state.get("alive"):
+        return True
     try:
         return subprocess.run(["pgrep", "-q", "aether-vm"], timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
