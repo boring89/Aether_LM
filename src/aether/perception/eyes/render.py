@@ -38,12 +38,13 @@ def _quote(text: str, room: int) -> str:
 
 
 def _what(e: Element) -> str:
-    """The words for a thing with no text: its name, a guess with "?", or "?" alone."""
+    """The words for a thing with no text: its name; else a guess with "?", or "?" alone, then how it is drawn
+    (12-13, field test: "icon ? x-mark", "button icon ? triangle pointing right"), so a picture no word names yet
+    can be guessed at on first sight. Her own word, once she has one, is said instead."""
     if e.name:
         return e.name
-    if e.guess:
-        return f"{e.guess}?"
-    return "?"
+    seen = f"{e.guess}?" if e.guess else "?"
+    return f"{seen} {e.extra['look']}" if e.extra.get("look") else seen
 
 
 def _ordinal(k: int) -> str:
@@ -63,6 +64,13 @@ def _body(e: Element, room: int) -> str:
         return f"object {e.name or (e.guess + '?' if e.guess else e.extra.get('look') or e.text or '?')}"
     if e.kind == "region":
         return f"region {e.text}"
+    if e.kind in ("slider", "bar"):   # 12-13 (field test): a level as a share of the whole
+        name = f" {_quote(e.text, room)}" if e.text else ""
+        return f"{e.kind}{name} {e.extra.get('level', 0)}%"
+    if e.kind == "scrollbar":
+        return "scrollbar"
+    if e.kind == "field" and e.extra.get("textarea"):
+        return "text area"
     if e.kind == "button" and not e.text:
         return f"button icon {_what(e)}"
     if e.kind == "field" and e.extra.get("value") and e.text != e.extra.get("value"):
@@ -72,10 +80,34 @@ def _body(e: Element, room: int) -> str:
 
 def _where(e: Element) -> str:
     """Where a thing is, for the things whose words alone do not tell them apart, and anything on a board by its
-    cell (12-13, review: a digit in a minesweeper's cell)."""
+    cell (12-13, review: a digit in a minesweeper's cell). 12-13 (field test): a tab's close or unsaved mark is said
+    as that tab's."""
+    if e.extra.get("tab"):
+        return f"on tab {_quote(e.extra['tab'], 24)}"
     if e.kind in ("icon", "object", "region") or (e.kind == "button" and not e.text) or CELL.fullmatch(e.at):
         return e.at
     return ""
+
+
+# 12-13 (field test): states said in words where the bare word would puzzle
+SAID = {"menu": "opens a menu", "open": "menu open"}
+
+
+def _notes(e: Element) -> list[str]:
+    """A thing's notes before its place: list cells, a shortcut, its states; a scrollbar's place, a text area's
+    caret."""
+    notes = [SAID.get(s, s) for s in e.state]
+    if "open" in e.state:
+        notes = [n for n in notes if n != SAID["menu"]]
+    if e.extra.get("shortcut"):   # 12-13 (field test): kept, first: the prompt is keyboard-first
+        notes.insert(0, e.extra["shortcut"])
+    if e.extra.get("cells"):      # a list row's other cells (its time, its size)
+        notes[:0] = [_cell(c) for c in e.extra["cells"]]
+    if e.extra.get("where"):      # a scrollbar: where its thumb is
+        notes.append(e.extra["where"])
+    if e.extra.get("typing"):     # a text area: where the caret is
+        notes.append(f"typing goes here: {e.extra['typing']}")
+    return notes
 
 
 def line(e: Element, nth: str = "") -> str:
@@ -89,11 +121,7 @@ def line(e: Element, nth: str = "") -> str:
         cols, rows = e.text.split("x")
         out = f"grid {e.text} (cells r1c1 top-left to r{rows}c{cols})"
     else:
-        notes = [s for s in e.state]
-        if e.extra.get("shortcut"):   # 12-13 (field test): kept, first: the prompt is keyboard-first
-            notes.insert(0, e.extra["shortcut"])
-        if e.extra.get("cells"):      # a list row's other cells (its time, its size)
-            notes[:0] = [_cell(c) for c in e.extra["cells"]]
+        notes = _notes(e)
         where = _where(e)
         tail = ", ".join(x for x in [where, nth] if x)
         bits = ", ".join(notes + ([tail] if tail else []))
@@ -188,7 +216,8 @@ def _behind(scene: Scene, room: int = MAX_BEHIND) -> str:
     head = "behind the dialog (answer it first): " + (", ".join(f"window {_quote(w.text, 40)}" for w in windows)
                                                        or "the rest of the screen")
     said, shown = [], 0
-    for e in things:
+    # 12-13 (field test): a menu bar's openers say little of where she is: tabs, fields and buttons first
+    for e in sorted(things, key=lambda e: "menu" in e.state):
         if e.kind not in ("tab", "item", "button", "field", "toggle") or not e.text:
             continue
         piece = f"{e.kind} {_quote(e.text, 24)}"

@@ -19,16 +19,22 @@ from dataclasses import dataclass, field
 
 from . import rules as R
 from .grid import Grid, cell_fill, find_grid
-from .order import reading_order
+from .look import look
+from .order import band, reading_order, spot
+from .order import rows as order_rows
 from .rules import Box, box, centre, holds, inside, join, right
 
-KINDS = ("window", "menu", "item", "button", "field", "toggle", "tab", "icon", "text", "grid", "object", "region")
-STATES = ("disabled", "on", "off", "focused", "selected", "empty", "submenu", "dropdown")
-INTERACTIVE = ("item", "button", "field", "toggle", "tab", "icon", "object")
+# 12-13 (field test): slider, bar (a level: progress, health) and scrollbar; the states menu (a menu bar's opener)
+# and open (the opener of the menu open now)
+KINDS = ("window", "menu", "item", "button", "field", "toggle", "tab", "icon", "text", "grid", "object", "region",
+         "slider", "bar", "scrollbar")
+STATES = ("disabled", "on", "off", "focused", "selected", "empty", "submenu", "dropdown", "menu", "open")
+INTERACTIVE = ("item", "button", "field", "toggle", "tab", "icon", "object", "slider", "scrollbar")
 HEADERS = ("window", "menu", "grid")   # shown, but not numbered: nothing to click
 MAX_ELEMENTS = 60
 MAX_TEXT = 100   # 12-13 (review): as M39's lines (vm/desktop.MAX_LINE), so a terminal's line is not cut shorter
 MAX_CELLS = 3    # a list row's other cells said with its item (12-13, field test)
+STROKES = "lI|1!"   # the letters OCR makes of a caret (12-13, field test)
 
 
 @dataclass
@@ -97,6 +103,18 @@ def reader_lines(raw: dict) -> list[tuple]:
             for l in kept]
 
 
+def _long(b: Box) -> bool:
+    """A box long and thin enough to be a bar, a slider's track or a scrollbar (``find_meters``): the cheap test
+    first, since a board has hundreds of outlines."""
+    return min(b[2], b[3]) >= 3 and max(b[2], b[3]) >= 40 and max(b[2], b[3]) >= 5 * min(b[2], b[3])
+
+
+def _said(text: str, room: int = 30) -> str:
+    """Screen text inside a note: quoted, its own quotes made single, cut to ``room``."""
+    text = text.replace('"', "'")
+    return '"' + (text if len(text) <= room else text[:room - 3] + "...") + '"'
+
+
 def clean(text: str) -> str:
     """Spaces made one; past MAX_TEXT cut, with "..." so the cut shows."""
     text = " ".join(text.split())
@@ -123,6 +141,8 @@ class _Builder:
         self.windows: list[dict] = []
         self.panels: list[Box] = []     # open menus
         self.menus: list[Element] = []  # their headers, in the order they were found (the topmost last)
+        self.openers: list[Box] = []    # the words that opened them (12-13, field test: marked in the menu bar)
+        self.marks: dict[int, Element] = {}   # a tab's close or unsaved mark (id of its pool item) -> the tab
         self.grid: Grid | None = None
         self.areas: list[Box] = []      # where the scene pass runs (scene_areas)
 
@@ -139,9 +159,11 @@ class _Builder:
             return next((b for b in holders if holds(b["box"], point) and b["box"][3] >= wb[3] + 2
                          and b["box"][2] >= wb[2] + 2), None)
 
+        self.carets = self.find_carets()
         for index, line in enumerate(l for l in self.raw["lines"] if l["c"] >= 0.3):
-            words = [{"t": w["t"], "box": box(w), "ink": w.get("ink", 0), "line": index, "c": line["c"]}
-                     for w in line["words"]]
+            words = [{"t": self.uncaret(w["t"], box(w)), "box": box(w), "ink": w.get("ink", 0), "line": index,
+                      "c": line["c"]} for w in line["words"]]
+            words = [w for w in words if w["t"]]
             self.words += [(w["t"], w["box"]) for w in words]
             words = [w for w in words if not self.button_row(w)]
             height = R.line_height(words)
@@ -181,6 +203,48 @@ class _Builder:
             kept.append(p)
         self.pool = kept
 
+    # --- the caret ---
+
+    def find_carets(self) -> list[dict]:
+        """12-13 (field test): where typing goes. A text caret is a thin upright stroke in a large plain area (the
+        helper's ``strokes``) reaching above and below the letters beside it, or alone; a terminal's cursor a solid
+        block about a letter's size, unlike the area around it. A letter's stem (l, I, 1) stops at the baseline of
+        its neighbours, so it is none. An area with two or more such marks (an ASCII map's walls) has no caret: a
+        screen shows one. Returns [{box, area}] (the area: the plain flat holding it)."""
+        areas = sorted((f for f in self.flats if f["w"] >= 150 and f["h"] >= 60 and R.chroma(f["fill"]) <= 30),
+                       key=lambda f: f["w"] * f["h"])
+
+        def holder(b: Box):
+            return next((f for f in areas if inside(b, box(f), 2)), None)
+
+        marks: dict[int, tuple[dict, list[Box]]] = {}
+        for x, y, w, h, top, low in self.raw.get("strokes") or []:
+            if top >= 0 and not (top > y and low < y + h - 1):
+                continue   # its neighbours reach its top or its bottom: a letter's stem
+            area = holder((x, y, w, h))
+            if area is not None:
+                marks.setdefault(id(area), (area, []))[1].append((x, y, w, h))
+        for f in self.flats:
+            fb = box(f)
+            if 4 <= fb[2] <= 16 and 9 <= fb[3] <= 32 and fb[3] >= 1.3 * fb[2] and f["fr"] >= 0.95:
+                area = holder(fb)
+                if area is not None and abs(R.luma(f["fill"]) - R.luma(area["fill"])) >= 100:
+                    marks.setdefault(id(area), (area, []))[1].append(fb)
+        return [{"box": found[0], "area": area} for area, found in marks.values() if len(found) == 1]
+
+    def uncaret(self, text: str, wb: Box) -> str:
+        """12-13 (field test): OCR reads a caret drawn against a word as a letter ("lapple 12" for "|apple 12"):
+        a stroke-like first (or last) letter where the caret stands, beside the word's own ink, is taken off."""
+        for c in self.carets:
+            cb = c["box"]
+            if not R.meet((wb[0] - 16, wb[1], wb[2] + 32, wb[3]), cb):
+                continue
+            if len(text) > 1 and text[0] in STROKES and cb[0] - 3 <= wb[0] <= right(cb) + 12:
+                return text[1:]
+            if len(text) > 1 and text[-1] in STROKES and right(cb) - 12 <= right(wb) <= cb[0] + 3:
+                return text[:-1]
+        return text
+
     def button_row(self, word: dict) -> bool:
         """12-13: OCR reads a row of small window buttons as one word, "00x": two or more small marks under a
         word of only 0, o and x are icons, not text."""
@@ -213,6 +277,7 @@ class _Builder:
             element.dh, element.fp = best["dh"], best.get("fp")
             element.extra["sd"] = best.get("sd", 0)
             element.extra["pbox"] = box(best)   # the hashed box: a print asked for later is of the same crop
+            element.extra["cand"] = best        # its ink grid, for the look-words (look.py; 12-13, field test)
 
     def grid_cell(self, bb: Box) -> bool:
         """Is this box one of the grid's cells (its fill, or the outline around it)? 12-13 (review): on a board with
@@ -271,6 +336,8 @@ class _Builder:
             if menu is None:
                 opener = R.opener(panel, self.free_groups(), run)
                 title = opener["text"] if opener is not None else self.submenu_of(panel, run, pitch)
+                if opener is not None:
+                    self.openers.append(opener["box"])
                 if title is None:
                     continue
                 menu = {"x": run[0]["box"][0], "pitch": pitch, "header": self.add("menu", title, (), panel)}
@@ -346,6 +413,8 @@ class _Builder:
                   <= bb[3] / 2 + 3 and 0 <= e.extra["label"][0] - right(bb) <= 2.5 * bb[3] + 4]
         groups = [g for g in self.free_groups() if abs(centre(g["box"])[1] - cy) <= bb[3] / 2 + 3
                   and 0 <= g["box"][0] - right(bb) <= 2.5 * bb[3] + 4]
+        if not labels and not groups:
+            groups = self.swallowed(bb)
         ring = max((e for e in self.edges if inside(bb, box(e), 4) and R.area(box(e)) <= 2 * R.area(bb)),
                    default=None, key=lambda e: R.area(box(e)))
         outer = join([bb, box(ring)]) if ring is not None else bb
@@ -365,6 +434,27 @@ class _Builder:
             if R.iou(box(p), outer) >= 0.4 or inside(box(p), outer, 3):
                 self.used.add(id(p))
         return True
+
+    def swallowed(self, bb: Box) -> list[dict]:
+        """12-13 (field test): OCR may read a checkbox into its label (P3's "report.pdf" starts at the square's left
+        edge, while the same drawing in scene D is read apart; a tick read as "v photo.png"): a group that starts on
+        the square and runs on past it is its label, cut to start after it, a one-letter word on the square
+        dropped."""
+        cy = centre(bb)[1]
+        for g in self.free_groups():
+            gb = g["box"]
+            if abs(centre(gb)[1] - cy) <= bb[3] / 2 + 3 and gb[0] <= bb[0] + 3 and right(gb) > right(bb) + 8:
+                first = g["words"][0]
+                if len(g["words"]) > 1 and len(first["t"]) == 1:
+                    g["words"] = g["words"][1:]   # the square read as a letter of its own ("v photo.png")
+                    g["text"] = clean(" ".join(w["t"] for w in g["words"]))
+                    g["box"] = join(w["box"] for w in g["words"])
+                    return [g]
+                cut = right(bb) + 2
+                g["box"] = (cut, gb[1], right(gb) - cut, gb[3])
+                first["box"] = (cut, first["box"][1], max(1, right(first["box"]) - cut), first["box"][3])
+                return [g]
+        return []
 
     # --- tabs ---
 
@@ -396,7 +486,8 @@ class _Builder:
                 tab = self.add("tab", g["text"], ("selected",) if bar else (), join([g["box"], box(mark)]),
                                label=g["box"], family=("tabs", centre(g["box"])[1] // 8))
                 tab.ink = g["ink"]
-                tab.extra["mark"] = mark   # the close mark stays an icon of its own
+                tab.extra["mark"] = mark   # the close mark stays an icon of its own, said as the tab's (12-13)
+                self.marks[id(mark)] = tab
 
     # --- buttons, fields, segmented bars ---
 
@@ -467,7 +558,9 @@ class _Builder:
             return
         if len(groups) > 1 or words > 3:
             return
-        if entry and words <= 1:
+        # 12-13 (field test): one word away from the left edge of a box only 4-6x as wide as tall is a button's
+        # label (P3's "Close" in 120x30), not a field's value; every field measured is >= 8x (250x28, 947x34)
+        if entry and words <= 1 and (not groups or bb[2] >= 6 * bb[3]):
             self.field(b, groups)
             return
         if not groups and not icons:
@@ -572,6 +665,183 @@ class _Builder:
         if cells:
             e.extra["cells"] = [g["text"] for g in cells[:MAX_CELLS]]
 
+    # --- the menu bar ---
+
+    def find_menubar(self) -> None:
+        """12-13 (field test): a window's menu bar is a row of openers, not text: three or more short labels (one
+        or two words each) on the first row under the title bar, starting near the window's left edge. Each is an
+        item that opens a menu (state ``menu``); the one whose menu is open now is ``open``, so she sees which of
+        File, Edit, Search is the menu below."""
+        for w in self.windows:
+            wb, bar = w["box"], w["bar"]
+            near = sorted((g for g in self.free_groups() if inside(g["box"], wb, 2)
+                           and 0 <= g["box"][1] - R.bottom(bar) <= 40), key=lambda g: (g["box"][1], g["box"][0]))
+            if not near:
+                continue
+            first = centre(near[0]["box"])[1]
+            row = sorted((g for g in near if abs(centre(g["box"])[1] - first) <= 4), key=lambda g: g["box"][0])
+            short = all(len(g["words"]) <= 2 and len(g["text"]) <= 16 for g in row)
+            packed = all(b["box"][0] - right(a["box"]) <= 4 * a["h"] for a, b in zip(row, row[1:]))
+            if len(row) < 3 or not short or not packed or row[0]["box"][0] - wb[0] > 60:
+                continue
+            for g in row:
+                self.used.add(id(g))
+                state = ("menu", "open") if any(R.iou(g["box"], o) >= 0.8 for o in self.openers) else ("menu",)
+                item = self.add("item", g["text"], state, g["box"], label=g["box"], family=("menubar", wb))
+                item.ink = g["ink"]
+
+    # --- sliders, level bars, scrollbars ---
+
+    def find_meters(self) -> None:
+        """12-13 (field test): a bar that shows an amount, said as a percentage, and a scrollbar, said by where its
+        thumb is. All from outlines (or closed rects) and the fills inside them, nothing drawn by one toolkit:
+
+        - a level bar (progress, health): a long low outline filled by two fills side by side, unlike each other;
+          the left one's share of the length is the level;
+        - a slider: the same with a thin track and a knob taller than it (its own fill, or one with the filled
+          part); the knob's place along it is the level, and a click takes the knob, so it never moves it;
+        - a scrollbar: a tall thin (or long low) outline holding one fill across most of its width, the thumb: where
+          it lies says what is out of view, and a click pages towards what is hidden."""
+        outlines = sorted(set([box(e) for e in self.edges if not e["text"]] + self.rects), key=lambda b: -R.area(b))
+        made: list[Box] = []
+        for ob in outlines:
+            if not _long(ob) or any(R.meet(ob, m) for m in made) or any(inside(ob, p, 2) for p in self.panels):
+                continue
+            if self.grid is not None and inside(ob, self.grid.box, 4):
+                continue   # a board's lines and cells are no bars
+            if any(holds(ob, centre(g["box"])) for g in self.free_groups()):
+                continue   # a bar with words in it is a title bar, a tab row, a button
+            parts = sorted((f for f in self.flats if inside(box(f), ob, 2) and f["w"] >= 3 and f["h"] >= 3),
+                           key=lambda f: f["x"])
+            el = None
+            if 3 <= ob[3] <= 28 and ob[2] >= 40 and ob[2] >= 6 * ob[3]:
+                el = self.level(ob, parts)
+            if el is None:
+                el = self.scrollbar(ob, parts)
+            if el is None:
+                continue
+            made.append(ob)
+            for b in self.boxes:
+                if inside(b["box"], ob, 2):
+                    self.used.add(id(b))
+            for p in self.pool:
+                if inside(box(p), ob, 2):
+                    self.used.add(id(p))
+
+    def level(self, ob: Box, parts: list[dict]) -> Element | None:
+        """A level bar or a slider in the outline ``ob`` (``find_meters``), or None."""
+        thin = [f for f in parts if f["h"] <= 0.6 * ob[3] and f["w"] >= 0.15 * ob[2]]
+        tall = [f for f in parts if f["h"] >= 0.8 * ob[3]]
+        if thin and tall:   # a slider: its knob is the part taller than the track
+            if len(tall) > 1:
+                return None
+            k = tall[0]
+            if k["w"] <= 1.6 * ob[3]:
+                x = centre(box(k))[0]
+            elif abs(k["x"] - ob[0]) <= 3 and k["fr"] < 0.7:
+                x = k["x"] + k["w"] - ob[3] / 2   # the knob is one fill with the part before it
+            else:
+                return None
+            knob = (int(x - ob[3] / 2), ob[1], ob[3], ob[3])
+            return self.meter("slider", ob, (x - ob[0]) / ob[2], click=centre(knob))
+        if len(parts) != 2 or any(f["fr"] < 0.9 or f["h"] < 0.6 * ob[3] for f in parts):
+            return None
+        a, b = parts
+        if (abs(a["x"] - ob[0]) > 3 or abs(right(box(b)) - right(ob)) > 3 or abs(right(box(a)) - b["x"]) > 3
+                or R.cdiff(a["fill"], b["fill"]) <= 40):
+            return None
+        return self.meter("bar", ob, (right(box(a)) - ob[0]) / ob[2])
+
+    def scrollbar(self, ob: Box, parts: list[dict]) -> Element | None:
+        """A scrollbar in the outline ``ob`` (``find_meters``), or None."""
+        upright = 6 <= ob[2] <= 24 and ob[3] >= 60 and ob[3] >= 5 * ob[2]
+        flat = 6 <= ob[3] <= 24 and ob[2] >= 60 and ob[2] >= 5 * ob[3]
+        if not (upright or flat):
+            return None
+        long_, across = (3, 2) if upright else (2, 3)
+        thumbs = [f for f in parts if box(f)[across] >= 0.5 * ob[across] and 8 <= box(f)[long_] <= 0.9 * ob[long_]]
+        if len(thumbs) != 1:
+            return None
+        tb = box(thumbs[0])
+        start = ob[long_ - 2]
+        first, last = (tb[long_ - 2] - start) / ob[long_], (tb[long_ - 2] + tb[long_] - start) / ob[long_]
+        before, after = first > 0.05, last < 0.95   # a track has a margin at its ends
+        words = ("above", "below") if upright else ("left", "right")
+        if before and after:
+            where = f"in the middle, more {words[0]} and {words[1]}"
+        elif after:
+            where = f"at the {'top' if upright else 'left'}, more {words[1]}"
+        elif before:
+            where = f"at the {'bottom' if upright else 'right'}, more {words[0]}"
+        else:
+            return None   # the thumb fills it: nothing is out of view
+        # a click on the track past the thumb pages towards what is hidden
+        mid = (tb[long_ - 2] + tb[long_] + start + ob[long_]) / 2 if after else (start + tb[long_ - 2]) / 2
+        point = (centre(ob)[0], mid) if upright else (mid, centre(ob)[1])
+        el = self.add("scrollbar", "", (), ob, where=where)
+        el.extra["point"] = point
+        return el
+
+    def meter(self, kind: str, ob: Box, share: float, click=None) -> Element:
+        """A slider or a level bar at ``share`` of its length, named by the label to its left (as a field's) or
+        just above it."""
+        cy = centre(ob)[1]
+        labels = [g for g in self.free_groups() if (abs(centre(g["box"])[1] - cy) <= max(ob[3], g["box"][3]) / 2 + 2
+                                                    and 0 <= ob[0] - right(g["box"]) <= 80)
+                  or (0 <= ob[1] - R.bottom(g["box"]) <= 12 and abs(g["box"][0] - ob[0]) <= 12)]
+        label = max(labels, key=lambda g: g["box"][1] + g["box"][0] / 10000) if labels else None
+        if label is not None:
+            self.used.add(id(label))
+        el = self.add(kind, label["text"] if label else "", (), ob, level=round(100 * min(1.0, max(0.0, share))))
+        if label is not None:
+            el.ink = label["ink"]
+        if click is not None:
+            el.extra["point"] = click
+        return el
+
+    # --- text areas ---
+
+    def find_text_areas(self) -> None:
+        """12-13 (field test): the area a caret or a terminal's cursor is in is where typing goes; it is one thing
+        (a ``field`` marked ``textarea``), said with where the caret stands: on which line, before or after which text.
+        Not in a menu, a board or a map, nor on a button or an icon."""
+        for c in self.carets:
+            cb, ab = c["box"], box(c["area"])
+            point = centre(cb)
+            if any(holds(p, point) for p in self.panels) or (self.grid is not None and holds(self.grid.box, point)):
+                continue
+            # a map's stroke is no caret; a screen with no window (a terminal full screen) is a scene area only as
+            # a fallback, so there a caret counts in an area that holds text
+            if self.in_scene(point) and (self.windows or not any(holds(ab, centre(g["box"])) for g in self.groups)):
+                continue
+            if any(e.kind in ("button", "icon", "toggle", "tab", "field") and holds(e.box, point)
+                   for e in self.elements):
+                continue
+            el = self.add("field", "", (), ab, textarea=True, caret=cb, typing=self.typing_at(cb, ab), label=cb)
+            el.extra["point"] = point   # clicked at the caret, so a click never moves it
+
+    def typing_at(self, cb: Box, ab: Box) -> str:
+        """Where the caret is among the text of its area, by the rows she reads them in (order.py): "first line,
+        before "apple 12"", "last line, after "aether@localhost:/srv/world$"", "an empty line below "river 45"",
+        "empty". Lines are not counted: OCR's boxes join two lines now and then, and a wrong number misleads."""
+        texts = [e for e in self.elements if e.kind in ("text", "item") and holds(ab, centre(e.box))]
+        if not texts:
+            return "empty"
+        caret = Element("field", box=cb)
+        lines = order_rows([(band(e), e.box[0], e) for e in texts] + [(band(caret), cb[0], caret)])
+        k = next(i for i, row in enumerate(lines) if any(u[2] is caret for u in row))
+        mine = [u[2] for u in lines[k] if u[2] is not caret]
+        if not mine:
+            return f"an empty line below {_said(lines[k - 1][0][2].text)}" if k else "an empty line at the top"
+        which = "first line, " if k == 0 else "last line, " if k == len(lines) - 1 else ""
+        e = min(mine, key=lambda e: abs(centre(e.box)[0] - centre(cb)[0]))
+        if cb[0] <= e.box[0] + 2:
+            return f"{which}before {_said(e.text)}"
+        if cb[0] >= right(e.box) - 2 or right(e.box) - right(cb) <= 3:   # a block cursor read into the word
+            return f"{which}after {_said(e.text)}"
+        at = round((cb[0] - e.box[0]) / max(1, e.box[2]) * len(e.text))
+        return f"{which}in {_said(e.text)} after {_said(e.text[:at], 20)}"
+
     # --- icons, text, objects ---
 
     def scene_areas(self) -> list[Box]:
@@ -628,6 +898,8 @@ class _Builder:
             self.used.add(id(p))
             el = self.add("icon", "", (), pb)
             self.picture(el, pb)
+            if id(p) in self.marks:
+                el.extra["tab"] = self.marks[id(p)].text
 
     def find_text(self) -> None:
         icons = [e.box for e in self.elements if e.kind in ("icon", "button", "toggle")]
@@ -763,11 +1035,18 @@ class _Builder:
                 e.click = tuple(round(v) for v in centre(label))
             else:
                 e.click = tuple(round(v) for v in centre(e.box))
+            if e.extra.get("point"):   # a slider's knob, a scrollbar's track past its thumb, the caret
+                e.click = tuple(round(v) for v in e.extra["point"])
             if e.kind in ("icon", "object") or (e.kind == "button" and not e.text):
                 if e.dh and self.vocab is not None:
                     found = self.vocab.match(e.dh, e.fp, sd=e.extra.get("sd", 99))
                     if found:
                         e.name, e.guess = found
+                # 12-13 (field test): how it is drawn, said when no word names it ("icon ? x-mark")
+                if e.kind != "object" and "look" not in e.extra:
+                    words = look(e.extra.get("cand"))
+                    if words:
+                        e.extra["look"] = words
             icon = e.extra.get("icon")
             if isinstance(icon, dict) and icon.get("dh") and self.vocab is not None and e.text:
                 self.vocab.saw_label(icon["dh"], icon.get("fp"), e.text, sd=icon.get("sd", 99))
@@ -825,7 +1104,7 @@ class _Builder:
             if e.kind == "window":
                 if not inside(e.box, dialog.box, 2):
                     out.add(id(e))
-            elif not any(holds(b, centre(e.box)) for b in front):
+            elif not any(holds(b, spot(e)) for b in front):
                 out.add(id(e))
         return out
 
@@ -836,7 +1115,7 @@ class _Builder:
         left = [e for e in self.elements if e.kind not in HEADERS and id(e) not in behind]
         groups: list[tuple[Element | None, list[Element]]] = []
         for m in reversed(self.menus):
-            mine = [e for e in left if holds(m.box, centre(e.box))]
+            mine = [e for e in left if holds(m.box, spot(e))]
             left = [e for e in left if all(e is not x for x in mine)]
             groups.append((m, self.reading(mine, m.box, rules=False)))
         windows = [w["element"] for w in self.windows if id(w["element"]) not in behind]
@@ -845,7 +1124,7 @@ class _Builder:
         windows.sort(key=lambda w: (0 if id(w) in dialogs else 1, 0 if "focused" in w.state else 1, w.box[1], w.box[0]))
         home = {}
         for e in left:   # each thing's window: the smallest holding its centre
-            c = centre(e.box)
+            c = spot(e)
             home[id(e)] = min((w for w in windows if holds(w.box, c)), key=lambda w: R.area(w.box), default=None)
         for w in windows:
             groups.append((w, self.reading([e for e in left if home[id(e)] is w], w.box, away=self.areas)))
@@ -865,14 +1144,17 @@ def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame
     b.find_windows()
     b.grid = find_grid(b.flats)   # 12-13 (review): before the controls, so a board's cells are never buttons
     b.find_stacks()
+    b.find_meters()
     b.find_toggles()
     b.find_buttons()
     b.find_tabs()
+    b.find_menubar()   # 12-13 (field test): before the headers, which took a menu bar over a menu's panel
     b.find_headers()
     b.areas = b.scene_areas()
     b.find_icons()
     b.widen_rows()
     b.find_text()
+    b.find_text_areas()
     if b.areas:
         b.find_scene()
     b.sibling_states()

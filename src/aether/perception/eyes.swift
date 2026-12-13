@@ -550,6 +550,86 @@ func float16(_ print: VNFeaturePrintObservation) -> String {
     return bytes.base64EncodedString()
 }
 
+// 12-13 (field test, look-words): how a small picture is drawn, so Python can say "x-mark" or "triangle pointing
+// right" of an icon no word names yet. Ink is what is unlike the background. A box whose own outermost ring is one
+// colour unlike the ring just outside it (a button's plate, a filled square) is "framed": the frame is stripped (up
+// to 3 rings of its colour) and the inside measured, so a white x on a blue plate is the x, not the plate. The
+// background is taken row by row from the two sides (outside the box, or just inside the frame) when they agree:
+// title bars and buttons are shaded top to bottom (a window button's plate runs from #adc7e9 to #7ca4d3); else the
+// commonest colour of the ring (its mean when no colour has 60%). The cut-off is a third of the largest difference
+// found (at least 16), so a grey x with a light core counts as a black one does.
+// Out: "m" an 8x8 grid over the ink's own box, row by row, of the share of ink in each cell (0-9; "" with no ink);
+// "mb" that box; "mc" the ink's mean colour; "pl" the frame's colour and "pf" its inside's (null when not framed).
+func colourDiff(_ a: (Int, Int, Int), _ b: [Int]) -> Int { max(abs(a.0 - b[0]), abs(a.1 - b[1]), abs(a.2 - b[2])) }
+
+func ringColour(_ bm: Bitmap, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> [Int]? {
+    if x0 < 0 || y0 < 0 || x1 >= bm.w || y1 >= bm.h || x1 <= x0 || y1 <= y0 { return nil }
+    if let (mode, share) = ringMode(bm, x0, y0, x1, y1), share >= 0.6 { return mode }
+    var sum = [0, 0, 0], n = 0
+    func add(_ x: Int, _ y: Int) {
+        let (r, g, b) = bm.rgb(y * bm.w + x)
+        sum[0] += r; sum[1] += g; sum[2] += b; n += 1
+    }
+    for x in x0...x1 { add(x, y0); add(x, y1) }
+    if y1 - y0 > 1 { for y in (y0 + 1)...(y1 - 1) { add(x0, y); add(x1, y) } }
+    return sum.map { $0 / n }
+}
+
+func inkMask(_ bm: Bitmap, _ box: Box) -> [String: Any] {
+    var b = box, side = 1   // the background columns: just outside the box, or (framed) its inside's own edge
+    var plate: Any = NSNull(), inside: Any = NSNull()
+    var bg = ringColour(bm, b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1) ?? ringColour(bm, b.x0, b.y0, b.x1, b.y1) ?? [0, 0, 0]
+    if b.w >= 6 && b.h >= 6, let (own, share) = ringMode(bm, b.x0, b.y0, b.x1, b.y1), share >= 0.7,
+       zip(own, bg).map({ abs($0 - $1) }).max()! > 40 {
+        var k = 1
+        while k < 3 && b.w - 2 * k > 4 && b.h - 2 * k > 4,
+              let (next, s) = ringMode(bm, b.x0 + k, b.y0 + k, b.x1 - k, b.y1 - k), s >= 0.7,
+              zip(next, own).map({ abs($0 - $1) }).max()! <= 24 { k += 1 }
+        b.x0 += k; b.y0 += k; b.x1 -= k; b.y1 -= k
+        bg = ringColour(bm, b.x0, b.y0, b.x1, b.y1) ?? own
+        plate = own; inside = bg; side = 0
+    }
+    var rows: [[Int]] = []
+    for y in b.y0...b.y1 {
+        let xl = max(0, b.x0 - side), xr = min(bm.w - 1, b.x1 + side)
+        let l = bm.rgb(y * bm.w + xl), r = bm.rgb(y * bm.w + xr)
+        rows.append(colourDiff(l, [r.0, r.1, r.2]) <= 24 ? [(l.0 + r.0) / 2, (l.1 + r.1) / 2, (l.2 + r.2) / 2] : bg)
+    }
+    var far = 0
+    for y in b.y0...b.y1 { for x in b.x0...b.x1 { far = max(far, colourDiff(bm.rgb(y * bm.w + x), rows[y - b.y0])) } }
+    let cut = max(16, far / 3)
+    @inline(__always) func ink(_ x: Int, _ y: Int) -> Bool { colourDiff(bm.rgb(y * bm.w + x), rows[y - b.y0]) > cut }
+    var box = Box()
+    var sum = (0, 0, 0), n = 0
+    for y in b.y0...b.y1 {
+        for x in b.x0...b.x1 where ink(x, y) {
+            let c = bm.rgb(y * bm.w + x)
+            box.add(x, y); sum = (sum.0 + c.0, sum.1 + c.1, sum.2 + c.2); n += 1
+        }
+    }
+    var out: [String: Any] = ["pl": plate, "pf": inside, "m": "", "mb": NSNull(), "mc": NSNull()]
+    if n == 0 { return out }
+    var grid = ""
+    for r in 0..<8 {
+        for c in 0..<8 {
+            let xa = box.x0 + c * box.w / 8, xb = max(xa + 1, box.x0 + (c + 1) * box.w / 8)
+            let ya = box.y0 + r * box.h / 8, yb = max(ya + 1, box.y0 + (r + 1) * box.h / 8)
+            var on = 0, all = 0
+            for y in ya..<min(yb, box.y1 + 1) {
+                for x in xa..<min(xb, box.x1 + 1) {
+                    all += 1
+                    if ink(x, y) { on += 1 }
+                }
+            }
+            grid += String(all > 0 ? min(9, on * 10 / all) : 0)
+        }
+    }
+    out["m"] = grid
+    out["mb"] = [box.x0, box.y0, box.w, box.h]
+    out["mc"] = [sum.0 / n, sum.1 / n, sum.2 / n]
+    return out
+}
+
 // ---------------------------------------------------------------- OCR
 
 struct Word { var text: String; var box: Box; var ink = 0 }
@@ -622,6 +702,59 @@ func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
         }
     }
     word.ink = far
+}
+
+// 12-13 (field test): thin upright strokes in large plain areas (a text area, a terminal), for the caret. It is an
+// edge of the frame when it touches a rule (Mousepad's caret sits right under the menu bar's line), and OCR reads it
+// as a letter ("lapple 12"), so neither the edges nor the words show it. A stroke: 8-48 px of pixels >= 100 in luma
+// from the area's fill, 1-2 px wide, with nothing beside its two ends and nothing just above or below it. Each comes
+// with the extent of the ink beside it (12 px either way, 2 px above to 2 px below it, inside the area, so not the
+// window's frame; -1 with none): Python tells a caret (alone, or reaching above and below the letters beside it)
+// from a letter's stem (l, I, 1), which stops at the baseline or the x-height of its neighbours.
+// Out: [x, y, w, h, top, bottom], at most 40.
+func strokes(_ bm: Bitmap, _ lab: Labels, _ rs: [Region]) -> [[Int]] {
+    var out: [[Int]] = []
+    for (k, r) in rs.enumerated() where r.area >= 150 * 60 && r.box.w >= 150 && r.box.h >= 60 {
+        let mine = Int32(k + 1)
+        let bg = luma(r.r / r.area, r.g / r.area, r.b / r.area)
+        let b = r.box
+        @inline(__always) func ink(_ x: Int, _ y: Int) -> Bool {
+            if x < 0 || y < 0 || x >= bm.w || y >= bm.h { return false }
+            let (rr, gg, bb) = bm.rgb(y * bm.w + x)
+            return abs(luma(rr, gg, bb) - bg) >= 100
+        }
+        for x in max(2, b.x0)...b.x1 {
+            var y = b.y0
+            while y <= b.y1 {
+                guard ink(x, y) else { y += 1; continue }
+                var e = y
+                while e + 1 <= b.y1 && ink(x, e + 1) { e += 1 }
+                let t = y, bo = e
+                y = e + 1
+                let len = bo - t + 1
+                // in this area: the pixel two to its left is the area's own (its fill, not an edge)
+                if len < 8 || len > 48 || ink(x - 1, (t + bo) / 2) || lab.labels[(t + bo) / 2 * bm.w + x - 2] != mine {
+                    continue
+                }
+                // 1 or 2 columns wide: the next column inked along most of it, then a clean one
+                var xe = x
+                if (t...bo).filter({ ink(x + 1, $0) }).count * 5 >= len * 4 { xe = x + 1 }
+                if (t...bo).contains(where: { ink(xe + 1, $0) && ink(x - 1, $0) }) { continue }
+                let bare = !ink(x - 1, t) && !ink(xe + 1, t) && !ink(x - 1, bo) && !ink(xe + 1, bo)
+                    && !(x...xe).contains(where: { ink($0, t - 1) || ink($0, bo + 1) })
+                if !bare { continue }
+                var top = Int.max, bottom = -1
+                for xx in max(b.x0, x - 12)...min(b.x1, xe + 12) where xx < x - 1 || xx > xe + 1 {
+                    for yy in max(b.y0, t - 2)...min(b.y1, bo + 2) where ink(xx, yy) {
+                        top = min(top, yy); bottom = max(bottom, yy)
+                    }
+                }
+                out.append([x, t, xe - x + 1, len, bottom < 0 ? -1 : top, bottom])
+                if out.count >= 40 { return out }
+            }
+        }
+    }
+    return out
 }
 
 // ---------------------------------------------------------------- frame difference
@@ -860,6 +993,7 @@ func parse(_ args: [String]) {
     let rs = regions(bm, flatLabels)
     let ruleList = findRules(e, bm.w, bm.h)
     let closed = rects(ruleList)
+    let thin = strokes(bm, flatLabels, rs)
     for k in bs.indices {
         let b = bs[k].box, y = (b.y0 + b.y1) / 2
         var x = b.x0 - 1
@@ -910,6 +1044,7 @@ func parse(_ args: [String]) {
         let (dh, sd) = dhash(bm, box)
         var item: [String: Any] = ["src": source, "x": box.x0, "y": box.y0, "w": box.w, "h": box.h,
                                    "dh": dh, "sd": (sd * 10).rounded() / 10, "fp": NSNull()]
+        item.merge(inkMask(bm, box)) { $1 }
         if printed < printsMax && !skip.contains(dh), let fp = featurePrint(bm, box) {
             item["fp"] = float16(fp)
             printed += 1
@@ -976,7 +1111,7 @@ func parse(_ args: [String]) {
     var out: [String: Any] = [
         "v": VERSION, "w": bm.w, "h": bm.h, "edge": threshold,
         "lines": lineOut, "edges": Array(edgeOut.prefix(MAX_EDGES)), "flats": flatOut,
-        "rules": Array(ruleOut), "rects": closed.prefix(MAX_RECTS).map { $0.json() }, "cands": candOut,
+        "rules": Array(ruleOut), "rects": closed.prefix(MAX_RECTS).map { $0.json() }, "cands": candOut, "strokes": thin,
         "cut": edgeOut.count > MAX_EDGES || rs.filter({ $0.area >= 24 }).count > MAX_FLATS
             || ruleList.count > MAX_RULES || cands.count >= MAX_CANDS,
     ]

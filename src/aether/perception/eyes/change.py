@@ -254,6 +254,8 @@ def _states(e: Element) -> str:
 
 
 def _field(e: Element) -> str:
+    if e.extra.get("textarea"):   # 12-13 (field test): where typing goes
+        return "text area"
     value = e.extra.get("value")
     return f"field {_q(e.text)}" + (f" holding {_q(value, 24)}" if value and value != e.text else "") + _states(e)
 
@@ -272,7 +274,8 @@ def contents(window: Element, things: list[Element], room: int = MAX_CONTENTS) -
     groups = [("", fields, _field), ("buttons ", buttons, lambda e: _q(e.text) + _states(e)),
               ("toggles ", [e for e in held if e.kind == "toggle"], lambda e: _q(e.text) + _states(e)),
               ("", [e for e in held if e.kind == "text" and len(e.text.split()) >= 3][:1], None),
-              ("items ", [e for e in held if e.kind in ("item", "tab")], lambda e: _q(e.text) + _states(e))]
+              ("items ", [e for e in held if e.kind in ("item", "tab") and "menu" not in e.state],
+               lambda e: _q(e.text) + _states(e))]
     said, used = [], 0
     for head, group, say in groups:
         words = []
@@ -286,6 +289,15 @@ def contents(window: Element, things: list[Element], room: int = MAX_CONTENTS) -
         if words:
             said.append(", ".join(words))
     return "; ".join(said)
+
+
+def _level(b: Element, a: Element) -> str:
+    """12-13 (field test): a slider's or a bar's new level ("70%"), a scrollbar's new place; "" when the same."""
+    if a.extra.get("level") is not None and a.extra.get("level") != b.extra.get("level"):
+        return f"{a.extra['level']}%"
+    if a.extra.get("where") and a.extra.get("where") != b.extra.get("where"):
+        return a.extra["where"]
+    return ""
 
 
 def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | None = None,
@@ -356,8 +368,10 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
                 said.add(squash(a.text))
                 parts.append(f"window now {_q(a.text, 60)}")
             continue
-        added = [s for s in a.state if s not in b.state]
-        lost = [s for s in b.state if s not in a.state]
+        # 12-13 (field test): a menu bar's opener is "open" while its menu is: the menu's own clause says so
+        added = [s for s in a.state if s not in b.state and s != "open"]
+        lost = [s for s in b.state if s not in a.state and s != "open"]
+        level = _level(b, a)
         if squash(a.text) != squash(b.text) and a.text and b.text:
             if part_of(a.text, b.text) and (any(meet(a.box, h.box) for h in over)
                                             or any(meet(b.box, h.box) for h in old_heads)):
@@ -369,19 +383,26 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
             words = [f"now {', '.join(added)}"] if added else []
             words += [f"no longer {', '.join(lost)}"] if lost else []
             parts.append(f"{_label(a)} {' and '.join(words)}")
+        elif level:
+            told.add(id(a))
+            parts.append(f"{_label(a)} now {level}")
         if shift and R.inside(a.box, pane, 2):
             continue   # in the pane that scrolled: what moves there, the scroll moved
-        if math.dist(centre(a.box), centre(b.box)) > 4 and a.kind not in ("item", "text"):
+        if (math.dist(centre(a.box), centre(b.box)) > 4 and a.kind not in ("item", "text")
+                and not a.extra.get("textarea")):
             moved.add(id(a))
             parts.append(f"{_label(a)} moved {_place(b)} -> {_place(a)}")
     if change.window is not None and squash(change.window) not in said:
         window_clause(Element("window", change.window), "in front")
     # 12-13 (field test): by number only what is numbered (a thing behind a dialog has none); by identity inside
-    change.appeared = [e.id for e in appeared if e.id > 0]
+    change.appeared = [e.id for e in appeared if e.id > 0 and not e.extra.get("textarea")]
     change.changed = [a.id for _, a in pairs if id(a) in told and a.id > 0]
     change.moved = [a.id for _, a in pairs if id(a) in moved and a.id > 0]
-    loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered]
-    loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered]
+    # 12-13 (field test): a text area is seen by its caret, which blinks: it is never said to come or go
+    loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered
+                  and not e.extra.get("textarea")]
+    loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered
+                 and not e.extra.get("textarea")]
     change.gone = [e.label() for e in loose_gone]
     if shift:
         dx, dy = shift

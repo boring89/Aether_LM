@@ -26,6 +26,13 @@ MAX_DIVIDERS = 3    # more in one window: a table's or a board's lines, read by 
 MERGE = 4           # lines this close are one edge (a 2 px divider is drawn as two)
 
 
+def spot(e) -> tuple[float, float]:
+    """The point that says which pane, menu or window a thing is read with: its centre; a text area's caret (12-13,
+    field test: the area under an open menu is read with its window, at its caret's line)."""
+    caret = e.extra.get("caret")
+    return centre(caret if isinstance(caret, tuple) else e.box)
+
+
 def band(e) -> tuple[float, float]:
     """The vertical span that places a thing in a row: its label's (a menu item's row is taller than its words),
     else its box's top part."""
@@ -92,7 +99,7 @@ def reading_order(things: list, holder: Box, rules: list[dict], grid=None, away:
     units: list[tuple] = []
     panes: dict = {}
     for e in things:
-        c = centre(e.box)
+        c = spot(e)
         key = "grid" if gbox is not None and holds(gbox, c) else pane_of(c, edges)
         if key is None:
             units.append((band(e), e.box[0], [e]))

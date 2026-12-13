@@ -51,7 +51,9 @@ KEY Ctrl+S"""
 EYES_NOTE = """With the eyes on, the screen is a numbered list of things (windows, menus, buttons, fields, icons, text):
 CLICK #<n>        clicks thing n of the numbered list (not a line)
 NAME #<n> <word>  remembers your own word for icon or object n (1-3 plain words), so next time it shows by name
-"disabled" means it cannot be used now; "icon ?" means not named yet; "close?" is a guess.
+"disabled" means it cannot be used now; "icon ?" means not named yet (the words after it say how it is drawn,
+e.g. "icon ? x-mark"); "close?" is a guess. "text area (typing goes here: ...)" is where TYPE goes; "opens a menu"
+is a menu bar word; a slider or a bar says its level; a scrollbar says what is out of view, and clicking it shows more.
 每個結果會說畫面變了什麼；nothing changed 表示動作沒有效果，換個方法。
 """
 # 12-13 (review): added to EYES_NOTE only when the screen holds a board (a grid line in the view)

@@ -22,7 +22,8 @@ from aether.perception.eyes.scene import Element, Scene, build_scene, clean
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
-DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2")
+DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2", "P3", "P3b",
+         "P4")
 
 
 def raw(name: str) -> dict:
@@ -82,15 +83,17 @@ class RecordingTest(unittest.TestCase):
 
 class ScreensTest(unittest.TestCase):
     def test_the_menu_bar_splits_into_its_six_words(self):
+        """12-13 (field test): as openers (items that open a menu), not text; none open."""
         s = scene("mousepad")
-        for word in ("File", "Edit", "Search", "View", "Document", "Help"):
-            self.assertIn(word, texts(s, "text"))
+        bar = [e for e in kinds(s, "item") if "menu" in e.state]
+        self.assertEqual([e.text for e in bar], ["File", "Edit", "Search", "View", "Document", "Help"])
+        self.assertFalse([e for e in bar if "open" in e.state])
 
     def test_file_menu(self):
         s = scene("mousepad-file-menu")
         menus = kinds(s, "menu")
         self.assertEqual([m.text for m in menus], ["File"])
-        items = kinds(s, "item")
+        items = [e for e in kinds(s, "item") if "menu" not in e.state]   # not the menu bar's openers
         self.assertEqual(len(items), 14)
         self.assertEqual(sorted(e.text for e in items if "disabled" in e.state), ["Detach Tab", "Save"])
         self.assertEqual(sum("submenu" in e.state for e in items), 2)
@@ -183,7 +186,7 @@ class ScreensTest(unittest.TestCase):
     def test_text_areas_are_not_menus(self):
         for name in ("mousepad", "xterm", "mousepad-new-tab"):
             self.assertFalse(kinds(scene(name), "menu"), name)
-            self.assertFalse(kinds(scene(name), "item"), name)
+            self.assertFalse([e for e in kinds(scene(name), "item") if "menu" not in e.state], name)
 
     def test_every_screen_has_its_three_window_buttons(self):
         for name in SCREENS:
@@ -357,12 +360,13 @@ class OrderTest(unittest.TestCase):
         """Was "(top right, 1st of 3)" for a window's three different buttons: "1st of 3" is kept for one picture
         shown several times."""
         view = render(scene("mousepad"))
-        for words in ("(top right, leftmost)", "(top right, middle)", "(top right, rightmost)"):
+        # 12-13 (field test, look-words): the three buttons now differ by how they are drawn, so no place words
+        for words in ("icon ? low line (top right)", "icon ? hollow square (top right)", "icon ? x-mark (top right)"):
             self.assertIn(words, view)
         self.assertNotIn(" of 3", view)
         view = render(build_scene(raw("mousepad-new-tab"), "Untitled 1 - Mousepad"))
-        self.assertIn("(top right, upper row, leftmost)", view)
-        self.assertIn("(top right, lower row)", view)
+        self.assertIn('icon ? x-mark (on tab "notes.txt")', view)
+        self.assertIn('icon ? x-mark (on tab "Untitled 1")', view)
 
         def icon(n, x, y, dh):
             e = Element("icon", "", (), (x, y, 12, 12), at="top")
@@ -499,7 +503,7 @@ class ChangeTest(unittest.TestCase):
                 titles = re.findall(r'window (?:now )?"([^"]+)"', c.summary)
                 self.assertEqual(len(titles), len(set(titles)), c.summary)
         c = change("mousepad", "mousepad-new-tab", True)
-        self.assertTrue(c.summary.startswith('window now "Untitled 1 - Mousepad"; gone: "lapple 12"'), c.summary)
+        self.assertTrue(c.summary.startswith('window now "Untitled 1 - Mousepad"; gone: "apple 12"'), c.summary)
         self.assertNotIn("in front", c.summary)
 
     def test_a_scroll_is_said_only_when_the_content_held(self):
@@ -566,7 +570,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(lines[0], 'window "Save As"')
         for expected in ('field "Name:" (focused, empty)', 'item "Home"', 'button "world" (selected)',
                          'button "Default (UTF-8)" (dropdown)', 'button "Text Files" (dropdown)',
-                         'button "Cancel"', 'button "Save" (disabled)', "icon ? (top right, leftmost)",
+                         'button "Cancel"', 'button "Save" (disabled)', "icon ? x-mark (top right)",
                          'item "desk" (13:15)'):
             self.assertTrue(any(expected in line for line in lines), expected)
         self.assertTrue(all(len(line) <= 80 for line in lines if not re.match(r"#\d+ (text|field) ", line)))
@@ -596,6 +600,7 @@ class RenderTest(unittest.TestCase):
                 rest = re.sub(r"\b\d+(st|nd|rd|th) of \d+", "", rest)  # telling the same apart
                 rest = re.sub(r"\(\+\d+ more not shown\)", "", rest)
                 rest = re.sub(r"^grid \d+x\d+", "", rest)
+                rest = re.sub(r"\b\d+%", "", rest)                # a slider's or a bar's level
                 self.assertFalse(re.search(r"\d", rest), f"{name}: {line}")
 
     def test_over_the_budget_things_are_left_out_and_counted(self):
@@ -605,3 +610,186 @@ class RenderTest(unittest.TestCase):
         self.assertRegex(view.splitlines()[-1], r"^\(\+\d+ more not shown\)$")
         self.assertIn('item "Undo" (Ctrl+Z, disabled)', view, "the open menu goes last")
         self.assertNotIn("icon ?", view, "unnamed icons outside the menu go first")
+
+
+class LookTest(unittest.TestCase):
+    """12-13 (field test): every unnamed icon was "icon ?"; now how it is drawn, from the helper's ink grid."""
+
+    @staticmethod
+    def grid(rows: list[str]):
+        from aether.perception.eyes.look import grid
+        return grid("".join(rows).replace(".", "0"))
+
+    def shape(self, rows: list[str], w: int = 16, h: int = 16) -> str:
+        from aether.perception.eyes.look import shape
+        return shape(self.grid(rows), w, h)
+
+    def test_drawn_shapes_have_their_words(self):
+        x = ["9......9", ".9....9.", "..9..9..", "...99...", "...99...", "..9..9..", ".9....9.", "9......9"]
+        plus = ["...99...", "...99...", "...99...", "99999999", "99999999", "...99...", "...99...", "...99..."]
+        up = ["...99...", "...99...", "..9999..", "..9999..", ".999999.", ".999999.", "99999999", "99999999"]
+        lines = ["99999999", "99999999", "........", "........", "99999999", "........", "........", "99999999"]
+        ring = ["..9999..", ".9....9.", "9......9", "9......9", "9......9", "9......9", ".9....9.", "..9999.."]
+        dot = ["..9999..", ".9....9.", "9......9", "9..99..9", "9..99..9", "9......9", ".9....9.", "..9999.."]
+        hollow = ["99999999", "9......9", "9......9", "9......9", "9......9", "9......9", "9......9", "99999999"]
+        self.assertEqual(self.shape(x), "x-mark")
+        self.assertEqual(self.shape(plus), "plus")
+        self.assertEqual(self.shape(up), "triangle pointing up")
+        self.assertEqual(self.shape(up[::-1]), "triangle pointing down")
+        left = ["".join(r[c] for r in up) for c in range(8)]   # the up triangle turned on its side
+        self.assertEqual(self.shape(left), "triangle pointing left")
+        self.assertEqual(self.shape([r[::-1] for r in left]), "triangle pointing right")
+        self.assertEqual(self.shape(lines), "three lines")
+        self.assertEqual(self.shape(ring), "ring")
+        self.assertEqual(self.shape(dot), "ring with dot")
+        self.assertEqual(self.shape(hollow), "hollow square")
+        self.assertEqual(self.shape(["9" * 8] * 8), "square")
+        self.assertEqual(self.shape(["9" * 8] * 8, 24, 6), "line")
+        self.assertEqual(self.shape(["9.9.9.9."] * 8), "", "nothing fits: no word rather than a wrong one")
+
+    def test_a_plate_with_nothing_on_it_and_colours(self):
+        from aether.perception.eyes.look import look
+        self.assertEqual(look({"pl": [45, 45, 45], "pf": [45, 45, 45], "m": ""}), "square")
+        self.assertEqual(look({"pl": [106, 106, 106], "pf": [255, 255, 255], "m": ""}), "empty square")
+        red = next(c for c in raw("C")["cands"] if c["x"] == 130)   # scene C's record button
+        self.assertEqual(look(red), "red disc")
+        low = {"m": "9" * 64, "mb": [3, 7, 6, 2], "mc": [244, 245, 246], "pl": [73, 103, 139], "x": 0, "y": 0,
+               "w": 12, "h": 12}
+        self.assertEqual(look(low), "low line")
+        self.assertEqual(look(None), "")
+        self.assertEqual(look({"m": "bad"}), "")
+
+    def test_the_toolbar_and_the_window_buttons(self):
+        s = scene("C")
+        self.assertEqual([e.extra.get("look") for e in sorted(kinds(s, "button"), key=lambda e: e.id)],
+                         ["triangle pointing right", "square", "red disc", "plus", "ring with handle", "x-mark",
+                          "triangle pointing right", "square"])
+        for name in SCREENS:
+            s = scene(name)
+            for window in kinds(s, "window"):
+                looks = [e.extra.get("look") for e in sorted(kinds(s, "icon"), key=lambda e: e.box[0])
+                         if e.box[2] <= 14 and window.box[1] <= e.box[1] <= window.box[1] + 24
+                         and e.box[0] >= window.box[0] + window.box[2] - 60]
+                self.assertEqual(looks, ["low line", "hollow square", "x-mark"], f"{name}: {window.text}")
+        self.assertEqual([e.extra.get("look") for e in kinds(scene("D"), "icon")], ["x-mark", "blue ring with mark"])
+
+    def test_her_word_wins_and_a_guess_keeps_the_look(self):
+        e = Element("icon", "", (), (0, 0, 12, 12), at="top right")
+        e.id, e.extra["look"] = 1, "x-mark"
+        lines = []
+        for name, guess in (("", ""), ("", "close"), ("close", "")):
+            e.name, e.guess = name, guess
+            lines.append(render(Scene(1, "", 100, 100, [e], [])))
+        self.assertEqual(lines, ["#1 icon ? x-mark (top right)", "#1 icon close? x-mark (top right)",
+                                 "#1 icon close (top right)"])
+
+    def test_a_tab_mark_is_said_as_its_tab(self):
+        s = scene("mousepad-new-tab")
+        marks = [(e.extra.get("tab"), e.extra.get("look")) for e in kinds(s, "icon") if e.extra.get("tab")]
+        self.assertEqual(marks, [("notes.txt", "x-mark"), ("Untitled 1", "x-mark")])
+        c = change("mousepad", "mousepad-new-tab")
+        self.assertIn("x-mark", c.summary)
+
+
+class KindsTest(unittest.TestCase):
+    """12-13 (field test): the kinds the 9B was missing, and what was read wrong."""
+
+    def test_the_drawn_window_against_its_truth(self):
+        """P3, drawn: three icon buttons, an empty and a ticked checkbox, a slider at 60%, a progress bar at 40%, a
+        scrollbar at the top of its list, a Close button (was: four icons "?", "report.pdf" as text, the slider
+        and the bar as their labels, "Close" a field, the scrollbar not seen)."""
+        s = scene("P3")
+        got = [(e.kind, e.text, e.state, e.extra.get("look") or e.extra.get("level") or e.extra.get("where"))
+               for e in s.numbered()]
+        self.assertEqual(got, [("icon", "", (), "x-mark"), ("icon", "", (), "triangle pointing right"),
+                               ("icon", "", (), "square"), ("icon", "", (), "ring with handle"),
+                               ("toggle", "report.pdf", ("off",), None), ("toggle", "photo.png", ("on",), None),
+                               ("slider", "Volume", (), 60), ("bar", "Progress", (), 40),
+                               ("button", "Close", (), None), ("scrollbar", "", (), "at the top, more below")])
+        slider = kinds(s, "slider")[0]
+        self.assertLessEqual(abs(slider.click[0] - 290), 2, "a slider is clicked on its knob, never moved")
+        bar = kinds(s, "scrollbar")[0]
+        self.assertGreater(bar.click[1], 150, "a scrollbar is clicked past its thumb, towards what is hidden")
+        self.assertEqual(render(s).splitlines()[7:9], ['#7 slider "Volume" 60%', '#8 bar "Progress" 40%'])
+
+    def test_levels_and_a_scrollbar_change(self):
+        s = scene("P3b")
+        self.assertEqual([(e.kind, e.extra.get("level") or e.extra.get("where")) for e in s.numbered()
+                          if e.kind in ("slider", "bar", "scrollbar")],
+                         [("slider", 80), ("bar", 90), ("scrollbar", "at the bottom, more above")])
+        self.assertEqual(texts(s, "toggle"), ["report.pdf", "photo.png"], 'the tick read as "v" is not the label')
+        self.assertEqual(change("P3", "P3b").summary,
+                         '"Volume" now 80%; "Progress" now 90%; scrollbar now at the bottom, more above')
+
+    def test_a_game_hud_bar(self):
+        s = scene("P4")
+        bars = kinds(s, "bar")
+        self.assertEqual([(b.text, b.extra["level"]) for b in bars], [("HP 12/20", 60)])
+        self.assertIn("Gold 37", texts(s, "text"))
+        self.assertIn("white triangle", texts(s, "object"))
+
+    def test_a_text_area_says_where_typing_goes(self):
+        expected = {"mousepad": 'first line, before "apple 12"',
+                    "mousepad-search-menu": 'first line, before "apple 12"',
+                    "mousepad-new-tab": "empty", "xterm": 'last line, after "aether@localhost:/srv/world$"'}
+        for name, typing in expected.items():
+            areas = [e for e in kinds(scene(name), "field") if e.extra.get("textarea")]
+            self.assertEqual([a.extra["typing"] for a in areas], [typing], name)
+            self.assertTrue(holds(areas[0].extra["caret"], areas[0].click), "clicked at the caret, never moving it")
+        self.assertIn('#10 text area (typing goes here: first line, before "apple 12")', render(scene("mousepad")))
+        for name in ("mousepad-quit-dialog", "mousepad-save-as", "C", "D", "P3", "B", "M"):
+            self.assertFalse([e for e in kinds(scene(name), "field") if e.extra.get("textarea")], name)
+
+    def test_the_caret_is_no_letter(self):
+        """Was "lapple 12": OCR read the caret before "apple" as an l."""
+        for name in ("mousepad", "mousepad-search-menu"):
+            self.assertIn("apple 12", texts(scene(name), "text"))
+            self.assertNotIn("lapple 12", texts(scene(name), "text"))
+        self.assertIn("lapple 12", [line[0] for line in scene("mousepad").lines], "M39's lines stay as read")
+
+    def test_a_caret_is_one_mark_beside_letters_that_stop_short(self):
+        area = {"x": 0, "y": 0, "w": 400, "h": 200, "fill": [255, 255, 255], "fr": 1, "area": 80000,
+                "border": None, "bw": 0, "pr": [1, 1, 1], "pc": [1, 1, 1]}
+
+        def carets(strokes, words=()):
+            raw = {"w": 400, "h": 200, "lines": [{"t": t, "c": 1, "f": [0, 0, 0.1, 0.1], "words": [
+                {"t": t, "x": x, "y": 10, "w": 30, "h": 12, "ink": 200}]} for t, x in words],
+                   "edges": [], "flats": [area], "rules": [], "rects": [], "cands": [], "strokes": strokes}
+            s = build_scene(raw)
+            return [e.extra["typing"] for e in s.elements if e.extra.get("textarea")], texts(s, "text")
+
+        hello = [("hello", 200)]   # a screen with no window: a caret counts in an area that holds text
+        self.assertEqual(carets([[10, 8, 1, 17, -1, -1]], hello), (['first line, before "hello"'], ["hello"]))
+        self.assertEqual(carets([[10, 8, 1, 17, -1, -1]]), ([], []), "a lone stroke on a screen with no text")
+        self.assertEqual(carets([[10, 8, 1, 17, -1, -1], [100, 8, 1, 17, -1, -1]], hello)[0], [],
+                         "two lone strokes (an ASCII map's walls): no caret")
+        self.assertEqual(carets([[10, 8, 1, 12, 12, 19]], hello)[0], [], "a stem whose neighbours reach its foot")
+        self.assertEqual(carets([[10, 8, 1, 17, 12, 22]], [("lapple", 16)]),
+                         (['first line, before "apple"'], ["apple"]))
+        self.assertEqual(carets([[10, 8, 1, 17, 12, 22]], [("lamp", 200)])[1], ["lamp"], "far from the caret")
+        self.assertEqual(carets([[220, 8, 1, 17, 12, 22]], [("hello", 200)])[0], ['first line, in "hello" after "hel"'])
+
+    def test_menu_bar_openers_and_the_open_one(self):
+        for name, open_ in (("mousepad-file-menu", "File"), ("mousepad-edit-menu", "Edit"),
+                            ("mousepad-search-menu", "Search"), ("S", "File")):
+            bar = [e for e in kinds(scene(name), "item") if "menu" in e.state]
+            self.assertEqual([e.text for e in bar if "open" in e.state], [open_], name)
+        view = render(scene("mousepad-file-menu"))
+        self.assertIn('item "File" (menu open)', view)
+        self.assertIn('item "Edit" (opens a menu)', view)
+        self.assertEqual(change("mousepad", "mousepad-file-menu").summary,
+                         'new menu "File": New, New Window, New From Template (+11)', "the menu says it is open")
+
+    def test_a_text_area_never_comes_goes_or_moves(self):
+        for pair in ("mousepad>mousepad-new-tab", "mousepad>mousepad-quit-dialog", "mousepad-save-as>mousepad-new-tab"):
+            c = change(*pair.split(">"))
+            self.assertNotIn("text area", c.summary, pair)
+            self.assertNotIn("field moved", c.summary, pair)
+
+    def test_behind_a_dialog_tabs_come_before_menu_words(self):
+        view = render(build_scene(raw("mousepad-quit-dialog"), "Save Changes"))
+        self.assertIn('with tab "notes.txt", tab "Untitled 1"', view)
+
+    def test_a_label_off_the_left_edge_of_a_short_box_is_a_button(self):
+        self.assertEqual(texts(scene("P3"), "button"), ["Close"])
+        self.assertEqual(texts(scene("F"), "field"), ["File name:", "Search:", "Tags:", "Name:"], "fields stay")

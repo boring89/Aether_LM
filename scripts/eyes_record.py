@@ -30,7 +30,9 @@ PAIRS = (("mousepad", "mousepad-file-menu"), ("mousepad", "mousepad"), ("mousepa
          ("mousepad", "mousepad-new-tab"), ("mousepad-file-menu", "mousepad-edit-menu"), ("A", "A2"), ("B", "B2"),
          # 12-13 (field test): the pairs whose reports were untrue, their way back, and a drawn scroll
          ("mousepad-new-tab", "mousepad-save-as"), ("mousepad-save-as", "mousepad-new-tab"), ("G", "G2"),
-         ("mousepad-search-menu", "mousepad-edit-menu"), ("mousepad-edit-menu", "mousepad"), ("T", "T2"))
+         ("mousepad-search-menu", "mousepad-edit-menu"), ("mousepad-edit-menu", "mousepad"), ("T", "T2"),
+         # 12-13 (field test, look-words and kinds): the window with a slider and a level bar, as it was drawn first
+         ("P3", "P3b"))
 
 
 def frames() -> dict[str, Path]:
