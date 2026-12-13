@@ -401,10 +401,12 @@ class BootDiskTest(unittest.TestCase):
                       "console=hvc0 systemd.firstboot=off", written[0])
         self.assertIn("search.fs_uuid FS-1 root", written[0])
 
-    def test_the_qemu_backend_only_writes_grub_so_far(self):
+    def test_the_qemu_backend_never_touches_the_mac_vm(self):
         try:
-            with mock.patch("sys.stdout", io.StringIO()), mock.patch.object(provision, "vm_dir") as vm_dir:
-                self.assertEqual(provision.main(["--backend", "qemu"]), 1)
+            with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stdout", io.StringIO()), \
+                    mock.patch.object(provision, "vm_dir") as vm_dir:
+                # no verified archive in the temporary folders: it stops before any boot
+                self.assertEqual(provision.main(["--backend", "qemu", "--dir", tmp, "--image", f"{tmp}/disk.raw"]), 1)
                 vm_dir.assert_not_called()
             self.assertIsInstance(provision.boot_disk, LinuxBootDisk)
         finally:

@@ -18,6 +18,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -64,10 +65,13 @@ def build_host(binary: Path | None = None) -> Path:
 
 
 def clone(source: Path, target: Path) -> None:
-    """APFS copy-on-write clone (cp -c): instant, no extra space until blocks change."""
+    """APFS copy-on-write clone (cp -c): instant, no extra space until blocks change.
+    12-13: on Linux (the G16) GNU cp, reflinked where the filesystem can and sparse otherwise, so a 3 GB
+    image that is mostly holes stays small."""
     if target.exists():
         target.unlink()
-    done = subprocess.run(["cp", "-c", str(source), str(target)], capture_output=True, text=True)
+    flags = ["-c"] if sys.platform == "darwin" else ["--reflink=auto", "--sparse=always"]
+    done = subprocess.run(["cp", *flags, str(source), str(target)], capture_output=True, text=True)
     if done.returncode != 0:
         shutil.copyfile(source, target)  # not APFS: a plain copy still works
 
@@ -121,11 +125,11 @@ class VirtualMachine:
         if not self.disk.exists():
             raise VMError("NO_DISK", f"{self.disk} does not exist; run aether.vm.provision first")
         self._claim_disk()
-        binary = build_host()
-        command = [str(binary), "--disk", str(self.disk), "--efi", str(self.efi), "--socket", str(self.socket_path),
-                   "--cpus", str(self.cpus), "--memory-mb", str(self.memory_mb)]
-        if network:
-            command.append("--net")
+        try:
+            command = self.host_command(network)
+        except BaseException:
+            self._release_disk()
+            raise
         # the host inherits the disk lock: it stays held while any VM runs on this disk, even one
         # whose parent was killed, so a second VM never boots on the same disk
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -133,6 +137,16 @@ class VirtualMachine:
         (self.dir / "vm.pid").write_text(str(self.process.pid))
         threading.Thread(target=self._read_console, args=(self.process.stdout,), daemon=True).start()
         threading.Thread(target=self._read_console, args=(self.process.stderr, "[host] "), daemon=True).start()
+
+    def host_command(self, network: bool) -> list[str]:
+        """The process that runs the VM; its stdin/stdout are the guest's console (12-13: a QemuVM on the
+        G16 gives qemu's instead)."""
+        binary = build_host()
+        command = [str(binary), "--disk", str(self.disk), "--efi", str(self.efi), "--socket", str(self.socket_path),
+                   "--cpus", str(self.cpus), "--memory-mb", str(self.memory_mb)]
+        if network:
+            command.append("--net")
+        return command
 
     def _read_console(self, pipe, prefix: str = "") -> None:
         for raw in iter(lambda: pipe.read(4096), b""):
