@@ -53,6 +53,16 @@ The user asked whether the VM can move to the G16 step by step, with a higher sp
 | 9 | Switch the workshop to the G16 (`AETHER_VM_HOST` in the daemon's plist), watch 2–3 days. | **User approves the plist change; after 12-22** |
 | 10 | Later, each the user's call: snapshots and restore on the G16 (Restore stays HIGH), the desktop body, `AETHER_VM_FALLBACK=none`, looser per-program limits. | User decides |
 
+## Progress
+
+- **12-13 12:53, steps 2–5 done.** The user ran `scripts/g16/vm-setup.sh` with sudo. QEMU 10.2.1 and OVMF 2025.11 are installed (25 packages, 26.7 MB). `aethervm` exists (uid 997, groups aethervm and kvm only). `/srv/aether-vm` is laid out as planned, and `vhost_vsock` loads at boot. The Mac's key is `~/.ssh/aether-vm`, with the host key pinned in `~/.ssh/aether-vm.known_hosts`.
+- **Checked from the Mac with the new key:**
+  - `info`, `status` and `snapshots` answer through `aether-vmctl` and pass its install check (`golden: false`, as expected).
+  - Refused: any other command (`BAD_COMMAND`, injection included), a pty or shell, port forwarding (`administratively prohibited`), and the user's own key as `aethervm`.
+  - No new listener on the G16 (TCP 22, 8080 and the system ones; no vsock), and no qemu running.
+  - The package enabled `qemu-kvm.service`, a one-shot that prepares the module, KSM and hugepages; it runs no VM.
+- **Next:** step 6, the Debian amd64 image (~300 MB, needs the user's yes), and the G16 provisioning path before step 7.
+
 ## When to switch: after the long run (12-22)
 
 - The run's value is weeks under the same conditions. On the G16, Stockfish gets stronger within the same move time
