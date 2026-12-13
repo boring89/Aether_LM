@@ -402,6 +402,7 @@ class VMDesktopComponentTest(unittest.TestCase):
 
     def terminal(self):
         self.guest.titles = ["", "aether@debian: /srv/world"]  # Debian's bash names the window
+        self.guest.lines = [("aether@debian:/srv/world$", 0, 10, 200)]
         result = self.desk(action="open", app="xterm", seed={"desk/list-1.txt": "apple\nriver\napple\n"})
         self.assertTrue(result.ok, result.message)
         self.assertNotIn("error", result.value)
@@ -451,6 +452,15 @@ class VMDesktopComponentTest(unittest.TestCase):
         typed = "".join(p["key"] for _, p in self.guest.sent("hid.key") if len(p["key"]) == 1)
         self.assertNotIn(";", typed)
         self.assertNotIn("&", typed)
+
+    def test_a_terminal_is_open_once_its_prompt_is_drawn(self):
+        # 12-13 (live on the G16): the title comes before bash's prompt; an empty first screen told the model nothing
+        reads = iter([[], [], [("aether@debian:/srv/world$", 0, 10, 200)]])
+        self.vm.desk.reader = lambda png, w, h: next(reads, [("aether@debian:/srv/world$", 0, 10, 200)])
+        self.guest.titles = ["aether@debian: /srv/world"]
+        result = self.desk(action="open", app="xterm")
+        self.assertNotIn("error", result.value)
+        self.assertEqual([line["text"] for line in result.value["screen"]["lines"]], ["aether@debian:/srv/world$"])
 
     def test_a_terminal_only_on_a_fresh_desktop_and_nothing_after_it(self):
         self.open_mousepad()

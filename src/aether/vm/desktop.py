@@ -364,7 +364,9 @@ class Desk:
             if poll:
                 self.sleep(self.open_wait)
             shown, _ = self.look(vm)
-            if self._is_open(app, want, shown["focus"]):
+            # 12-13 (live on the G16): xterm is titled before bash draws its prompt, so the first screen read
+            # empty and the model saw "no text"; a terminal counts as open once something is on it
+            if self._is_open(app, want, shown["focus"]) and (app != "xterm" or shown["lines"]):
                 return {"screen": shown}
         return {"screen": shown, "error": "NOT_OPEN",
                 "message": f"{app} did not come to the front (the window is {shown['focus'] if shown else ''!r})"}
