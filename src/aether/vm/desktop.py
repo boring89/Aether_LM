@@ -24,6 +24,7 @@ import shlex
 import time
 from typing import Callable
 
+from ..perception.eyes import change as eyes_change
 from ..perception.eyes.change import BLINKER_SIDE, Blinkers, compare, crowded, diff_boxes, filter_diff, hamming
 from ..perception.eyes.rules import centre, holds, meet
 from ..perception.eyes.vocab import name_from
@@ -336,6 +337,7 @@ class Desk:
         self.last_png: bytes | None = None
         self.last_scene = None
         self.blinkers = Blinkers(self.clock)
+        self.titles: set[str] = set()   # 12-14 (review): the window titles in front so far (squashed), for compare
 
     def needs_fresh(self, app: str, programs_ran: bool) -> bool:
         """Must the desktop be fresh for ``app``? A terminal only where nothing else ran in this boot; nothing
@@ -391,6 +393,9 @@ class Desk:
         if scene is None:
             lines = self._read_lines(raw, png)
         shown = screen(raw, lines)
+        if raw.get("focus"):
+            self.titles = (self.titles | {eyes_change.squash(str(raw["focus"]))}) if len(self.titles) < 200 \
+                else self.titles
         if self.eyes is not None:
             if scene is not None:
                 number = next(self._scene_ids)
@@ -457,6 +462,7 @@ class Desk:
         cursor, a spinner) and is learned, not reported, and the wait goes on; one that held over two polls is a
         change. (Stopping at the first non-empty diff, as before, never let a blinker be learned.)"""
         focus0 = (before or {}).get("focus", "")
+        known = set(self.titles)   # the titles in front before this action: a new one is not "back in view"
         self.sleep(self.act_wait)
         raw, png, d = self._poll(vm, before_png)
         self.blinkers.seen_focus(str(raw.get("focus") or ""))
@@ -476,7 +482,7 @@ class Desk:
             return now, None
         diff = self.last_scene.diff
         boxes = filter_diff(diff, self.blinkers.current())
-        change = compare(before_scene, self.last_scene, boxes, diff, note=crowded(diff))
+        change = compare(before_scene, self.last_scene, boxes, diff, note=crowded(diff), known=known)
         return now, change
 
     # --- acting ---

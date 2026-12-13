@@ -1,0 +1,23 @@
+# 640x400: an editor partly under a calculator, its frame cut off, so its things lie in no window (M40 review)
+@bg #2b2b2b
+@rect 20 20 560 340 #ffffff
+@rect 20 20 560 28 #3c6eb4
+@text 32 26 15 #ffffff notes.txt - Editor
+@line 556 28 568 40 2 #ffffff
+@line 568 28 556 40 2 #ffffff
+@text 30 60 14 #202020 apple 12
+@text 30 80 14 #202020 river 45
+@text 30 100 14 #202020 saddle 78
+@rect 300 150 300 220 #ececec
+@rect 300 150 300 28 #3c6eb4
+@text 312 156 15 #ffffff Calculator
+@line 576 158 588 170 2 #ffffff
+@line 588 158 576 170 2 #ffffff
+@rect 320 200 60 30 #d0d0d0
+@text 340 206 15 #202020 7
+@rect 390 200 60 30 #d0d0d0
+@text 410 206 15 #202020 8
+@rect 460 200 60 30 #d0d0d0
+@text 480 206 15 #202020 9
+@rect 320 300 120 30 #d0d0d0
+@text 350 306 15 #202020 Clear

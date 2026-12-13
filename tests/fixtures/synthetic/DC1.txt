@@ -1,0 +1,16 @@
+# 480x340: a dialog that closes as a new, smaller one opens where it was: the first (M40 review)
+@bg #2b2b2b
+@rect 19 19 442 302 #303030
+@rect 20 20 440 300 #ececec
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Preferences
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@text 40 72 14 #202020 Choose how the program behaves when started
+@text 40 102 14 #202020 Theme colours and fonts are kept per user
+@rect 220 270 110 30 #a0a0a0
+@rect 221 271 108 28 #f8f8f8
+@text 240 276 14 #202020 Reset all
+@rect 340 270 100 30 #a0a0a0
+@rect 341 271 98 28 #f8f8f8
+@text 370 276 14 #202020 Close

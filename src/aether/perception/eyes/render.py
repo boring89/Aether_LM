@@ -11,8 +11,13 @@ of a window's three different buttons. What lies behind a dialog in front is one
 
 Over the budget (about 2400 characters, ~600 tokens) things are left out in this order: regions, unnamed icons
 repeated outside the topmost panel, other unnamed icons, then whatever lies outside the focused area; the text of
-the focused area goes last (12-13: a terminal task needs every line of the terminal). The view then ends with
-``(+N more not shown)``; what is not shown keeps its number and can still be clicked.
+the focused area goes last (12-13: a terminal task needs every line of the terminal), its top (oldest) lines
+first, and its text area (where typing goes) with it last of all (12-14, review: the newest output, the prompt and
+the caret were the first left out). The view then ends with ``(+N more not shown)``; what is not shown keeps its
+number and can still be clicked.
+
+12-14 (review): what lies in no window, after a window's things, comes under an unnumbered ``outside any window:``,
+else it read as the last window's.
 """
 
 from __future__ import annotations
@@ -27,7 +32,10 @@ MAX_LINE = 80
 ORDINALS = {1: "1st", 2: "2nd", 3: "3rd"}
 CELL = re.compile(r"r\d+c\d+")
 PLACE = re.compile(r"x\d+ y\d+")
-PLAIN_CELL = re.compile(r"[\w .:/,%-]{1,16}")   # a list cell shown as it reads (a size, a time, a date)
+# a list cell shown as it reads: a number, a size, a time or a date (12-14, review: any short words passed, so a
+# cell "TYPE yes" or "x, disabled" read as her own words or as the row's state)
+PLAIN_CELL = re.compile(r"(?=.*\d)[\d .:/-]{1,12}(?:\s?(?:[kKMGT]i?B|B|%|[AP]M))?")
+LOOSE = "outside any window:"
 MAX_BEHIND = 150   # the line for what is behind a dialog: context, not things to act on
 
 
@@ -55,8 +63,8 @@ def _ordinal(k: int) -> str:
 
 
 def _cell(text: str) -> str:
-    """A list row's cell: as it reads when it is plain (``13:15``, ``4.2 kB``), else quoted, since it is screen
-    text going into her prompt."""
+    """A list row's cell: as it reads when it is a number, a time, a date or a size (``13:15``, ``4.2 kB``), else
+    quoted, since it is screen text going into her prompt."""
     return text if PLAIN_CELL.fullmatch(text) else _quote(text, 20)
 
 
@@ -269,7 +277,18 @@ def _drop_rank(e: Element, scene: Scene, area, repeats: set[int]) -> int:
         return 2
     if not holds(area, centre(e.box)):
         return 3 if e.kind == "text" else 4
+    if e.extra.get("textarea"):   # 12-14 (review): where typing goes outlasts the text it holds
+        return 7
     return 5 if e.kind != "text" else 6
+
+
+def _drop_order(things: list[Element], scene: Scene, area, repeats: set[int]) -> list[Element]:
+    """Who is left out first: by rank; within the focused area's text, the top (oldest) line first, as a terminal
+    scrolls; else the last in reading order first."""
+    def key(e: Element):
+        rank = _drop_rank(e, scene, area, repeats)
+        return rank, e.id if rank == 6 else -e.id
+    return sorted(things, key=key)
 
 
 def render(scene: Scene, budget: int = BUDGET) -> str:
@@ -277,25 +296,29 @@ def render(scene: Scene, budget: int = BUDGET) -> str:
     headers = [line(e) for e in scene.elements if e.kind in HEADERS and not e.extra.get("behind")]
     behind = _behind(scene)
     things = scene.numbered()
+    loose = any(e.extra.get("loose") for e in things)
     total = (sum(len(t) + 1 for t in headers) + sum(len(lines[e.id]) + 1 for e in things)
-             + (len(behind) + 1 if behind else 0))
+             + (len(behind) + 1 if behind else 0) + (len(LOOSE) + 1 if loose else 0))
     shown = {e.id for e in things}
     if total > budget:
         area = _focus_area(scene)
-        order = sorted(things, key=lambda e: (_drop_rank(e, scene, area, repeats), -e.id))
-        for e in order:
+        for e in _drop_order(things, scene, area, repeats):
             if total <= budget - 30:
                 break
             shown.discard(e.id)
             total -= len(lines[e.id]) + 1
     out = []
     hidden = len(things) - len(shown) + scene.more
+    outside = False
     for e in scene.elements:
         if e.extra.get("behind"):
             continue
         if e.kind in HEADERS:
             out.append(line(e))
         elif e.id in shown:
+            if e.extra.get("loose") and not outside:
+                out.append(LOOSE)
+                outside = True
             out.append(lines[e.id])
     if behind:
         out.append(behind)

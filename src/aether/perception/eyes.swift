@@ -1004,7 +1004,8 @@ func inkModel(_ bm: Bitmap, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> InkMo
     var far = [Int](repeating: 0, count: 256)
     for y in y0...y1 {
         for x in x0...x1 {
-            let d = colourDiff(bm.rgb(y * bm.w + x), [bg.0, bg.1, bg.2])
+            let (r, g, b) = bm.rgb(y * bm.w + x)
+            let d = max(abs(r - bg.0), abs(g - bg.1), abs(b - bg.2))   // 12-14 (review): no array made per pixel
             if d > 24 { far[min(255, d)] += 1 }
         }
     }
@@ -1091,7 +1092,15 @@ func monoLine(_ bm: Bitmap, _ line: Line) -> MonoLine? {
     if est < 3.5 || est > 40 { return nil }
     let model = inkModel(bm, b.x0, b.y0, b.x1, b.y1)
     let hist = columnInk(bm, model, b.x0, b.y0, b.x1, b.y1)
-    let fit = fitLattice(hist, b.x0, est * 0.85, est * 1.15, 0.02, room: false)
+    // 12-14 (review): coarse to fine, as 0.02 px steps over the whole +-15% cost 0.6-1.5 s on a frame of dense text.
+    // The line's first ~16 cells are fitted in 0.1 px steps (over so few cells a pitch 0.05 px off drifts under a
+    // pixel), then the whole line in 0.02 px steps within 0.12 px of that: the same pitches as before near the
+    // answer, ~10x fewer in all. A line whose start fits no lattice is not cells.
+    let lo = est * 0.85, hi = est * 1.15
+    let coarse = fitLattice(Array(hist.prefix(max(120, Int(16 * est)))), b.x0, lo, hi, 0.1, room: false)
+    if coarse.2 > 0.45 { return nil }
+    let near = (max(0, ((coarse.0 - 0.12 - lo) / 0.02).rounded(.down)), ((coarse.0 + 0.12 - lo) / 0.02).rounded(.up))
+    let fit = fitLattice(hist, b.x0, lo + near.0 * 0.02, min(hi, lo + near.1 * 0.02), 0.02, room: false)
     if fit.2 > 0.3 { return nil }
     let (share, cells) = centred(hist, b.x0, fit.0, fit.1)
     if share < 0.85 { return nil }
@@ -1101,7 +1110,8 @@ func monoLine(_ bm: Bitmap, _ line: Line) -> MonoLine? {
 // the share of a line's inked cells whose ink is one piece in the middle of the cell: a monospaced font centres
 // every glyph in its cell (an "i" too); a proportional line that happens to leave the lattice's edges blank puts
 // two narrow letters in one cell, or one off to a side (12-14: a menu's shortcuts "Shift+Ctrl+N" fitted a lattice)
-func centred(_ hist: [Int], _ start: Int, _ p: Double, _ edge: Double) -> (Double, Int) {
+// (`least`: the inked cells needed for a share at all)
+func centred(_ hist: [Int], _ start: Int, _ p: Double, _ edge: Double, least: Int = 5) -> (Double, Int) {
     var good = 0, inked = 0
     var x = edge + 0.5 - ceil((edge + 0.5 - Double(start)) / p) * p
     while x < Double(start + hist.count) {
@@ -1114,7 +1124,7 @@ func centred(_ hist: [Int], _ start: Int, _ p: Double, _ edge: Double) -> (Doubl
         let middle = Double(first + last + 1) / 2 - Double(a + b) / 2
         if abs(middle) <= 0.2 * p && cols.count == last - first + 1 { good += 1 }
     }
-    return (inked >= 5 ? Double(good) / Double(inked) : 0, inked)
+    return (inked >= least ? Double(good) / Double(inked) : 0, inked)
 }
 
 struct Glyph { var mask: [UInt8]; var ink: Int; var n: Int; var box: Box }
@@ -1198,8 +1208,11 @@ func guesses(_ g: Glyph, _ cw: Int, _ base: Double, _ cap: Double, _ pitch: Doub
     return best.sorted { $0.value > $1.value }.prefix(5).map { [String($0.key), ($0.value * 1000).rounded() / 1000] }
 }
 
-// one region of monospaced lines: its lattice refitted on all its ink, its rows, its cells as glyph classes
-func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ refs: () -> [RefGlyph]) -> [String: Any]? {
+struct MonoFit { var b: Box; let lines: Box; let p: Double; let edge: Double; let model: InkModel; let tall: Double }
+
+// a region's column lattice refitted on all its lines' ink, and its box grown over the rows of cells OCR did not
+// pass as lines (``grow``)
+func monoFit(_ bm: Bitmap, _ group: [MonoLine]) -> MonoFit? {
     var b = Box()
     for l in group { b.add(l.box.x0, l.box.y0); b.add(l.box.x1, l.box.y1) }
     let model = group.max(by: { $0.chars < $1.chars })!.model
@@ -1210,6 +1223,56 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ refs: () -> [RefGlyph]) -> 
     if abs(fit.0 - fit.0.rounded()) <= 0.03 {   // a terminal's cells are whole pixels: 5.99 drifts half a cell in 80
         fit = fitLattice(hist, b.x0, fit.0.rounded(), fit.0.rounded(), 1)
     }
+    let tall = Double(group.map { $0.box.h }.sorted()[group.count / 2])
+    let grown = grow(bm, b, model, fit.0, fit.1, Int(30 * tall))
+    return MonoFit(b: grown, lines: b, p: fit.0, edge: fit.1, model: model, tall: tall)
+}
+
+// 12-14 (review): a map's rows come out of OCR as one garbled token, or not at all, so they never pass as lines of
+// cells, and a region was only the lines that did: a map with no message line above it was left out, its "@" read
+// as "c". So the box grows up and down from its lines, band by band of ink (rows between blank rows), while the
+// rows stay on the region's background (a title bar, a pane's edge or a solid bar ends it), within the gap lines
+// may be joined over (`reach`), and while each band's ink stands centred in the fitted cells. From the pixels, not
+// from OCR: a row OCR dropped is still cut into its cells.
+func grow(_ bm: Bitmap, _ b: Box, _ m: InkModel, _ p: Double, _ edge: Double, _ reach: Int) -> Box {
+    var out = b
+    let bg = [m.bg.0, m.bg.1, m.bg.2]
+    for dir in [-1, 1] {
+        var y = dir < 0 ? b.y0 - 1 : b.y1 + 1
+        var band: (Int, Int)? = nil
+        var far = dir < 0 ? b.y0 : b.y1   // the farthest row kept
+        while true {
+            let within = y >= 0 && y < bm.h && abs(y - (dir < 0 ? b.y0 : b.y1)) <= reach
+            var ink = 0, plain = 0
+            if within {
+                for x in b.x0...b.x1 {
+                    if isInk(bm, m, x, y) { ink += 1 } else if colourDiff(bm.rgb(y * bm.w + x), bg) <= 24 { plain += 1 }
+                }
+            }
+            let open = within && ink * 2 < b.w && plain * 3 >= b.w   // the region's own background, a third or more
+            if open && ink > 0 {
+                band = band.map { (min($0.0, y), max($0.1, y)) } ?? (y, y)
+            } else {
+                if let (ya, yb) = band {
+                    // a band is kept only when a blank row of the background closes it
+                    let hist = columnInk(bm, m, b.x0, ya, b.x1, yb)
+                    let (share, cells) = centred(hist, b.x0, p, edge, least: 1)
+                    if !open || cells == 0 || share < 0.85 { break }
+                    far = dir < 0 ? ya : yb
+                    band = nil
+                }
+                if !open { break }
+            }
+            y += dir
+        }
+        if dir < 0 { out.y0 = far } else { out.y1 = far }
+    }
+    return out
+}
+
+// one region of monospaced lines: its lattice (``monoFit``), its rows, its cells as glyph classes
+func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [RefGlyph]) -> [String: Any]? {
+    let b = f.b, model = f.model, fit = (f.p, f.edge)
     let p = fit.0
     // the edge found is the blank column between two cells: a cell starts just after it (a block cursor, a bold
     // letter's extra column, fill the cell up to the next blank), so half a pixel on, rounded
@@ -1217,17 +1280,19 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ refs: () -> [RefGlyph]) -> 
     x0 -= ceil((x0 - Double(b.x0) - 0.5) / p) * p   // the first cell holds the leftmost ink
     let cols = Int(ceil((Double(b.x1 + 1) - x0) / p))
     // rows: the line pitch from where the bands of ink between blank rows start (a whole number of rows apart),
-    // else from the lines' centres; its phase where the rows' edges cross the least ink
+    // else from the lines' centres; its phase where the rows' edges cross the least ink. 12-14 (review): the pitch
+    // from the lines that passed only: a grown row's band (a map's wall "----", ink in the middle of its cell)
+    // starts nowhere near its cell's top; the phase from all the rows
     var rowInk = [Int](repeating: 0, count: b.h)
     for y in b.y0...b.y1 { for x in b.x0...b.x1 where isInk(bm, model, x, y) { rowInk[y - b.y0] += 1 } }
-    let tall = Double(group.map { $0.box.h }.sorted()[group.count / 2])
+    let tall = f.tall
     var lh = tall * 1.3
     var starts: [Int] = []
-    var y = 0
-    while y < rowInk.count {
+    var y = f.lines.y0 - b.y0
+    while y <= f.lines.y1 - b.y0 {
         if rowInk[y] > 0 {
             starts.append(y)
-            while y < rowInk.count && rowInk[y] > 0 { y += 1 }
+            while y <= f.lines.y1 - b.y0 && rowInk[y] > 0 { y += 1 }
         } else { y += 1 }
     }
     var marks = starts.map(Double.init)
@@ -1241,7 +1306,9 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ refs: () -> [RefGlyph]) -> 
         let span = marks.last! - marks.first!
         lh = span / max(1, (span / one).rounded())
     }
-    var rfit = fitLattice(rowInk, b.y0, lh * 0.98, lh * 1.02, 0.01, spread: true, prior: true)
+    // 12-14 (review): a pitch from one step (two lines) is a guess within a pixel: grown rows may need it wider
+    let room = steps.count >= 2 || b.h <= f.lines.h ? 0.02 : 0.04
+    var rfit = fitLattice(rowInk, b.y0, lh * (1 - room), lh * (1 + room), 0.01, spread: true, prior: true)
     if rfit.0 > 0 && abs(rfit.0 - rfit.0.rounded()) <= 0.1 {   // whole pixels, as the columns
         rfit = fitLattice(rowInk, b.y0, rfit.0.rounded(), rfit.0.rounded(), 1, spread: true)
     }
@@ -1324,7 +1391,14 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ refs: () -> [RefGlyph]) -> 
 // the monospaced regions of a frame: its lines that fit a lattice, joined when they share its pitch and its cell
 // edges, their background and their columns (one terminal; two side by side stay two)
 func monoRegions(_ bm: Bitmap, _ lines: [Line]) -> [[MonoLine]] {
-    let found = lines.compactMap { monoLine(bm, $0) }
+    // 12-14 (review): each line fitted on its own thread (they only read the frame)
+    var fitted = [MonoLine?](repeating: nil, count: lines.count)
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: lines.count) { i in
+        let one = monoLine(bm, lines[i])
+        lock.lock(); fitted[i] = one; lock.unlock()
+    }
+    let found = fitted.compactMap { $0 }
     var parent = Array(found.indices)
     func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
     for i in found.indices {
@@ -1358,31 +1432,32 @@ func linesJSON(_ lines: [Line]) -> [[String: Any]] {
 func monospaced(_ bm: Bitmap, _ lines: [Line], _ bs: [Blob]) -> [[String: Any]] {
     let groups = Array(monoRegions(bm, lines).prefix(4))
     if groups.isEmpty { return [] }
+    let fits = groups.map { monoFit(bm, $0) }
     var second = [[Line]](repeating: [], count: groups.count)
-    let reading = DispatchGroup(), lock = NSLock()
-    for (k, g) in groups.enumerated() {
-        var b = Box()
-        for l in g { b.add(l.box.x0, l.box.y0); b.add(l.box.x1, l.box.y1) }
-        let rect = padded(bm, b, 6)
-        reading.enter()
+    // 12-14 (review): one signal per region, so a region whose cells fail (a picture, a font of many shapes) is
+    // not waited for: its reading, ~0.5 s on a screen of dense text, was waited out and thrown away
+    let read = groups.map { _ in DispatchSemaphore(value: 0) }, lock = NSLock()
+    for (k, f) in fits.enumerated() {
+        guard let f = f else { continue }
+        let rect = padded(bm, f.b, 6)   // the grown box: the rows OCR dropped are read a second time too
         DispatchQueue.global(qos: .userInitiated).async {
-            let read = recognise(bm.image, ["en-US"], bm.w, bm.h, correct: false, at: rect)
-            lock.lock(); second[k] = read; lock.unlock()
-            reading.leave()
+            let lines = recognise(bm.image, ["en-US"], bm.w, bm.h, correct: false, at: rect)
+            lock.lock(); second[k] = lines; lock.unlock()
+            read[k].signal()
         }
     }
     var refs: [RefGlyph]? = nil
-    let regions = groups.map { g in monoRegion(bm, g) {
+    let regions = groups.indices.map { k in fits[k].flatMap { f in monoRegion(bm, groups[k], f) {
         if refs == nil { refs = referenceGlyphs() }   // ~20 ms, only for a frame that has such a region
         return refs!
-    } }
-    reading.wait()
+    } } }
     var out: [[String: Any]] = []
     for (k, region) in regions.enumerated() {
         guard var r = region else { continue }
-        var read = second[k]
-        for i in read.indices { for j in read[i].words.indices { tighten(&read[i].words[j], bm, bs) } }
-        r["lines"] = linesJSON(read)
+        read[k].wait()
+        lock.lock(); var lines = second[k]; lock.unlock()
+        for i in lines.indices { for j in lines[i].words.indices { tighten(&lines[i].words[j], bm, bs) } }
+        r["lines"] = linesJSON(lines)
         out.append(r)
     }
     return out

@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..perception.eyes.change import quote
 from ..vm.desktop import DESK_KEYS, MAX_TYPE, printable, squash
 from .making import VM_BOOT_WAIT
 
@@ -290,7 +291,9 @@ def said_as(action: Action, screen: dict) -> str:
         what = "a numbered thing"
     else:
         label = thing.get("text") or thing.get("name") or "?"   # 12-14: her word for a picture quoted, as text is
-        what = f'{thing.get("kind")} "{label}"' if label != "?" else f'{thing.get("kind")} ?'
+        # 12-14 (review): quoted as the view quotes it (its own double quotes made single, cut after a whole word),
+        # so screen text never closes the quote and reads as an action in her own history
+        what = f'{thing.get("kind")} {quote(label, 40)}' if label != "?" else f'{thing.get("kind")} ?'
     return f"NAME {what} {action.arg}" if action.verb == "NAME" else f"CLICK {what}"
 
 

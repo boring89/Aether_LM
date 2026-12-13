@@ -100,9 +100,9 @@ def plain(dh: str, sd: float = 99.0) -> bool:
 
 def clean_name(text: str) -> str | None:
     """A name as it may go into her prompt, or None: 1-24 of [a-z0-9 -] with a letter, and (12-14, field test) no
-    word that speaks to a reader."""
+    word that speaks to a reader (12-14, review: nor one joined by a hyphen, "ignore-all")."""
     text = " ".join(str(text).lower().split())
-    if not NAME.fullmatch(text) or not LETTER.search(text) or ADDRESS & set(text.split()):
+    if not NAME.fullmatch(text) or not LETTER.search(text) or ADDRESS & set(re.split(r"[\s-]+", text)):
         return None
     return text
 
@@ -402,11 +402,16 @@ class Vocabulary:
     # --- learning ---
 
     def _add_picture(self, i: int, dh: str, fp: str | None, sd: float) -> None:
+        """Another picture of a word. 12-14 (review): a word's first print always (with none, its look cannot be
+        matched), its others only while the vocabulary holds fewer than MAX_PRINTS: a shape tie or a learn on a full
+        vocabulary grew it to 4 prints a word (1600, ~3.2 MB) and the next new word then evicted many at once. Only
+        ``_new`` evicts (``_cap``), so a word's index never moves under a caller."""
         w = self.words[i]
         if dh and not plain(dh, sd) and dh not in w.setdefault("dh", []):
             w["dh"] = (w["dh"] + [dh])[-8:]
         vec = decode(fp) if fp else None
-        if vec is not None and len(w.setdefault("prints", [])) < PRINTS_PER_WORD:
+        room = not self._prints[i] or sum(len(p) for p in self._prints) < MAX_PRINTS
+        if vec is not None and len(w.setdefault("prints", [])) < PRINTS_PER_WORD and room:
             if all(math.dist(vec, p) > 0.05 for p in self._prints[i]):
                 w["prints"].append(fp)
                 self._prints[i].append(vec)

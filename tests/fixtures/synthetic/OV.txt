@@ -1,0 +1,26 @@
+# 600x520: two ordinary windows that overlap, the smaller crossing the larger's bottom edge (M40 review: no dialog)
+@bg #2b2b2b
+@rect 19 39 562 382 #303030
+@rect 20 40 560 380 #ececec
+@rect 20 40 560 28 #3c6eb4
+@text 32 46 15 #ffffff Editor
+@line 556 48 568 60 2 #ffffff
+@line 568 48 556 60 2 #ffffff
+@rect 40 90 90 30 #a0a0a0
+@rect 41 91 88 28 #f8f8f8
+@text 62 96 14 #202020 Open
+@rect 140 90 90 30 #a0a0a0
+@rect 141 91 88 28 #f8f8f8
+@text 162 96 14 #202020 Save
+@text 40 150 14 #202020 The quick brown fox jumps over the dog
+@text 40 175 14 #202020 Another line of the document here
+@rect 259 299 282 202 #303030
+@rect 260 300 280 200 #ececec
+@rect 260 300 280 28 #3c6eb4
+@text 272 306 15 #ffffff Notes
+@line 516 308 528 320 2 #ffffff
+@line 528 308 516 320 2 #ffffff
+@text 280 350 14 #202020 Remember to buy milk today
+@rect 280 440 90 30 #a0a0a0
+@rect 281 441 88 28 #f8f8f8
+@text 302 446 14 #202020 Clear

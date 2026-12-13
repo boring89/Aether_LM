@@ -1,0 +1,38 @@
+# 1024x768@14.5592: a terminal full of text, 37 rows of 110 cells (M40 review: the eyes' time on dense text)
+15:02 <stdio.h> error -O2 gcc -Wall Dec grep main.c -n ls ls notes.txt gcc make: warning: variable gcc
+'x' <stdio.h> world src 0; -O2 src drwxr-xr-x Dec notes.txt unused aether 13 -O2 1 [-Wunused] ls grep
+15:02 notes.txt 'x' build 15:02 README.md #include -rw-r--r-- -O2 grep 1 README.md -Wall #include gcc
+15:02 notes.txt 13 -O2 -O2 notes.txt aether src -la notes.txt <stdio.h> 13 cat TODO src return [-Wunused]
+-n main.c README.md -n cat -la 15:02 gcc TODO ls error grep README.md Dec world README.md -O2 grep aether
+ls cat aether variable 'x' TODO gcc variable main.c <stdio.h> -rw-r--r-- staff 0; TODO gcc 15:02 [-Wunused]
+15:02 staff -rw-r--r-- main.c aether drwxr-xr-x #include -Wall <stdio.h> variable gcc notes.txt staff
+world -rw-r--r-- drwxr-xr-x make: gcc #include gcc build error 1 unused -Wall 'x' staff 0; src #include
+-rw-r--r-- 'x' README.md [-Wunused] error [-Wunused] return 0; warning: README.md staff error cat TODO
+unused 13 gcc 15:02 games -rw-r--r-- 4096 world 1 gcc README.md grep games return [-Wunused] 4096 15:02
+gcc 'x' return cat -la games grep make: 13 world build world aether make: variable 0; staff -la -n -O2
+TODO warning: Dec 'x' 4096 return 15:02 Dec cat notes.txt 4096 src Dec drwxr-xr-x main.c staff games
+[-Wunused] world drwxr-xr-x grep -n README.md <stdio.h> aether -Wall 13 -O2 error -Wall #include drwxr-xr-x
+0; error drwxr-xr-x variable notes.txt notes.txt ls [-Wunused] grep -Wall variable unused aether gcc
+games -Wall main.c 1 <stdio.h> grep aether Dec grep unused [-Wunused] cat gcc -la -rw-r--r-- aether
+[-Wunused] TODO error [-Wunused] <stdio.h> notes.txt make: error -rw-r--r-- gcc Dec error 13 -n 0; 4096
+aether -rw-r--r-- -Wall cat -n make: Dec Dec build 'x' -n -rw-r--r-- [-Wunused] 15:02 'x' TODO 1 variable
+unused README.md return main.c 4096 build -n games -O2 TODO main.c return 4096 world 4096 <stdio.h>
+aether main.c README.md 'x' -Wall 'x' build games aether 1 #include Dec games make: main.c ls TODO variable
+build variable error 0; variable unused <stdio.h> cat notes.txt drwxr-xr-x staff main.c -O2 src main.c
+-rw-r--r-- -rw-r--r-- notes.txt #include make: [-Wunused] -Wall grep notes.txt [-Wunused] notes.txt
+grep Dec return error 4096 return 1 return return [-Wunused] -rw-r--r-- return 13 games 'x' TODO notes.txt
+13 13 0; make: make: 15:02 games TODO 0; TODO warning: [-Wunused] #include Dec 'x' notes.txt #include
+unused -O2 src -n TODO 15:02 variable staff return grep warning: drwxr-xr-x 4096 return [-Wunused] -rw-r--r--
+error return 15:02 variable #include src -O2 cat 4096 build Dec cat unused TODO -rw-r--r-- 0; cat world
+0; return -la main.c error -Wall 1 src notes.txt gcc error #include 4096 1 world 1 ls gcc notes.txt
+make: make: drwxr-xr-x -rw-r--r-- main.c staff -O2 0; error make: unused games make: 4096 -O2 build
+drwxr-xr-x 0; -la #include -O2 README.md grep error 4096 README.md world -n 1 gcc -rw-r--r-- #include
+main.c notes.txt README.md ls aether TODO return warning: cat warning: -Wall return warning: return
+Dec drwxr-xr-x unused Dec error src -rw-r--r-- grep gcc grep README.md [-Wunused] [-Wunused] drwxr-xr-x
+ls error Dec -Wall 13 #include 1 <stdio.h> TODO -la -n unused 'x' [-Wunused] TODO gcc [-Wunused] -O2
+'x' build aether games -Wall notes.txt README.md README.md 4096 make: TODO aether 4096 games -la build
+-rw-r--r-- build [-Wunused] staff 1 -Wall games staff warning: warning: Dec #include 1 aether 15:02
+13 0; drwxr-xr-x make: 0; -la world 4096 unused unused -la -la aether return TODO aether 4096 aether
+15:02 cat -rw-r--r-- drwxr-xr-x games 15:02 main.c warning: aether staff return -rw-r--r-- -n warning:
+build error -Wall -O2 TODO -la -rw-r--r-- README.md 1 #include build README.md make: -O2 TODO src staff
+aether@localhost:~/src$ make

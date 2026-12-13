@@ -230,6 +230,9 @@ def _q(text: str, room: int = MAX_QUOTE) -> str:
     return f'"{text}"'
 
 
+quote = _q   # 12-14 (review): the drive's done lines quote screen text the same way
+
+
 def _label(e: Element) -> str:
     text = e.label()
     if not e.text and (e.name or e.guess):   # 12-14: her word for a picture is a name, quoted as in the view
@@ -314,10 +317,19 @@ def _level(b: Element, a: Element) -> str:
     return ""
 
 
+def _seen(title: str, known) -> bool:
+    """Was a window of this title in front before (``known``: the squashed focus titles seen; None: not kept)?"""
+    if known is None:
+        return True
+    t = squash(title)
+    return len(t) >= 3 and any(k and (k == t or k in t or t in k) for k in known)
+
+
 def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | None = None,
-            note: str | None = None) -> Change:
+            note: str | None = None, known=None) -> Change:
     """``diff``: the helper's difference (its verified shift, ``same``, ``frac``); ``note``: what ``crowded``
-    said of it, said too (its boxes do not hold all of the change)."""
+    said of it, said too (its boxes do not hold all of the change); ``known``: the window titles (squashed) that
+    were in front before this action, so a window that comes into view where one closed is told from a new one."""
     change = Change()
     if before is None:
         change.nothing = False
@@ -340,8 +352,11 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     gone = [e for e in old if id(e) not in paired_old]
     new_heads = [e for e in appeared if e.kind in ("window", "menu")]
     old_heads = [e for e in gone if e.kind in ("window", "menu")]
-    # a window wholly under a window or menu that closed is back in view; the other new ones lie over things
-    back = [w for w in new_heads if w.kind == "window" and any(R.inside(w.box, g.box, 8) for g in old_heads)]
+    # a window wholly under a window or menu that closed is back in view; the other new ones lie over things.
+    # 12-14 (review): the pixels cannot tell a window uncovered from a new one opened where the other was (a
+    # smaller "Confirm" as "Preferences" closes): back only with a title seen in front before
+    back = [w for w in new_heads if w.kind == "window" and any(R.inside(w.box, g.box, 8) for g in old_heads)
+            and _seen(w.text, known)]
     over = [h for h in new_heads if all(h is not w for w in back)]
     parts: list[str] = []
     said: set[str] = set()   # windows already named: each once (12-13, field test)
@@ -362,12 +377,17 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
                      + (f" (+{len(items) - 3})" if len(items) > 3 else "") if items else name)
     for m in (e for e in gone if e.kind == "menu"):
         parts.append(f"menu {_q(m.text)} closed" if m.text else "menu closed")
-    # a window a new one lies over is covered, not gone (12-13, field test: the window under Save As)
+    # a window a new one lies over is covered, not gone (12-13, field test: the window under Save As); 12-14
+    # (review): over its title bar, since a window whose bar is gone from view went (a smaller dialog opened
+    # where a closed one was lies over its old box, not over its bar)
     for w in (e for e in gone if e.kind == "window"):
-        if not any(meet(w.box, n.box) for n in over) and squash(w.text) not in said:
+        bar = w.extra.get("bar") or w.box
+        if not any(meet(bar, n.box) for n in over) and squash(w.text) not in said:
             window_clause(w, "gone")
-    for w in back:
-        window_clause(w, "in front" if squash(w.text) == squash(after.focus or "") else "in view")
+    for w in back:   # 12-14 (review): with what it holds, so either reading tells her what she can press
+        inside = contents(w, [e for e in appeared if not e.extra.get("textarea")])
+        window_clause(w, ("in front" if squash(w.text) == squash(after.focus or "") else "in view")
+                      + (f": {inside}" if inside else ""))
     # what a closed menu or window held went with it; what a new one lies over, even in part, is covered
     gone_held = {id(e) for e in gone if any(holds(h.box, centre(e.box)) for h in old_heads)}
     covered = {id(e) for e in gone if any(meet(e.box, h.box) for h in over)}

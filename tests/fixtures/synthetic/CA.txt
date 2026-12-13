@@ -1,0 +1,19 @@
+# 640x340: three text areas, a caret just after "the hall", just after "year 2021", and just before "apple" (M40 review: a caret takes no real letter)
+@bg #2b2b2b
+@rect 20 20 600 300 #ececec
+@rect 20 20 600 28 #3c6eb4
+@text 32 26 15 #ffffff Notes
+@line 596 28 608 40 2 #ffffff
+@line 608 28 596 40 2 #ffffff
+@rect 39 69 262 92 #8a8a8a
+@rect 40 70 260 90 #ffffff
+@text 52 84 15 #202020 the hall
+@line 116 82 116 102 1 #000000
+@rect 339 69 262 92 #8a8a8a
+@rect 340 70 260 90 #ffffff
+@text 352 84 15 #202020 year 2021
+@line 421 82 421 102 1 #000000
+@rect 39 199 262 92 #8a8a8a
+@rect 40 200 260 90 #ffffff
+@line 52 212 52 232 1 #000000
+@text 56 214 15 #202020 apple

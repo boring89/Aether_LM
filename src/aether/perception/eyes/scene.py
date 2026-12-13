@@ -40,6 +40,8 @@ MAX_CELLS = 3    # a list row's other cells said with its item (12-13, field tes
 CONTENT = re.compile(r"[0-9./\\@:~_]")   # 12-14: a file's or a datum's name, not an interface word
 WIDE_ROW = 0.5   # 12-14: a row across half its window or more is the window's content (a sidebar is narrow)
 STROKES = "lI|1!"   # the letters OCR makes of a caret (12-13, field test)
+AMBIGUOUS_KEYS = ("1", "I", "L", "|", "0", "O")   # a shortcut's keys OCR swaps (12-14, review)
+THIN_KEYS = ("1", "I", "L", "|")
 
 
 @dataclass
@@ -234,6 +236,8 @@ class _Builder:
             if top >= 0 and not (top > y and low < y + h - 1):
                 continue   # its neighbours reach its top or its bottom: a letter's stem
             area = holder((x, y, w, h))
+            if top < 0 and area is not None and self.between_words((x, y, w, h), box(area)):
+                continue
             if area is not None:
                 marks.setdefault(id(area), (area, []))[1].append((x, y, w, h))
         for f in self.flats:
@@ -244,17 +248,36 @@ class _Builder:
                     marks.setdefault(id(area), (area, []))[1].append(fb)
         return [{"box": found[0], "area": area} for area, found in marks.values() if len(found) == 1]
 
+    def between_words(self, b: Box, area: Box) -> bool:
+        """12-14 (review): a lone mark (no ink within 12 px of it) with words of its area on its rows on both sides
+        is a divider ("Score: 120 | Level 2"), not a caret: a caret stands next to letters, at a line's end, or on an
+        empty line."""
+        sides = set()
+        for line in self.raw["lines"]:
+            for w in line["words"]:
+                wb = box(w)
+                if wb[1] < R.bottom(b) and R.bottom(wb) > b[1] and inside(wb, area, 2):
+                    sides.add("left" if right(wb) <= b[0] else "right" if wb[0] >= right(b) else "on")
+        return {"left", "right"} <= sides
+
     def uncaret(self, text: str, wb: Box) -> str:
         """12-13 (field test): OCR reads a caret drawn against a word as a letter ("lapple 12" for "|apple 12"):
-        a stroke-like first (or last) letter where the caret stands, beside the word's own ink, is taken off."""
+        a stroke-like first letter where a thin caret stands, before the word's own ink, is taken off.
+
+        12-14 (review): only where nothing says the letter is real. A real l, I or 1 right after the caret is a stroke
+        of its own (the helper's ``strokes`` list it, a letter's stem); a block cursor is never read as one; and a
+        last letter is never taken: "the hall|" read "the hal", "year 2021|" "year 202", after every word typed that
+        ends so, and no caret read into a word's end was ever recorded."""
         for c in self.carets:
             cb = c["box"]
-            if not R.meet((wb[0] - 16, wb[1], wb[2] + 32, wb[3]), cb):
+            if cb[2] > 2 or not R.meet((wb[0] - 16, wb[1], wb[2] + 32, wb[3]), cb):
                 continue
             if len(text) > 1 and text[0] in STROKES and cb[0] - 3 <= wb[0] <= right(cb) + 12:
-                return text[1:]
-            if len(text) > 1 and text[-1] in STROKES and right(cb) - 12 <= right(wb) <= cb[0] + 3:
-                return text[:-1]
+                reach = right(cb) + 0.6 * wb[3]
+                stems = [st for st in self.raw.get("strokes") or [] if right(cb) < st[0] <= reach
+                         and st[1] < R.bottom(cb) and st[1] + st[3] > cb[1]]
+                if not stems:
+                    return text[1:]
         return text
 
     def button_row(self, word: dict) -> bool:
@@ -373,12 +396,15 @@ class _Builder:
                         keys = R.shortcut(other["text"])
                         if keys:
                             item.extra["shortcut"] = keys
+                            item.extra["keys_w"] = other["box"][2]
+                            item.extra["keys_read"] = other["text"]
                 for p in self.free_pool():
                     pb = box(p)
                     if (holds(row, centre(pb)) and pb[0] > panel[0] + 0.75 * panel[2] and pb[2] <= 14
                             and pb[3] <= 14):
                         self.used.add(id(p))
                         item.state += ("submenu",)
+        self.mend_keys()
         self.panels = [m["header"].box for m in menus]
         self.menus = [m["header"] for m in menus]
         for e in self.elements:   # rows were cut before the panel grew
@@ -387,6 +413,30 @@ class _Builder:
                 pb = m["header"].box
                 y0, y1 = max(e.box[1], pb[1]), min(R.bottom(e.box), R.bottom(pb))
                 e.box = (pb[0], y0, pb[2], y1 - y0)
+
+    def mend_keys(self) -> None:
+        """12-14 (review): OCR swaps the glyphs a shortcut's key may be (I, l, | and 1; O and 0): "Ctrl+I" was read
+        "CtrI+1" and the keyboard-first view said Ctrl+1. Such a key is settled by its word's width against the
+        same menu's shortcuts with the same modifiers and a plain letter: 3 px or more narrower is a thin glyph,
+        the letter I (an I is half a letter's width; a digit, an L or an O is about one); else it stays as read.
+        With fewer than two to compare, a digit read beside a misread modifier ("CtrI+1") is not said at all (the
+        item can still be clicked): a key that is only a guess is never stated."""
+        keyed = [e for e in self.elements if e.extra.get("shortcut")]
+        for e in keyed:
+            mods, _, key = e.extra["shortcut"].rpartition("+")
+            if key not in AMBIGUOUS_KEYS:
+                continue
+            widths = []
+            for o in keyed:
+                omods, _, okey = o.extra["shortcut"].rpartition("+")
+                if (o is not e and o.extra.get("family") == e.extra.get("family") and omods == mods
+                        and len(okey) == 1 and okey.isalpha() and okey not in AMBIGUOUS_KEYS):
+                    widths.append(o.extra["keys_w"])
+            if len(widths) >= 2:
+                if key in THIN_KEYS and e.extra["keys_w"] <= statistics.median(widths) - 3:
+                    e.extra["shortcut"] = f"{mods}+I" if mods else "I"
+            elif key.isdigit() and mods and not all(m in e.extra["keys_read"] for m in mods.split("+")):
+                del e.extra["shortcut"]
 
     def submenu_of(self, panel: Box, run: list[dict], pitch: float) -> str | None:
         """12-13 (review): a submenu opens to the side of its item, not under a word: an item marked ``submenu``
@@ -697,11 +747,33 @@ class _Builder:
             packed = all(b["box"][0] - right(a["box"]) <= 4 * a["h"] for a, b in zip(row, row[1:]))
             if len(row) < 3 or not short or not packed or row[0]["box"][0] - wb[0] > 60:
                 continue
+            # 12-14 (review): a menu's labels are words: digits, ":" or "/" are data (a game's "HP 12 Gold 37")
+            if any(ch.isdigit() or ch in ":/" for g in row for ch in g["text"]):
+                continue
+            if self.heads_columns(row, wb):
+                continue
             for g in row:
                 self.used.add(id(g))
                 state = ("menu", "open") if any(R.iou(g["box"], o) >= 0.8 for o in self.openers) else ("menu",)
                 item = self.add("item", g["text"], state, g["box"], label=g["box"], family=("menubar", wb))
                 item.ink = g["ink"]
+
+    def heads_columns(self, row: list[dict], wb: Box) -> bool:
+        """12-14 (review): a row whose words head columns of text is a table's or a calendar's header, not a menu
+        bar ("PID User CPU Command" over rows of values, "Mo Tu We" over day numbers): some row below it, within
+        150 px in its window, has text lined up (left within 4 px, or centre within 6) under two or more of its
+        words. A menu bar has nothing under it but the window's content, which lines up under its first word at
+        most: one line is one group."""
+        under: list[tuple[float, int]] = []   # (centre y, which word of the row) of each text lined up under one
+        for g in self.free_groups():
+            gb = g["box"]
+            if any(g is h for h in row) or not inside(gb, wb, 2) or not 0 < gb[1] - row[0]["box"][1] <= 150:
+                continue
+            for k, h in enumerate(row):
+                hb = h["box"]
+                if abs(gb[0] - hb[0]) <= 4 or abs(centre(gb)[0] - centre(hb)[0]) <= 6:
+                    under.append((centre(gb)[1], k))
+        return any(len({k for y, k in under if abs(y - y0) <= 4}) >= 2 for y0, _ in under)
 
     # --- sliders, level bars, scrollbars ---
 
@@ -1061,10 +1133,44 @@ class _Builder:
 
     # --- order, numbers, zones, clicks ---
 
+    # --- a dialog in front ---
+
+    def owners(self, w: dict) -> list[dict]:
+        """The larger windows that wholly hold this one: where a transient dialog is put (12-14, review). An ordinary
+        window that only crosses another's edge has none."""
+        return [o for o in self.windows if o is not w and R.area(o["box"]) > R.area(w["box"])
+                and inside(w["box"], o["box"], 8)]
+
+    def asks(self, w: dict) -> bool:
+        """12-14 (review): does a window read as a question: a row of two or more buttons across the lower part of
+        it (its answers) and few buttons else, no menu bar, no text area, no grid of characters? A calculator or a
+        terminal over an editor is wholly inside it as a dialog is (this window manager centres every new window),
+        but is no question to answer."""
+        wb, bar = w["box"], w["bar"]
+        mine = [e for e in self.elements if e is not w["element"] and holds(wb, centre(e.box))]
+        if any(e.extra.get("textarea") or e.extra.get("grid") or "menu" in e.state for e in mine):
+            return False
+        buttons = [e for e in mine if e.kind == "button" and e.text]
+        if not buttons:
+            return False
+        low = max(centre(e.box)[1] for e in buttons)
+        answers = [e for e in buttons if abs(centre(e.box)[1] - low) <= 6]
+        client = R.bottom(wb) - R.bottom(bar)
+        return len(answers) >= 2 and low >= R.bottom(bar) + 0.6 * client and len(buttons) <= len(answers) + 2
+
+    def dialog(self) -> tuple[dict | None, list[dict]]:
+        """The dialog in front, if any, and the windows that hold it: the smallest window wholly inside a larger
+        one that reads as a question (``asks``). 12-13 (field test) took any smaller window that met a larger one,
+        so a small ordinary window over an editor hid the editor behind "answer it first"."""
+        found = [w for w in self.windows if self.owners(w) and self.asks(w)]
+        if not found:
+            return None, []
+        w = min(found, key=lambda w: R.area(w["box"]))
+        return w, self.owners(w)
+
     def finish(self) -> tuple[list[Element], Box | None]:
-        dialogs = [w for w in self.windows if any(o is not w and R.area(o["box"]) > R.area(w["box"])
-                                                  and R.meet(o["box"], w["box"]) for o in self.windows)]
-        dialog = min(dialogs, key=lambda w: R.area(w["box"]))["element"] if dialogs else None
+        found, owners = self.dialog()
+        dialog = found["element"] if found else None
         top = self.panels[-1] if self.panels else (dialog.box if dialog is not None else None)
         for e in self.elements:
             window = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
@@ -1099,15 +1205,20 @@ class _Builder:
                     if found:
                         e.name, e.guess = found
                 # 12-13 (field test): how it is drawn, said when no word names it ("icon ? x-mark")
-                if e.kind != "object" and "look" not in e.extra:
+                if e.kind != "object" and "look" not in e.extra and not self.letter_like(e):
                     words = look(e.extra.get("cand"))
                     if words:
                         e.extra["look"] = words
         if self.vocab is not None:
             self.teach_labels()
 
-        behind = self.behind(dialog)
-        groups = self.reading_groups(behind)
+        behind = self.behind(dialog, [o["box"] for o in owners])
+        groups = self.reading_groups(behind, dialog)
+        # 12-14 (review): what lies in no window, after a window's or a menu's things, is said as such (render),
+        # else it reads as the last window's
+        if any(h is not None and members for h, members in groups[:-1]):
+            for e in groups[-1][1]:
+                e.extra["loose"] = True
         sequence = [e for _, members in groups for e in members]
         keep = [e for e in sequence if e.kind in INTERACTIVE]
         rest = [e for e in sequence if e.kind not in INTERACTIVE]
@@ -1142,6 +1253,18 @@ class _Builder:
         self.more = len(keep) + len(rest) - n
         return ordered, top
 
+    def letter_like(self, e: Element) -> bool:
+        """12-14 (review): a picture standing in a row with one- or two-character texts of its own height is one more
+        character OCR did not read (a calendar's "1", a keypad's "7"), not a drawing: it gets no look-words, which
+        said "triangle pointing down" of a 7. A window's close mark beside its title, or a tab's beside its name,
+        stands by longer words and keeps its words."""
+        cand = e.extra.get("cand") or {}
+        ink = tuple(cand["mb"]) if cand.get("mb") else e.box
+        h = ink[3]
+        return any(len(g["text"].replace(" ", "")) <= 2 and 0.75 * h <= g["box"][3] <= 1.33 * h
+                   and abs(centre(g["box"])[1] - centre(ink)[1]) <= 0.35 * h and not R.meet(g["box"], ink)
+                   and R.gap(g["box"], ink) <= 20 * h for g in self.groups)
+
     def content(self, e: Element) -> bool:
         """12-14 (field test, vocabulary): is this labelled row the window's content (a file, a datum) rather than
         its interface? A row with other cells (a size, a time), under a table's headers, or across half its window
@@ -1173,14 +1296,15 @@ class _Builder:
             elif not self.content(e):
                 self.vocab.saw_label(icon["dh"], icon.get("fp"), e.text, sd=sd, shape=icon.get("shape", ""))
 
-    def behind(self, dialog: Element | None) -> set[int]:
-        """12-13 (field test): with a dialog in front (the capture's focus, or no other window focused), what lies
-        outside it cannot be used until it is answered: 15 things behind the quit dialog were numbered as if
-        they could. Those are kept out of the numbers (render says them in one line); an open menu is never
-        behind."""
-        if dialog is None:
-            return set()
-        if "focused" not in dialog.state and any("focused" in w["element"].state for w in self.windows):
+    def behind(self, dialog: Element | None, owners: list[Box]) -> set[int]:
+        """12-13 (field test): with a dialog in front, what lies outside it in the window(s) holding it cannot be
+        used until it is answered: 15 things behind the quit dialog were numbered as if they could. Those are kept
+        out of the numbers (render says them in one line); an open menu is never behind. 12-14 (review): only with
+        the capture's focus on the dialog itself (an unknown focus, or a title OCR misread, hides nothing: a click
+        on something behind a real dialog does nothing and the change report says so, while one hidden by mistake
+        could not be reached at all), and only in the windows holding it: other windows and what lies in no window
+        (a panel, the desktop) stay numbered."""
+        if dialog is None or "focused" not in dialog.state:
             return set()
         front = [dialog.box] + self.panels
         out = set()
@@ -1188,13 +1312,14 @@ class _Builder:
             if e is dialog or e.kind == "menu":
                 continue
             if e.kind == "window":
-                if not inside(e.box, dialog.box, 2):
+                if any(R.iou(e.box, o) >= 0.95 for o in owners):
                     out.add(id(e))
-            elif not any(holds(b, spot(e)) for b in front):
+            elif any(holds(o, spot(e)) for o in owners) and not any(holds(b, spot(e)) for b in front):
                 out.add(id(e))
         return out
 
-    def reading_groups(self, behind: set[int]) -> list[tuple[Element | None, list[Element]]]:
+    def reading_groups(self, behind: set[int],
+                       dialog: Element | None = None) -> list[tuple[Element | None, list[Element]]]:
         """(header, its things in reading order) for: each open menu, the topmost first; then each window, a
         dialog first, then the focused one, then by place; then what lies in no window. 12-13 (field test): a menu
         bar's words landed among a menu's items; one container is read whole before the next."""
@@ -1205,9 +1330,7 @@ class _Builder:
             left = [e for e in left if all(e is not x for x in mine)]
             groups.append((m, self.reading(mine, m.box, rules=False)))
         windows = [w["element"] for w in self.windows if id(w["element"]) not in behind]
-        dialogs = {id(w) for w in windows if any(o is not w and R.area(o.box) > R.area(w.box) and R.meet(o.box, w.box)
-                                                 for o in windows)}
-        windows.sort(key=lambda w: (0 if id(w) in dialogs else 1, 0 if "focused" in w.state else 1, w.box[1], w.box[0]))
+        windows.sort(key=lambda w: (0 if w is dialog else 1, 0 if "focused" in w.state else 1, w.box[1], w.box[0]))
         home = {}
         for e in left:   # each thing's window: the smallest holding its centre
             c = spot(e)
@@ -1231,8 +1354,8 @@ def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame
     b.find_windows()
     b.grid = find_grid(b.flats)   # 12-13 (review): before the controls, so a board's cells are never buttons
     b.find_stacks()
+    b.find_toggles()   # 12-14 (review): before the meters, so a slider after a labelled checkbox never takes its label
     b.find_meters()
-    b.find_toggles()
     b.find_buttons()
     b.find_tabs()
     b.find_menubar()   # 12-13 (field test): before the headers, which took a menu bar over a menu's panel

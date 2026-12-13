@@ -20,7 +20,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
 DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2", "P3", "P3b",
-         "P4", "P1")
+         "P4", "P1", "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD")
 
 
 def png_size(data: bytes) -> tuple[int, int]:
@@ -100,6 +100,17 @@ class HelperTest(unittest.TestCase):
             self.assertLess(d["held"], 0.35, f"{a}>{b}")
         self.assertGreaterEqual(diff("G", "G2")["same"], 0.9, "a recolour keeps its edges")
         self.assertLess(diff("mousepad-new-tab", "mousepad-save-as")["same"], 0.1)
+
+    def test_monospaced_cells_grow_and_never_wait_for_nothing(self):
+        """12-14 (review): a map with no message line above it is still cut into cells (the region grows over its
+        rows), and a region whose cells fail is not waited for: the second reading of a dense terminal was ~0.5 s
+        thrown away (the stage cost 0.6-1.5 s a frame of dense text)."""
+        region = self.parsed["P1b"]["mono"][0]
+        self.assertLess(region["y"], 60)
+        self.assertGreaterEqual(len(region["rows"]), 7)
+        dense = self.parsed["TD"]
+        self.assertEqual(dense["mono"], [])
+        self.assertLess(dense["ms"]["mono"], 0.25 * dense["ms"]["ocr"], dense["ms"])
 
     def test_a_crop_is_128_on_its_long_side(self):
         crop = self.kit.crop(fixture("mousepad").read_bytes(), (784, 135, 12, 12))

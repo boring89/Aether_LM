@@ -1,0 +1,23 @@
+# 640x400: a small ordinary window (a calculator) wholly inside a larger one, no row of answers (M40 review: no dialog)
+@bg #2b2b2b
+@rect 10 10 620 380 #ffffff
+@rect 10 10 620 28 #3c6eb4
+@text 22 16 15 #ffffff notes.txt - Editor
+@line 606 18 618 30 2 #ffffff
+@line 618 18 606 30 2 #ffffff
+@text 20 50 14 #202020 apple 12
+@text 20 70 14 #202020 river 45
+@text 20 90 14 #202020 saddle 78
+@rect 300 150 280 200 #ececec
+@rect 300 150 280 28 #3c6eb4
+@text 312 156 15 #ffffff Calculator
+@line 556 158 568 170 2 #ffffff
+@line 568 158 556 170 2 #ffffff
+@rect 320 200 60 30 #d0d0d0
+@text 340 206 15 #202020 7
+@rect 390 200 60 30 #d0d0d0
+@text 410 206 15 #202020 8
+@rect 460 200 60 30 #d0d0d0
+@text 480 206 15 #202020 9
+@rect 320 300 120 30 #d0d0d0
+@text 350 306 15 #202020 Clear

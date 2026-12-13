@@ -149,25 +149,30 @@ def characters(region: dict, first: list[dict]) -> dict[int, str]:
             continue
         shapes = _shapes(g)
         floor = min(shapes.values(), default=0.0) - 0.1
-        total = sum(said[cls].values())
+        top = max(shapes.values(), default=0.0)
+        heard = said[cls]
+        if sum(heard.values()) <= max(FIRST, SECOND) and top >= SHAPE_FLOOR:
+            # 12-14 (review): one reading alone, of a character the picture looks nothing like (none of its shapes),
+            # does not outvote a shape that fits: a map with no other line beside it had its "@" read once as "c"
+            heard = Counter({ch: n for ch, n in heard.items() if ch in shapes})
+        total = sum(heard.values())
 
         def score(ch: str) -> float:
-            share = said[cls][ch] / total if total else 0.0
+            share = heard[ch] / total if total else 0.0
             return share + shapes.get(ch, floor)
 
-        options = sorted(set(said[cls]) | set(shapes), key=score, reverse=True)
+        options = sorted(set(heard) | set(shapes), key=score, reverse=True)
         # another class read the same with more votes, and this picture does not look like it: it is something else
         # (the "@" OCR read as "e"). A picture that does look like it is the same character drawn otherwise (bold,
         # as a listing's directories; or a pixel over, on a lattice of fractional pitch), so it keeps it
-        top = max(shapes.values(), default=0.0)
-        options = [ch for ch in options if held.get(ch, 0) <= said[cls][ch]
+        options = [ch for ch in options if held.get(ch, 0) <= heard[ch]
                    or shapes.get(ch, floor) >= top - 0.1] or options
         best = options[0] if options else "?"
-        if not said[cls] and shapes.get(best, 0) < SHAPE_FLOOR:
+        if not heard and shapes.get(best, 0) < SHAPE_FLOOR:
             best = "?"
         best = _punctuation(best, g, region)
         chosen[cls] = best
-        held[best] = max(held.get(best, 0), said[cls][best])
+        held[best] = max(held.get(best, 0), heard[best])
     return chosen
 
 

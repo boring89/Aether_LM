@@ -1,0 +1,11 @@
+# 480x300: a line of status text with one upright rule between its words, no text field (M40 review: no caret)
+@bg #2b2b2b
+@rect 20 20 440 260 #ececec
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Stats
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@text 50 100 15 #202020 Score: 120
+@line 138 96 138 120 1 #202020
+@text 160 100 15 #202020 Level 2
+@text 50 160 15 #202020 Press any key to continue

@@ -1,0 +1,12 @@
+# 480x300: a game's score line right under its window's title bar (M40 review: data, no menu bar)
+@bg #2b2b2b
+@rect 20 20 440 260 #ececec
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Quest
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@text 30 58 14 #202020 HP 12
+@text 100 58 14 #202020 Gold 37
+@text 180 58 14 #202020 Level 2
+@rect 40 100 400 150 #3a7d44
+@text 60 190 14 #ffffff Press any key to go on
