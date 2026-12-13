@@ -270,6 +270,11 @@ def title_bars(flats: list[dict], groups: list[dict], outlines: list[Box]) -> li
         texts = [g for g in groups if holds(fb, centre(g["box"]))]
         if not texts:
             continue
+        # 12-14 (live trial): a title is one row of text; two lines of selected text at the top of a text view are no
+        # bar (`new window "lamber amber"`)
+        tall = max(g["box"][3] for g in texts)
+        if max(centre(g["box"])[1] for g in texts) - min(centre(g["box"])[1] for g in texts) > 0.5 * tall:
+            continue
         # 12-13: the frame holds the bar (starts at most 6 px above it); a menubar or a menu's row has its
         # body below it, not around it
         body = [b for b in outlines if abs(b[0] - fb[0]) <= 4 and abs(right(b) - right(fb)) <= 4

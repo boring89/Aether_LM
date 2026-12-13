@@ -25,12 +25,15 @@ import time
 from dataclasses import dataclass, field, replace
 
 from . import rules as R
+from .order import band
+from .order import rows as order_rows
 from .rules import Box, centre, holds, iou, meet
 from .scene import HEADERS, Element, Scene
 
 MAX_SUMMARY = 160
 MAX_CONTENTS = 72     # a new window's clause: what it holds, in at most this many characters
 MAX_QUOTE = 40
+MAX_EDIT = 90         # a text area's new text, said in at most this many characters (12-14, live trial)
 SHIFT_HELD = 0.5      # eyes.swift's SHIFT_HELD: a shift is a scroll only when this share of the changed edges held
 SAME_EDGES = 0.7      # this share of the changed area's edges where they were: the colours changed, not the things
 MOST = 0.25           # this share of the frame changed: "most of the screen" when nothing else explains it
@@ -325,6 +328,92 @@ def _seen(title: str, known) -> bool:
     return len(t) >= 3 and any(k and (k == t or k in t or t in k) for k in known)
 
 
+def _bare(text: str) -> str:
+    """A line's text without a caret OCR read into its ends ("yogurt|", "|hazel")."""
+    return text.strip().strip("|").strip()
+
+
+def _area_lines(scene: Scene, area: Box) -> list[Element]:
+    """The lines of text in a text area, in reading order (rows by overlap, each left to right)."""
+    things = [e for e in scene.elements if e.kind in ("text", "item") and holds(area, centre(e.box))
+              and not e.extra.get("behind")]
+    return [u[2] for row in order_rows([(band(e), e.box[0], e) for e in things]) for u in row]
+
+
+def _alnum(text: str) -> str:
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def _home(scene: Scene, area: Box) -> tuple[str | None, bool]:
+    """The title of the window holding a text area (None in no window), and whether a menu or another window lies
+    over it (then its lines are covered or uncovered, not edited)."""
+    holding = [e for e in scene.elements if e.kind == "window" and R.inside(area, e.box, 4)]
+    home = min(holding, key=lambda e: R.area(e.box), default=None)
+    over = any(e.kind in ("menu", "window") and e is not home and all(e is not h for h in holding)
+               and meet(e.box, area) for e in scene.elements)
+    return (home.text if home is not None else None), over
+
+
+def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str], set[int], list[Box], list[int]]:
+    """12-14 (live trial): what typing did to a text area's text, as one clause per area. Its lines were paired one
+    by one, nearest first, so sorted lines read `"hazel" now reads "[nectarl"` (two different lines), a caret read
+    into a line was a change (`"|hazel" now reads "hazel"`), and the 160 characters ran out before the text did;
+    reordered lines, each still somewhere, were no change at all. Now the area's lines are compared in order, carets
+    taken off: one line replaced is `"a" now reads "b"`; lines only added (a terminal's output) `text added: "..."`;
+    only taken away `text removed: "..."`; else `text now: "hazel / nectar / ..."`, cut at its end. With the text the
+    same, a new selection is `all text selected` (or what is), and a caret moved `typing now goes: ...`. Returns (clauses, ids of the things they speak for, the areas, the areas'
+    numbers). Only for one document: the area's window keeps its title but for marks (a "*" for unsaved), and no
+    menu or other window lies over it (a new tab's empty page, or a menu's items, are not her edits)."""
+    clauses: list[str] = []
+    spoken: set[int] = set()
+    areas: list[Box] = []
+    numbers: list[int] = []
+    olds = [e for e in before.elements if e.extra.get("textarea") and not e.extra.get("behind")]
+    for a in (e for e in after.elements if e.extra.get("textarea") and not e.extra.get("behind")):
+        b = max(olds, key=lambda o: iou(o.box, a.box), default=None)
+        if b is None or iou(b.box, a.box) < 0.5 or not any(meet(a.box, x) for x in boxes):
+            continue
+        (was_home, was_over), (now_home, now_over) = _home(before, b.box), _home(after, a.box)
+        if was_over or now_over or (was_home is None) != (now_home is None) \
+                or _alnum(was_home or "") != _alnum(now_home or ""):
+            continue
+        was, now = _area_lines(before, b.box), _area_lines(after, a.box)
+        spoken |= {id(e) for e in was + now + [a, b]}
+        old, new = [_bare(e.text) for e in was], [_bare(e.text) for e in now]
+        old, new = [t for t in old if t], [t for t in new if t]
+        clause = ""
+        if old != new:
+            head = 0
+            while head < min(len(old), len(new)) and old[head] == new[head]:
+                head += 1
+            tail = 0
+            while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
+                tail += 1
+            gone, came = old[head:len(old) - tail], new[head:len(new) - tail]
+            if len(gone) == 1 and len(came) == 1:
+                clause = f"{_q(gone[0])} now reads {_q(came[0])}"
+            elif came and not gone:
+                clause = "text added: " + _q(" / ".join(came), MAX_EDIT)
+            elif gone and not came:
+                clause = "text removed: " + _q(" / ".join(gone), MAX_EDIT)
+            else:
+                clause = ("text now: " + _q(" / ".join(new), MAX_EDIT)) if new else "text area now empty"
+        else:
+            chosen, had = a.extra.get("selected", ""), b.extra.get("selected", "")
+            if chosen and chosen != had:
+                clause = "all text selected" if chosen == "all" else f"text selected: {_q(chosen)}"
+            elif had and not chosen:
+                clause = "text no longer selected"
+            elif a.extra.get("typing") and b.extra.get("typing") and a.extra["typing"] != b.extra["typing"]:
+                clause = f"typing now goes: {a.extra['typing']}"   # the text the same, the caret elsewhere
+        if clause:
+            clauses.append(clause)
+            areas.append(a.box)
+            if a.id > 0:
+                numbers.append(a.id)
+    return clauses, spoken, areas, numbers
+
+
 def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | None = None,
             note: str | None = None, known=None) -> Change:
     """``diff``: the helper's difference (its verified shift, ``same``, ``frac``); ``note``: what ``crowded``
@@ -388,6 +477,9 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
         inside = contents(w, [e for e in appeared if not e.extra.get("textarea")])
         window_clause(w, ("in front" if squash(w.text) == squash(after.focus or "") else "in view")
                       + (f": {inside}" if inside else ""))
+    # 12-14 (live trial): a text area's text, said whole by its own clause before a title's change
+    edits, spoken, edited, edited_ids = text_edits(before, after, boxes)
+    parts += edits
     # what a closed menu or window held went with it; what a new one lies over, even in part, is covered
     gone_held = {id(e) for e in gone if any(holds(h.box, centre(e.box)) for h in old_heads)}
     covered = {id(e) for e in gone if any(meet(e.box, h.box) for h in over)}
@@ -397,6 +489,8 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     told: set[int] = set()
     moved: set[int] = set()
     for b, a in pairs:
+        if id(a) in spoken or id(b) in spoken:
+            continue
         if a.kind in HEADERS:
             if a.kind == "window" and squash(a.text) != squash(b.text) and squash(a.text) not in said:
                 said.add(squash(a.text))
@@ -433,14 +527,14 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
         window_clause(Element("window", change.window), "in front")
     # 12-13 (field test): by number only what is numbered (a thing behind a dialog has none); by identity inside
     change.appeared = [e.id for e in appeared if e.id > 0 and not e.extra.get("textarea")]
-    change.changed = [a.id for _, a in pairs if id(a) in told and a.id > 0]
+    change.changed = [a.id for _, a in pairs if id(a) in told and a.id > 0] + edited_ids
     change.moved = [a.id for _, a in pairs if id(a) in moved and a.id > 0]
     # 12-13 (field test): a text area is seen by its caret, which blinks: it is never said to come or go.
     # 12-14 (field test): only what she was shown comes or goes: a thing numbered in the view it was in (a window's
     # picture behind a dialog, unnumbered there and not found in front, "appeared" and "went" with the dialog)
-    loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered
+    loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered | spoken
                   and not e.extra.get("textarea") and e.id > 0]
-    loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered
+    loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered | spoken
                  and not e.extra.get("textarea") and e.id > 0]
     change.gone = [e.label() for e in loose_gone]
     if shift:
@@ -458,7 +552,7 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
             parts.append("gone: " + _listed(loose_gone))
         if loose_new:
             parts.append("appeared: " + _listed(loose_new))
-    explained = [e.box for e in appeared + gone] + [a.box for b, a in pairs if id(a) in told | moved]
+    explained = [e.box for e in appeared + gone] + [a.box for b, a in pairs if id(a) in told | moved] + edited
     for b in boxes:
         if not any(meet(b, e) for e in explained):
             word = R.zone(b, (0, 0, after.w, after.h))

@@ -61,9 +61,11 @@ def _covered(region: dict, word: dict) -> tuple[int, list[int]] | None:
     return row, list(range(max(0, first), min(region["cols"], last + 1)))
 
 
-def votes(region: dict, first: list[dict]) -> dict[int, Counter]:
+def votes(region: dict, first: list[dict], carets=frozenset()) -> dict[int, Counter]:
     """Each class's readings, from every word of the first reading (``first``: the frame's lines) and of the second
-    (``region["lines"]``) that lies in the region and covers exactly as many inked cells as it has characters."""
+    (``region["lines"]``) that lies in the region and covers exactly as many inked cells as it has characters.
+    12-14 (live trial): a caret's cell (``carets``: (row, col)) lends no vote: "eaglel" lends "eagle" to its five
+    letters and nothing to the caret, and "eagle" read without it still covers its five."""
     grid = _cells(region)
     solid = {g["id"] for g in region["glyphs"] if g.get("solid")}
     out: dict[int, Counter] = defaultdict(Counter)
@@ -74,29 +76,77 @@ def votes(region: dict, first: list[dict]) -> dict[int, Counter]:
                 place = _covered(region, word)
                 if place is None or place[0] not in grid:
                     continue
-                inked = _run(grid[place[0]], place[1], len(text), solid)
-                for cls, ch in zip(inked or (), text):
-                    out[cls][ch] += weight
+                row = grid[place[0]]
+                mine = {k for k in place[1] if (place[0], k) in carets}
+                cols = _run(row, place[1], len(text), solid)
+                if cols is None and mine:
+                    cols = _run(row, [k for k in place[1] if k not in mine], len(text), solid)
+                for k, ch in zip(cols or (), text):
+                    if k not in mine:
+                        out[row[k]][ch] += weight
     return out
 
 
 def _run(row: list[int], cols: list[int], n: int, solid: set[int]) -> list[int] | None:
-    """The classes a word of ``n`` characters stands on: all the inked cells it covers when they are ``n``; else the
-    one run of ``n`` inked cells side by side among them (a word box OCR left padded takes in the end of the word
-    before it: "6 desk")."""
-    inked = [row[k] for k in cols if row[k] and row[k] not in solid]
+    """The cells (columns) a word of ``n`` characters stands on: all the inked cells it covers when they are ``n``;
+    else the one run of ``n`` inked cells side by side among them (a word box OCR left padded takes in the end of the
+    word before it: "6 desk")."""
+    inked = [k for k in cols if row[k] and row[k] not in solid]
     if len(inked) == n:
         return inked
     runs, run = [], []
     for k in cols:
         if row[k] and row[k] not in solid:
-            run.append(row[k])
+            run.append(k)
         else:
             runs.append(run)
             run = []
     runs.append(run)
     fit = [r for r in runs if len(r) == n]
     return fit[0] if len(fit) == 1 else None
+
+
+def carets(region: dict, strokes) -> set[tuple[int, int]]:
+    """12-14 (live trial): the cells a text caret stands in (the helper's ``strokes`` that reach above and below the
+    letters beside them, or stand alone), when the cell holds only a thin stroke: read as a character it was "|"
+    ("koala plume eagle|"), and she typed it back. Blank in the rows; the caret rule (scene.py) still finds it."""
+    glyphs = {g["id"]: g for g in region["glyphs"]}
+    p, x0 = region["p"], region["x0"]
+    found = set()
+    for x, y, w, h, top, low in strokes or []:
+        if top >= 0 and not (top > y and low < y + h - 1):
+            continue   # a letter's stem
+        cx, cy = x + w / 2, y + h / 2
+        for row in region["rows"]:
+            if not row["y"] <= cy < row["y"] + row["h"]:
+                continue
+            k = math.floor((cx - x0) / p)
+            cls = row["c"][k] if 0 <= k < len(row["c"]) else 0
+            if cls and glyphs[cls]["b"][2] <= max(2, w + 1) and not glyphs[cls].get("solid"):
+                found.add((row["r"], k))
+    return found
+
+
+def rules(region: dict, said: dict[int, Counter]) -> set[int]:
+    """12-14 (live trial): classes that are a rule beside the text, not characters: a thin stroke no reading covers,
+    from the top of its cell to the bottom, in the first or the last column on every row (a window's frame or a text
+    view's border the lattice took in; the helper now keeps such ink out of the cells). Said "|", it began every line
+    of an editor. A map's wall stands among its rows' other glyphs, and a message line has none in that column."""
+    glyphs = {g["id"]: g for g in region["glyphs"]}
+    inked = [row for row in region["rows"] if any(row["c"])]
+    if len(inked) < 2:
+        return set()
+    out = set()
+    for k in {0, region["cols"] - 1}:
+        column = {row["c"][k] if k < len(row["c"]) else 0 for row in inked}
+        if len(column) != 1:
+            continue
+        cls = column.pop()
+        g = glyphs.get(cls)
+        if g and not said[cls] and g["b"][2] <= 4 and g["b"][1] <= 1 and \
+                all(g["b"][1] + g["b"][3] >= row["h"] - 1 for row in inked):
+            out.add(cls)
+    return out
 
 
 def _shapes(glyph: dict) -> dict[str, float]:
@@ -134,7 +184,7 @@ def _cursor_edges(region: dict) -> set[int]:
     return out
 
 
-def characters(region: dict, first: list[dict]) -> dict[int, str]:
+def characters(region: dict, first: list[dict], caret=frozenset()) -> dict[int, str]:
     """Each glyph class's character: its readings first, its shape where they fail; " " for a solid cell (a
     terminal's block cursor), "?" for a picture nothing reads.
 
@@ -144,10 +194,10 @@ def characters(region: dict, first: list[dict]) -> dict[int, str]:
     its character (the second "0" became "g"), and no full stop is told from a comma by a baseline the rows do not
     share (every "." of half the rows read ",")."""
     if region.get("dense"):
-        return _by_votes(region, first)
+        return _by_votes(region, first, caret)
     glyphs = {g["id"]: g for g in region["glyphs"]}
     cursor = _cursor_edges(region)
-    said = votes(region, first)
+    said = votes(region, first, caret)
     chosen: dict[int, str] = {}
     held: dict[str, float] = {}    # a character -> the votes of the class holding it
     for cls in sorted(glyphs, key=lambda c: -sum(said[c].values())):
@@ -184,10 +234,10 @@ def characters(region: dict, first: list[dict]) -> dict[int, str]:
     return chosen
 
 
-def _by_votes(region: dict, first: list[dict]) -> dict[int, str]:
+def _by_votes(region: dict, first: list[dict], caret=frozenset()) -> dict[int, str]:
     """A dense region's classes: each its likeliest reading by votes, its shape breaking ties and standing in where no
     reading covers it."""
-    said = votes(region, first)
+    said = votes(region, first, caret)
     chosen: dict[int, str] = {}
     for g in region["glyphs"]:
         if g.get("solid"):
@@ -203,14 +253,18 @@ def _by_votes(region: dict, first: list[dict]) -> dict[int, str]:
     return chosen
 
 
-def rows(region: dict, first: list[dict]) -> list[dict]:
+def rows(region: dict, first: list[dict], strokes=()) -> list[dict]:
     """The region's rows as lines (``{"t", "c", "f", "words", "grid"}``, the helper's line shape), each read from its
     cells with its spacing kept (a column of a listing stays where it is), and for map-like rows the columns of
-    their rarer glyphs."""
-    chars = characters(region, first)
+    their rarer glyphs. 12-14 (live trial): a caret's cell and a rule beside the text are blank (``carets``,
+    ``rules``)."""
+    caret = carets(region, strokes)
+    chars = characters(region, first, caret)
+    blank = rules(region, votes(region, first, caret))
     p, lh, x0, y0 = region["p"], region["lh"], region["x0"], region["y0"]
     glyphs = {g["id"]: g for g in region["glyphs"]}
-    read = [(row, [chars.get(c, " ") if c else " " for c in row["c"]]) for row in region["rows"]]
+    read = [(row, [chars.get(c, " ") if c and c not in blank and (row["r"], k) not in caret else " "
+                   for k, c in enumerate(row["c"])]) for row in region["rows"]]
     maplike = []
     for row, cells in read:
         inked = [ch for ch in cells if ch != " "]
@@ -272,7 +326,7 @@ def apply(raw: dict) -> dict:
             continue
         inks = [wd.get("ink", 0) for l in first for wd in l["words"] if len(wd["t"]) > 1]
         region["ink"] = sorted(inks)[len(inks) // 2] if inks else 200
-        made = rows(region, first)
+        made = rows(region, first, raw.get("strokes") or ())
         for line in made:
             line["grid"]["region"] = index
         lines = [l for l in lines if not any(l is f for f in first)] + made

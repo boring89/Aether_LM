@@ -166,6 +166,20 @@ class DeskTest(unittest.TestCase):
         shown, _ = self.desk().look(self.vm)
         self.assertIn("Window title: notes.txt - Mousepad", DesktopMixin._desk_view(LINE_TASK, shown, [], "", 10))
 
+    def test_a_misread_title_is_the_focused_window(self):
+        """12-14 (live trial): OCR read the title "*/sv/world/...", which held not the focus "*/srv/world/..." whole:
+        the window was not focused, so the prompt said both the OCR title and the exact one. The window most like the
+        focus takes the focus's own title."""
+        focus = "*/srv/world/desk/words-577.txt - Mousepad"
+        recorded = json.loads((FIXTURES / "eyes" / "live-words-typed.json").read_text())
+        self.assertIn("*/sv/world", " ".join(line["t"] for line in recorded["lines"]), "OCR misreads it")
+        shown, _ = self.desk(FakeEyes(build_scene(recorded, focus))).look(FakeVM(focus))
+        self.assertTrue(shown["titled"])
+        user = DesktopMixin._desk_view(LINE_TASK, shown, [], "", 10)
+        self.assertNotIn("Window title:", user)
+        self.assertNotIn("/sv/", user)
+        self.assertEqual(user.count(focus), 1, user)
+
     def test_a_look_numbers_the_screen(self):
         desk = self.desk(FakeEyes(save_screen()))
         shown, lines = desk.look(self.vm)

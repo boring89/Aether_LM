@@ -119,7 +119,13 @@ def _notes(e: Element) -> list[str]:
         notes[:0] = [_cell(c) for c in e.extra["cells"]]
     if e.extra.get("where"):      # a scrollbar: where its thumb is
         notes.append(e.extra["where"])
-    if e.extra.get("typing"):     # a text area: where the caret is
+    if e.extra.get("selected"):   # 12-14 (live trial): a text area's selected text, which typing replaces
+        chosen = e.extra["selected"]
+        said = "all selected" if chosen == "all" else f"selected {_quote(chosen, 40)}"
+        notes.append(f"{said}: typing replaces it")
+    elif e.extra.get("unseen"):   # its caret blinked off in this frame
+        notes.append("caret not seen")
+    if e.extra.get("typing") and not e.extra.get("selected"):     # a text area: where the caret is
         notes.append(f"typing goes here: {e.extra['typing']}")
     grid = e.extra.get("grid")
     if grid and "marks" in grid:  # 12-14: a map-like row of a monospaced region, and where its rarer glyphs stand

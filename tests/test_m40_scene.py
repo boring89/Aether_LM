@@ -28,6 +28,9 @@ DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "
          # 12-14 (review): overlapping windows, a dialog swapped for another, rows that are no menu bar, a checkbox
          # before a slider, a map with no message line, a divider, things in no window, carets, a dense terminal
          "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD")
+# 12-14 (live trial): the G16 frames of the 9B's live trial, levels 3 (sort five words) and 4 (a new document saved as)
+LIVE = ("live-words", "live-words-selected", "live-words-typed", "live-words-saved", "live-new-typed", "live-saveas",
+        "live-saveas-typed")
 
 
 def raw(name: str) -> dict:
@@ -48,7 +51,12 @@ def texts(s, kind=None):
 
 # the window in front when each screen was captured (the capture's focus), for the change tests that need it
 FOCUS = {"mousepad": "/srv/world/desk/notes.txt - Mousepad", "mousepad-new-tab": "Untitled 1 - Mousepad",
-         "mousepad-save-as": "Save As", "mousepad-quit-dialog": "Save Changes"}
+         "mousepad-save-as": "Save As", "mousepad-quit-dialog": "Save Changes",
+         "live-words": "/srv/world/desk/words-577.txt - Mousepad",
+         "live-words-selected": "/srv/world/desk/words-577.txt - Mousepad",
+         "live-words-typed": "*/srv/world/desk/words-577.txt - Mousepad",
+         "live-words-saved": "/srv/world/desk/words-577.txt - Mousepad",
+         "live-new-typed": "*Untitled 1 - Mousepad", "live-saveas": "Save As", "live-saveas-typed": "Save As"}
 
 
 def change(a: str, b: str, focus: bool = False):
@@ -60,7 +68,7 @@ def change(a: str, b: str, focus: bool = False):
 
 class RecordingTest(unittest.TestCase):
     def test_every_recording_is_of_this_helper(self):
-        for name in SCREENS + DRAWN:
+        for name in SCREENS + DRAWN + LIVE:
             self.assertEqual(raw(name)["v"], VERSION, name)
 
     def test_the_lines_are_m39s_lines(self):
@@ -73,7 +81,7 @@ class RecordingTest(unittest.TestCase):
         self.assertEqual(ys, sorted(ys))
 
     def test_python_is_fast_on_every_fixture(self):
-        for name in SCREENS + DRAWN:
+        for name in SCREENS + DRAWN + LIVE:
             data = raw(name)
             start = time.perf_counter()
             view = render(build_scene(data))
@@ -932,6 +940,26 @@ class MonoTest(unittest.TestCase):
         made = mono.rows(region, [{"words": [_word("a", 0)]}])
         self.assertEqual(made[0]["t"], "a")
 
+    def test_a_rule_beside_the_text_and_a_caret_are_blank(self):
+        """12-14 (live trial): a thin stroke from the top of its cell to the bottom, in the first column of every row
+        and covered by no reading, is a frame the lattice took in ("|hazel"); a caret's cell, found by the helper's
+        stroke, is blank and lends no vote ("eaglel" still reads its five letters)."""
+        from aether.perception.eyes import mono
+        frame, h, i = _glyph(1, [("|", 0.9)], b=(3, 0, 1, 20)), _glyph(2, [("h", 0.8)]), _glyph(3, [("i", 0.8)])
+        region = _region([[1, 2, 3], [1, 3, 2]], [frame, h, i])
+        made = mono.rows(region, [{"words": [_word("hi", 1)]}, {"words": [_word("ih", 1, row=1)]}])
+        self.assertEqual([m["t"] for m in made], ["hi", "ih"])
+        wall = _region([[1, 2, 3], [0, 3, 2]], [frame, h, i])   # not on every row: kept
+        self.assertEqual(mono.rows(wall, [])[0]["t"], "|hi")
+        e, caret = _glyph(1, [("e", 0.8)]), _glyph(2, [("|", 0.9)], b=(4, 0, 1, 20))
+        region = _region([[1, 1, 2]], [e, caret])
+        stroke = [24, 0, 1, 20, 5, 15]   # reaching above and below the letters beside it
+        made = mono.rows(region, [{"words": [_word("eel", 0)]}], [stroke])
+        self.assertEqual(made[0]["t"], "ee")
+        self.assertEqual(mono.votes(region, [{"words": [_word("eel", 0)]}], mono.carets(region, [stroke]))[2], {})
+        stem = [24, 0, 1, 20, 0, 15]     # its neighbours reach its top: a letter's stem, kept
+        self.assertEqual(mono.rows(region, [], [stem])[0]["t"], "ee|")
+
     def test_map_rows_get_columns_for_their_rarer_glyphs(self):
         from aether.perception.eyes import mono
         wall, floor, me = _glyph(1, [("|", 0.95)]), _glyph(2, [(".", 0.9)], b=(4, 13, 2, 2)), _glyph(3, [("@", 0.9)])
@@ -1286,3 +1314,138 @@ class TrueOutputTest(unittest.TestCase):
 def R_meet(a, b) -> bool:
     from aether.perception.eyes.rules import meet
     return meet(a, b) > 0
+
+
+def live(name: str):
+    """A live trial frame as the desk sees it: with the capture's focus."""
+    return build_scene(raw(name), FOCUS[name])
+
+
+class LiveTrialTest(unittest.TestCase):
+    """12-14 (live trial): the 9B on the G16, levels 1-5 of the desktop activity, did worse with these eyes than with
+    M39's OCR alone: an editor's lines read "|hazel" ... "|yogurt" and she typed the bars into the file; no text area
+    was said; select-all made regions and a phantom window; titles were OCR's; a typed edit was paired line by line
+    into nonsense. No rule names an app."""
+
+    WORDS = ["hazel", "timber", "noble", "nectar", "yogurt"]
+    SORTED = ["hazel", "nectar", "noble", "timber", "yogurt"]
+
+    def test_an_editors_lines_carry_no_frame_or_caret(self):
+        """Was `#10 text "|hazel"` ... and `"|koala plume eagle|"` with `outside any window: text "|"`: the monospaced
+        lattice, put back one cell, took the window's frame into every row, and the caret into its cell."""
+        for name, lines in (("live-words", self.WORDS), ("live-words-selected", self.WORDS),
+                            ("live-words-typed", self.SORTED), ("live-words-saved", self.SORTED),
+                            ("live-new-typed", ["timber walrus ivory", "koala plume eagle"])):
+            s = live(name)
+            self.assertEqual(texts(s, "text"), lines, name)
+            self.assertEqual([t for t, *_ in s.lines][-len(lines):], lines, f"{name}: M39's lines too")
+            view = render(s)
+            self.assertNotIn("|", view, name)
+            self.assertNotIn("outside any window", view, name)
+        for region in raw("live-words")["mono"] + raw("live-new-typed")["mono"]:
+            self.assertFalse([row for row in region["rows"] if row["c"][0]], "no cell holds the frame")
+
+    def test_a_caret_in_a_monospaced_row_is_blank_and_still_a_caret(self):
+        """The caret right after "eagle" stands in a cell of its own: blank in the row, found by the caret rule."""
+        data = raw("live-new-typed")
+        self.assertEqual(texts(build_scene({**data, "strokes": []}), "text")[-1], "koala plume eagle|",
+                         "without its stroke it is read as a character")
+        area = next(e for e in live("live-new-typed").elements if e.extra.get("textarea"))
+        self.assertEqual(area.extra["typing"], 'last line, after "koala plume eagle"')
+
+    def test_the_text_area_is_said_with_or_without_its_caret(self):
+        """Was no text area on any of these frames: a caret after a letter was never a stroke, one under the line
+        above's descender was a letter's stem, and a caret blinked off (or hidden by a selection) left none."""
+        typing = {"live-words-typed": 'last line, after "yogurt"', "live-words-saved": 'last line, after "yogurt"',
+                  "live-new-typed": 'last line, after "koala plume eagle"'}
+        for name, where in typing.items():
+            areas = [e for e in live(name).elements if e.extra.get("textarea")]
+            self.assertEqual([e.extra["typing"] for e in areas], [where], name)
+        s = live("live-words")
+        area = next(e for e in s.elements if e.extra.get("textarea"))
+        self.assertIn(f"#{area.id} text area (caret not seen)", render(s))
+        first = next(e for e in s.elements if e.text == "hazel")
+        self.assertEqual(area.id + 1, first.id, "said right before its first line")
+        self.assertTrue(holds(area.box, area.click) and area.click[0] > first.box[0], "clicked after its text")
+        # a dialog's body, a list, a calendar and a drawn window are no text area without a caret
+        for name in SCREENS + DRAWN:
+            self.assertNotIn("caret not seen", render(build_scene(raw(name), FOCUS.get(name, ""))), name)
+        for name in ("live-saveas", "live-saveas-typed"):
+            self.assertFalse([e for e in live(name).elements if e.extra.get("textarea")], name)
+
+    def test_selected_text_is_said_on_its_text_area(self):
+        """Was `#4 region white (middle)`, `#11 region blue (top)` and, in the trial, `new window "lamber amber"`:
+        the highlight made the client a scene area and a line or two of it a title bar. The highlighted words' boxes
+        began 8-24 px right of their first letter (it joined the highlight's edge)."""
+        s = live("live-words-selected")
+        self.assertFalse(kinds(s, "region"))
+        self.assertEqual(len(kinds(s, "window")), 1)
+        self.assertIn("text area (all selected: typing replaces it)", render(s))
+        self.assertEqual(texts(s, "text"), self.WORDS)
+        starts = [b[0] for t, b in s.words if t in self.WORDS]
+        self.assertEqual(len(starts), 5)
+        self.assertTrue(all(195 <= x <= 197 for x in starts), starts)
+        # two lines of it: what is selected is said, and it is still no window
+        data = json.loads(json.dumps(raw("live-words-selected")))
+        band = next(f for f in data["flats"] if f["fill"] == [53, 132, 228])
+        band.update(y=196, h=34)
+        s = build_scene(data, FOCUS["live-words-selected"])
+        self.assertIn('text area (selected "timber / noble": typing replaces it)', render(s))
+        self.assertEqual(len(kinds(s, "window")), 1)
+
+    def test_a_title_bar_holds_one_row_of_text(self):
+        from aether.perception.eyes.rules import title_bars
+        flats = [{"x": 10, "y": 100, "w": 300, "h": 34, "fill": [53, 132, 228]}]
+        outline = [(10, 98, 300, 200)]
+        one = [{"box": (20, 110, 60, 11), "text": "Notes"}]
+        two = [{"box": (12, 101, 40, 11), "text": "lamber"}, {"box": (12, 118, 40, 11), "text": "amber"}]
+        self.assertEqual(len(title_bars(flats, one, outline)), 1)
+        self.assertEqual(title_bars(flats, two, outline), [])
+
+    def test_titles_come_from_the_focus(self):
+        """Was `window "*/sv/world/desk/words-577.txt - Mousepad"` (not focused, so the prompt said the title twice)
+        and `window "Save As 0 x"`: a title had to hold the focus whole, and the window buttons were read into it."""
+        for name in ("live-words-typed", "live-saveas", "live-saveas-typed", "live-new-typed"):
+            windows = kinds(live(name), "window")
+            self.assertEqual([(w.text, w.state) for w in windows], [(FOCUS[name], ("focused",))], name)
+        s = build_scene(raw("LO"), "notes.txt - Editors")   # one window like it: that one
+        self.assertEqual(sorted((w.text, w.state) for w in kinds(s, "window")),
+                         [("Calculator", ()), ("notes.txt - Editors", ("focused",))])
+        s = build_scene(raw("LO"), "Terminal")              # none like it: none focused, titles kept
+        self.assertEqual(sorted((w.text, w.state) for w in kinds(s, "window")),
+                         [("Calculator", ()), ("notes.txt - Editor", ())])
+
+    def test_an_edit_is_said_whole_and_a_title_once(self):
+        """Was `"hazel" now reads "[nectarl"; gone: whi...` and `window now "*/sv/world/..."` then `window
+        "*/srv/world/..." in front`: lines paired one by one, nearest first, and the OCR title beside the exact one."""
+        self.assertEqual(change("live-words", "live-words-selected", focus=True).summary, "all text selected")
+        self.assertEqual(change("live-words-selected", "live-words-typed", focus=True).summary,
+                         'text now: "hazel / nectar / noble / timber / yogurt"; '
+                         'window now "*/srv/world/desk/words-577.txt - Mousepad"')
+        self.assertEqual(change("live-words-typed", "live-words-saved", focus=True).summary,
+                         'window now "/srv/world/desk/words-577.txt - Mousepad"')
+        self.assertTrue(change("live-new-typed", "live-saveas", focus=True).summary.startswith(
+            'new window "Save As": field "Name:" (focused, empty)'))
+
+    def test_edits_by_kind(self):
+        """One line replaced, lines added (a terminal's output), lines taken away; carets read into a line are no
+        edit; another document in the same place (a new tab) or a menu over the text is no edit of hers."""
+        def screen(title, lines, focus=None):
+            things = [Element("window", title, ("focused",), (0, 0, 400, 300)),
+                      Element("field", "", (), (0, 30, 400, 270), extra={"textarea": True})]
+            things += [Element("text", t, (), (4, 34 + 18 * k, 80, 12)) for k, t in enumerate(lines)]
+            for k, e in enumerate(things):
+                e.id = k
+            return Scene(1, focus or title, 400, 300, things, [])
+
+        def said(a, b, title="a.txt", after="a.txt"):
+            return compare(screen(title, a), screen(after, b), [(0, 30, 400, 270)]).summary
+
+        self.assertEqual(said(["one", "two"], ["one", "twice"]), '"two" now reads "twice"')
+        self.assertEqual(said(["$ ls"], ["$ ls", "a b", "$"]), 'text added: "a b / $"')
+        self.assertEqual(said(["one", "two", "three"], ["one"]), 'text removed: "two / three"')
+        self.assertEqual(said(["one", "two"], ["two", "one"]), 'text now: "two / one"')
+        self.assertNotIn("reads", said(["one", "two|"], ["|one", "two"]))
+        self.assertEqual(said(["one"], ["one", "two"], "a.txt", "*a.txt"),
+                         'text added: "two"; window now "*a.txt"')
+        self.assertNotIn("text", said(["one"], ["two"], "a.txt", "b.txt"))

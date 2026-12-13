@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 from . import mono
 from . import rules as R
@@ -42,6 +43,7 @@ STROKES = "lI|1!"   # the letters OCR makes of a caret (12-13, field test)
 AMBIGUOUS_KEYS = ("1", "I", "L", "|", "0", "O")   # a shortcut's keys OCR swaps (12-14, review)
 THIN_KEYS = ("1", "I", "L", "|")
 COLOURFUL = "colourful picture"   # 12-14 (field test): the look-word of a picture in several colours
+SAME_TITLE = 0.8   # 12-14 (live trial): a title bar's OCR this like the capture's focus is that window's title
 
 
 @dataclass
@@ -195,6 +197,7 @@ class _Builder:
         self.marks: dict[int, Element] = {}   # a tab's close or unsaved mark (id of its pool item) -> the tab
         self.grid: Grid | None = None
         self.areas: list[Box] = []      # where the scene pass runs (scene_areas)
+        self.selections: list[dict] = []   # selected text's highlights (find_selections; 12-14, live trial)
 
     # --- reading ---
 
@@ -409,17 +412,74 @@ class _Builder:
             if self.junk(g):
                 self.used.add(id(g))
         outlines = [box(e) for e in self.edges] + [b["box"] for b in self.boxes] + self.rects
-        for w in R.title_bars(self.flats, self.free_groups(), outlines):
+        # 12-14 (live trial): selected text's highlight is no title bar (a line or two of it at the top of a text
+        # view read as `new window "lamber amber"`)
+        chosen = {id(sel["flat"]) for sel in self.selections}
+        for w in R.title_bars([f for f in self.flats if id(f) not in chosen], self.free_groups(), outlines):
             for g in w["groups"]:
                 self.used.add(id(g))
             el = self.add("window", w["title"], (), w["box"], bar=w["bar"])
-            if self.focus and self._same_title(w["title"]):
-                el.state = ("focused",)
             self.windows.append({"box": w["box"], "bar": w["bar"], "element": el})
+        self.focus_window()
 
-    def _same_title(self, title: str) -> bool:
+    def focus_window(self) -> None:
+        """The window the capture's focus names is focused, and takes that title: OCR misreads a title ("*/sv/world"
+        for "*/srv/world") and reads the window's buttons into it ("Save As 0 x"), and the focus string is exact.
+        12-14 (live trial): a title had to hold the focus whole, so a misread one was not the focused window, the
+        prompt said the title twice (the OCR one and the exact one), and a saved file's change report named the
+        window twice. Every title holding the focus whole is focused (as before); else the one title most like it
+        (``SAME_TITLE`` on the text squashed), when no other is as like it."""
+        if not self.focus:
+            return
+        scores = [(self._title_score(w["element"].text), w["element"]) for w in self.windows]
+        whole = [el for score, el in scores if score >= 1.0]
+        if not whole:
+            ranked = sorted(scores, key=lambda s: -s[0])
+            if ranked and ranked[0][0] >= SAME_TITLE and (len(ranked) == 1 or ranked[1][0] < ranked[0][0] - 0.05):
+                whole = [ranked[0][1]]
+        for el in whole:
+            el.state = ("focused",)
+            if len(whole) == 1:
+                el.text = clean(self.focus)
+
+    def _title_score(self, title: str) -> float:
         squash = lambda s: "".join(s.split()).casefold()  # noqa: E731
-        return squash(title) == squash(self.focus) or squash(self.focus) in squash(title)
+        a, f = squash(title), squash(self.focus)
+        if not a or not f:
+            return 0.0
+        if f in a:
+            return 1.0
+        return SequenceMatcher(None, a, f, autojunk=False).ratio()
+
+    # --- selected text ---
+
+    def find_selections(self) -> None:
+        """12-14 (live trial): selected text. After select-all, an editor's text lay on a blue fill: the fill made its
+        window's client a scene area (`region blue (top)`, `region white (middle)`), a line or two of it at the top
+        of the text view passed for a title bar (`new window "lamber amber"`), and nothing said the text was
+        selected. A highlight is a colourful fill inside a plain area (the text view) with text starting right at
+        its left edge (selected text begins where its highlight does; a title, a button's label or a list row's text
+        after its icon stand off from their fill's edge), one or more line heights tall, and not the window's
+        title. It makes no window, area or region; its text area says what is selected (``find_text_areas``)."""
+        plain = [f for f in self.flats if f["w"] >= 150 and f["h"] >= 60 and R.chroma(f["fill"]) <= 30]
+        for f in self.flats:
+            fb = box(f)
+            if R.chroma(f["fill"]) <= 30 or fb[2] < 8 or fb[3] < 8:
+                continue
+            holders = [g for g in plain if inside(fb, box(g), 3) and R.area(box(g)) > R.area(fb)]
+            if not holders:
+                continue
+            texts = [g for g in self.groups if holds(fb, centre(g["box"]))]
+            if not texts or not -2 <= min(g["box"][0] for g in texts) - fb[0] <= 6:
+                continue
+            rows = order_rows([((g["box"][1], R.bottom(g["box"])), g["box"][0], g) for g in texts])
+            tall = statistics.median(g["h"] for g in texts)
+            if fb[3] > (len(rows) + 1) * 2.2 * tall:
+                continue   # a coloured panel with a few words in it, not lines of selected text
+            if self.focus and any(self._title_score(g["text"]) >= SAME_TITLE for g in texts):
+                continue
+            holder = min(holders, key=lambda g: R.area(box(g)))
+            self.selections.append({"box": fb, "flat": f, "holder": box(holder), "groups": texts})
 
     # --- menus and lists ---
 
@@ -980,6 +1040,63 @@ class _Builder:
                 continue
             el = self.add("field", "", (), ab, textarea=True, caret=cb, typing=self.typing_at(cb, ab), label=cb)
             el.extra["point"] = point   # clicked at the caret, so a click never moves it
+            selected = self.selected_in(ab)
+            if selected:
+                el.extra["selected"] = selected
+
+    def find_still_text_areas(self) -> None:
+        """12-14 (live trial): a text area whose caret is not in this frame. A caret blinks, and it is hidden while
+        text is selected: on the frames of an editor with its words in view (blink off) and with all of them
+        selected, no text area was said at all. A plain area holding selected text is one (its highlight says so);
+        so is the focused window's main plain area when it holds only text, set at its top left as a text view's
+        lines are, and nothing to click (a dialog's body holds its buttons, a list its items). Said with what is
+        selected, else "caret not seen"; clicked just after its last text (where the caret goes)."""
+        done = [e.box for e in self.elements if e.extra.get("textarea")]
+        focused = [w["box"] for w in self.windows if "focused" in w["element"].state]
+        plain = [f for f in self.flats if f["w"] >= 150 and f["h"] >= 60 and R.chroma(f["fill"]) <= 30]
+        seen: list[Box] = []
+        for f in sorted(plain, key=lambda f: -f["area"]):
+            ab = box(f)
+            if any(R.iou(ab, d) >= 0.8 or inside(ab, d, 2) or inside(d, ab, 2) for d in done + seen):
+                continue
+            point = centre(ab)
+            if any(holds(p, point) for p in self.panels) or (self.grid is not None and holds(self.grid.box, point)) \
+                    or self.in_scene(point):
+                continue
+            mine = [e for e in self.elements if holds(ab, centre(e.box)) and e.kind not in HEADERS]
+            texts = [e for e in mine if e.kind == "text"]
+            if not texts or len(texts) != len(mine):
+                continue
+            selected = self.selected_in(ab)
+            if not selected:
+                window = next((w for w in focused if inside(ab, w, 2)), None)
+                first = min(texts, key=lambda e: (e.box[1], e.box[0]))
+                tall = statistics.median(e.box[3] for e in texts)
+                if window is None or R.area(ab) < 0.3 * R.area(window) \
+                        or min(e.box[0] for e in texts) - ab[0] > 12 or first.box[1] - ab[1] > 2 * tall + 4:
+                    continue
+            last = max(texts, key=lambda e: (R.bottom(e.box), e.box[0]))
+            el = self.add("field", "", (), ab, textarea=True, typing="", label=(ab[0], ab[1], 1, 1))
+            el.extra["selected" if selected else "unseen"] = selected or True
+            el.extra["point"] = (min(right(last.box) + 3, right(ab) - 2), centre(last.box)[1])
+            seen.append(ab)
+
+    def selected_in(self, ab: Box) -> str:
+        """What of the area's text is selected: "all", the selected words (a line's joined by spaces, lines by
+        " / "), or "" for none."""
+        bands = [sel["box"] for sel in self.selections if inside(sel["box"], ab, 3)]
+        if not bands:
+            return ""
+        groups = [g for g in self.groups if holds(ab, centre(g["box"]))]
+        lines, every = [], True
+        for g in sorted(groups, key=lambda g: (g["box"][1], g["box"][0])):
+            words = [w["t"] for w in g["words"] if any(holds(b, centre(w["box"])) for b in bands)]
+            every = every and len(words) == len(g["words"])
+            if words:
+                lines.append(" ".join(words))
+        if not lines:
+            return ""
+        return "all" if every else " / ".join(lines)
 
     def typing_at(self, cb: Box, ab: Box) -> str:
         """Where the caret is among the text of its area, by the rows she reads them in (order.py): "first line,
@@ -1018,7 +1135,9 @@ class _Builder:
             client = (wb[0], R.bottom(bar), wb[2], R.bottom(wb) - R.bottom(bar))
             if client[3] <= 0 or any(R.meet(client, a) for a in areas):
                 continue
-            big = [f for f in self.flats if inside(box(f), client, 2) and f["area"] >= 0.015 * self.W * self.H]
+            chosen = {id(sel["flat"]) for sel in self.selections}   # 12-14 (live trial): selected text is no map
+            big = [f for f in self.flats if inside(box(f), client, 2) and f["area"] >= 0.015 * self.W * self.H
+                   and id(f) not in chosen]
             if sum(f["area"] for f in big if R.saturated(f["fill"])) >= 0.15 * R.area(client):
                 areas.append(client)
         return areas
@@ -1134,8 +1253,9 @@ class _Builder:
         if not objects and self.grid is None and all(a == self.screen for a in self.areas):
             return
         regions: dict[str, list[dict]] = {}
+        chosen = {id(sel["flat"]) for sel in self.selections}
         for i, f in enumerate(self.flats):
-            if i in members or f["area"] < 0.015 * self.W * self.H:
+            if i in members or f["area"] < 0.015 * self.W * self.H or id(f) in chosen:
                 continue
             if not any(inside(box(f), a, 2) for a in self.areas):
                 continue
@@ -1517,6 +1637,7 @@ def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame
     raw = mono.apply(raw)   # 12-14 (field test, terminals): monospaced regions read from their cells
     b = _Builder(raw, focus, vocab)
     b.read()
+    b.find_selections()   # 12-14 (live trial): before the windows, so a highlight is never a title bar
     b.find_windows()
     b.grid = find_grid(b.flats)   # 12-13 (review): before the controls, so a board's cells are never buttons
     b.find_stacks()
@@ -1531,6 +1652,7 @@ def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame
     b.widen_rows()
     b.find_text()
     b.find_text_areas()
+    b.find_still_text_areas()
     if b.areas:
         b.find_scene()
         b.neighbours()

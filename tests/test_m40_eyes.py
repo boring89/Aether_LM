@@ -19,7 +19,10 @@ from aether.perception.eyes.scene import build_scene
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm",
-           "mousepad-quit-top")   # 12-14 (field test): the quit dialog's top 320 px: the window behind it, inactive
+           "mousepad-quit-top",   # 12-14 (field test): the quit dialog's top 320 px: the window behind it, inactive
+           # 12-14 (live trial): the frames of the 9B's live trial on the G16
+           "live-words", "live-words-selected", "live-words-typed", "live-words-saved", "live-new-typed",
+           "live-saveas", "live-saveas-typed")
 DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2", "P3", "P3b",
          "P4", "P1", "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD")
 
@@ -115,6 +118,28 @@ class HelperTest(unittest.TestCase):
         self.assertEqual((len(dense["rows"]), dense["p"]), (37, 9))
         self.assertGreater(len(dense["glyphs"]), 160)
         self.assertTrue(dense["lines"], "its second reading")
+
+    def test_text_cells_carets_and_selected_words(self):
+        """12-14 (live trial), fresh from the helper: no monospaced cell takes ink outside the text's own box (the
+        window's frame beside an editor's lines, the light edge above selected text); a caret right after a letter,
+        under the line above's descender, is a stroke whose neighbours stay inside its height; selected words' boxes
+        start at their first letter, not past the letters that joined the highlight's edge."""
+        for name in ("live-words", "live-new-typed"):   # the first cell, put back a pitch, holds the frame's column
+            for region in self.parsed[name]["mono"]:
+                self.assertLess(region["x0"], region["x"])
+                self.assertFalse([row for row in region["rows"] if row["c"][0]], name)
+        selected = self.parsed["live-words-selected"]["mono"][0]
+        self.assertGreaterEqual(selected["rows"][0]["y"] + selected["lh"], selected["y"], "rows start at the text")
+        glyphs = {g["id"]: g for g in selected["glyphs"]}
+        self.assertFalse([g for g in glyphs.values() if g["b"][1] == 0 and g["b"][3] >= 15], "no edge in a cell")
+        caret = [s for s in self.parsed["live-new-typed"]["strokes"] if s[0] == 331]
+        self.assertEqual(len(caret), 1)
+        x, y, w, h, top, low = caret[0]
+        self.assertTrue(top > y and low < y + h - 1, caret)
+        self.assertTrue([s for s in self.parsed["live-words-typed"]["strokes"] if s[0] == 243])
+        starts = {wd["t"]: wd["x"] for line in self.parsed["live-words-selected"]["lines"] for wd in line["words"]}
+        for word in ("hazel", "timber", "noble", "nectar", "yogurt"):
+            self.assertLessEqual(starts[word], 197, word)
 
     def test_a_crop_is_128_on_its_long_side(self):
         crop = self.kit.crop(fixture("mousepad").read_bytes(), (784, 135, 12, 12))

@@ -203,6 +203,105 @@
    48
   ]
  },
+ "live-new-typed>live-saveas": {
+  "boxes": [
+   [
+    0,
+    0,
+    1024,
+    768,
+    506737
+   ]
+  ],
+  "frac": 0.6443,
+  "held": 0.023,
+  "pane": null,
+  "resized": false,
+  "same": 0.007,
+  "shift": null
+ },
+ "live-saveas>live-saveas-typed": {
+  "boxes": [
+   [
+    932,
+    735,
+    84,
+    23,
+    1394
+   ],
+   [
+    75,
+    38,
+    191,
+    17,
+    950
+   ]
+  ],
+  "frac": 0.003,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.233,
+  "shift": null
+ },
+ "live-words-selected>live-words-typed": {
+  "boxes": [
+   [
+    195,
+    179,
+    633,
+    85,
+    53790
+   ],
+   [
+    375,
+    136,
+    273,
+    11,
+    1812
+   ]
+  ],
+  "frac": 0.0707,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.694,
+  "shift": null
+ },
+ "live-words-typed>live-words-saved": {
+  "boxes": [
+   [
+    375,
+    136,
+    273,
+    11,
+    1812
+   ]
+  ],
+  "frac": 0.0023,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.679,
+  "shift": null
+ },
+ "live-words>live-words-selected": {
+  "boxes": [
+   [
+    195,
+    179,
+    633,
+    85,
+    53805
+   ]
+  ],
+  "frac": 0.0684,
+  "held": 0.001,
+  "pane": null,
+  "resized": false,
+  "same": 0.77,
+  "shift": null
+ },
  "mousepad-edit-menu>mousepad": {
   "boxes": [
    [

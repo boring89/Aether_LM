@@ -36,7 +36,10 @@ PAIRS = (("mousepad", "mousepad-file-menu"), ("mousepad", "mousepad"), ("mousepa
          # 12-14 (review): a dialog that closes as a new, smaller one opens where it was
          ("DC1", "DC2"),
          # 12-14 (field test): an editor partly under a calculator, then in full; the quit dialog and back
-         ("LO", "OC"), ("mousepad-new-tab", "mousepad-quit-dialog"), ("mousepad-quit-dialog", "mousepad-new-tab"))
+         ("LO", "OC"), ("mousepad-new-tab", "mousepad-quit-dialog"), ("mousepad-quit-dialog", "mousepad-new-tab"),
+         # 12-14 (live trial): select all, type the sorted words, save; a new document saved as
+         ("live-words", "live-words-selected"), ("live-words-selected", "live-words-typed"),
+         ("live-words-typed", "live-words-saved"), ("live-new-typed", "live-saveas"), ("live-saveas", "live-saveas-typed"))
 
 
 def frames() -> dict[str, Path]:

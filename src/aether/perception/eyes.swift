@@ -692,12 +692,14 @@ func recognise(_ image: CGImage, _ languages: [String], _ w: Int, _ h: Int, corr
 func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
     let b = word.box
     var t = Box()
+    var lost = false   // a blob of the word too large to be a glyph: its letters joined an outline
     for blob in bs {
         let cx = Double(blob.box.x0 + blob.box.x1 + 1) / 2, cy = Double(blob.box.y0 + blob.box.y1 + 1) / 2
-        if !b.contains(cx, cy) || blob.box.h * 10 > b.h * 13 || blob.box.w > b.w + 4 { continue }
+        let large = blob.box.h * 10 > b.h * 13 || blob.box.w > b.w + 4
+        if large && blob.box.x0 <= b.x1 && blob.box.x1 >= b.x0 && blob.box.y0 <= b.y1 && blob.box.y1 >= b.y0 { lost = true }
+        if !b.contains(cx, cy) || large { continue }
         t.add(blob.box.x0, blob.box.y0); t.add(blob.box.x1, blob.box.y1)
     }
-    if t.x1 >= 0 { word.box = t }
     var counts = [Int: Int]()
     for y in b.y0...b.y1 {
         for x in b.x0...b.x1 {
@@ -705,8 +707,54 @@ func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
             counts[(r >> 4) << 8 | (g >> 4) << 4 | (bb >> 4), default: 0] += 1
         }
     }
-    guard let mode = counts.max(by: { $0.value < $1.value })?.key else { return }
+    guard let mode = counts.max(by: { $0.value < $1.value })?.key else { if t.x1 >= 0 { word.box = t }; return }
     let ml = luma((mode >> 8 & 15) * 16 + 8, (mode >> 4 & 15) * 16 + 8, (mode & 15) * 16 + 8)
+    // 12-14 (live trial): selected text's first letters join the selection's edge (one outline, too large to be a
+    // glyph), so the box began at the third letter ("hazel" 8 px right, "yogurt" 24). Then the box grows back over
+    // the columns of ink in Vision's box, up to 2 blank columns apart, stopping at a column inked from above the
+    // letters to below them (the selection's or a field's edge: no letter)
+    if lost && t.x1 >= 0 {
+        func column(_ x: Int) -> (Bool, Bool) {
+            var any = false, all = true
+            for y in max(0, t.y0 - 2)...min(bm.h - 1, t.y1 + 2) {
+                let (r, g, bb) = bm.rgb(y * bm.w + x)
+                let on = abs(luma(r, g, bb) - ml) >= 60
+                if on && y >= t.y0 && y <= t.y1 { any = true }
+                if !on { all = false }
+            }
+            return (any, all)
+        }
+        for dir in [-1, 1] {
+            var x = dir < 0 ? t.x0 - 1 : t.x1 + 1, blank = 0
+            while x >= b.x0 && x <= b.x1 {
+                let (any, all) = column(x)
+                if all { break }
+                if any {
+                    if dir < 0 { t.x0 = x } else { t.x1 = x }
+                    blank = 0
+                } else {
+                    blank += 1
+                    if blank > 2 { break }
+                }
+                x += dir
+            }
+        }
+        // and up and down over rows of ink next to it (a "g"'s tail in the edge's outline), not across all of it
+        for dir in [-1, 1] {
+            var y = dir < 0 ? t.y0 - 1 : t.y1 + 1
+            while y >= b.y0 && y <= b.y1 {
+                var n = 0
+                for x in t.x0...t.x1 {
+                    let (r, g, bb) = bm.rgb(y * bm.w + x)
+                    if abs(luma(r, g, bb) - ml) >= 60 { n += 1 }
+                }
+                if n == 0 || n == t.w { break }
+                if dir < 0 { t.y0 = y } else { t.y1 = y }
+                y += dir
+            }
+        }
+    }
+    if t.x1 >= 0 { word.box = t }
     var far = 0
     let tb = word.box
     for y in tb.y0...tb.y1 {
@@ -722,9 +770,11 @@ func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
 // edge of the frame when it touches a rule (Mousepad's caret sits right under the menu bar's line), and OCR reads it
 // as a letter ("lapple 12"), so neither the edges nor the words show it. A stroke: 8-48 px of pixels >= 100 in luma
 // from the area's fill, 1-2 px wide, with nothing beside its two ends and nothing just above or below it. Each comes
-// with the extent of the ink beside it (12 px either way, 2 px above to 2 px below it, inside the area, so not the
+// with the extent of the ink beside it (12 px either way, along its own rows, inside the area, so not the
 // window's frame; -1 with none): Python tells a caret (alone, or reaching above and below the letters beside it)
-// from a letter's stem (l, I, 1), which stops at the baseline or the x-height of its neighbours.
+// from a letter's stem (l, I, 1), which stops at the baseline or the x-height of its neighbours. 12-14 (live
+// trial): the extent took 2 px above and below too, and a caret as tall as the line pitch met the descender of the
+// line above ("ivory" over "eagle|") and was taken for a stem.
 // Out: [x, y, w, h, top, bottom], at most 40.
 func strokes(_ bm: Bitmap, _ lab: Labels, _ rs: [Region]) -> [[Int]] {
     var out: [[Int]] = []
@@ -746,20 +796,23 @@ func strokes(_ bm: Bitmap, _ lab: Labels, _ rs: [Region]) -> [[Int]] {
                 let t = y, bo = e
                 y = e + 1
                 let len = bo - t + 1
-                // in this area: the pixel two to its left is the area's own (its fill, not an edge)
-                if len < 8 || len > 48 || ink(x - 1, (t + bo) / 2) || lab.labels[(t + bo) / 2 * bm.w + x - 2] != mine {
-                    continue
-                }
+                if len < 8 || len > 48 || ink(x - 1, (t + bo) / 2) { continue }
                 // 1 or 2 columns wide: the next column inked along most of it, then a clean one
                 var xe = x
                 if (t...bo).filter({ ink(x + 1, $0) }).count * 5 >= len * 4 { xe = x + 1 }
+                // in this area: the pixel two to its left is the area's own (its fill, not an edge). 12-14 (live
+                // trial): on its middle row only, a caret right after a letter ("eagle|") was never one, as that
+                // pixel was the letter's ink; so on its top or bottom quarter row too, where letters seldom reach
+                if ![(t + bo) / 2, t + len / 4, bo - len / 4].contains(where: { lab.labels[$0 * bm.w + x - 2] == mine }) {
+                    continue
+                }
                 if (t...bo).contains(where: { ink(xe + 1, $0) && ink(x - 1, $0) }) { continue }
                 let bare = !ink(x - 1, t) && !ink(xe + 1, t) && !ink(x - 1, bo) && !ink(xe + 1, bo)
                     && !(x...xe).contains(where: { ink($0, t - 1) || ink($0, bo + 1) })
                 if !bare { continue }
                 var top = Int.max, bottom = -1
                 for xx in max(b.x0, x - 12)...min(b.x1, xe + 12) where xx < x - 1 || xx > xe + 1 {
-                    for yy in max(b.y0, t - 2)...min(b.y1, bo + 2) where ink(xx, yy) {
+                    for yy in max(b.y0, t)...min(b.y1, bo) where ink(xx, yy) {
                         top = min(top, yy); bottom = max(bottom, yy)
                     }
                 }
@@ -1318,6 +1371,12 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [
     let rows = Int(ceil((Double(b.y1 + 1) - y0) / L))
     if cols < 1 || rows < 1 || cols * rows > 8000 { return nil }
     let cw = Int(ceil(p)) + 1, ch = Int(ceil(L)) + 1
+    // 12-14 (live trial): a cell takes ink only within the region's box (a pixel either side). The first cell is
+    // put back one pitch to hold the leftmost ink, and there it took a window's frame and a text view's border
+    // beside the text: one class on every row, read "|", so an editor's lines read "|hazel" ... "|yogurt" and
+    // she typed the bars back into the file; and the first row of selected text took the light edge above the
+    // selection. Ink outside the text's own columns and rows is never its characters
+    let inkLo = b.x0 - 1, inkHi = b.x1 + 1, inkTop = b.y0, inkLow = b.y1
     var classes: [Glyph] = []
     var dense = false
     var exact = [[UInt8]: Int]()
@@ -1333,7 +1392,8 @@ func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ f: MonoFit, _ refs: () -> [
             var ink = 0
             var gb = Box()
             if ya < yb && xa < xb {
-                for y in ya..<yb { for x in xa..<xb where isInk(bm, model, x, y) {
+                for y in ya..<yb { for x in xa..<xb where x >= inkLo && x <= inkHi && y >= inkTop && y <= inkLow
+                                                && isInk(bm, model, x, y) {
                     mask[(y - ya) * cw + (x - xa)] = 1; ink += 1; gb.add(x - xa, y - ya)
                 } }
             }
