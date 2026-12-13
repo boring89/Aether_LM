@@ -14,6 +14,7 @@ where they fail.
 
 from __future__ import annotations
 
+import re
 import statistics
 from dataclasses import dataclass, field
 
@@ -24,6 +25,7 @@ from .look import look
 from .order import band, reading_order, spot
 from .order import rows as order_rows
 from .rules import Box, box, centre, holds, inside, join, right
+from .vocab import alike, shape_of, spot_of
 
 # 12-13 (field test): slider, bar (a level: progress, health) and scrollbar; the states menu (a menu bar's opener)
 # and open (the opener of the menu open now)
@@ -35,6 +37,8 @@ HEADERS = ("window", "menu", "grid")   # shown, but not numbered: nothing to cli
 MAX_ELEMENTS = 60
 MAX_TEXT = 100   # 12-13 (review): as M39's lines (vm/desktop.MAX_LINE), so a terminal's line is not cut shorter
 MAX_CELLS = 3    # a list row's other cells said with its item (12-13, field test)
+CONTENT = re.compile(r"[0-9./\\@:~_]")   # 12-14: a file's or a datum's name, not an interface word
+WIDE_ROW = 0.5   # 12-14: a row across half its window or more is the window's content (a sidebar is narrow)
 STROKES = "lI|1!"   # the letters OCR makes of a caret (12-13, field test)
 
 
@@ -635,7 +639,7 @@ class _Builder:
                 x1 = heads[i + 1]["box"][0] - pad if i + 1 < len(heads) else right(t)
                 cell = (x0, int(cy - half), x1 - x0, int(2 * half))
                 self.used.add(id(g))
-                el = self.add("text", g["text"], (), cell, label=g["box"], header=True)
+                el = self.add("text", g["text"], (), cell, label=g["box"], header=True, table=t)
                 el.ink = g["ink"]
                 for p in self.free_pool():
                     if holds(cell, centre(box(p))) and p["w"] <= 14 and p["h"] <= 14:
@@ -658,6 +662,7 @@ class _Builder:
             x0, x1 = max(left) + 1, min(right_)
             h = e.box[3] + 9
             e.box = (x0, int(cy - h / 2), x1 - x0, h)
+            e.extra["row"] = True
             self.fold_cells(e)
 
     def fold_cells(self, e: Element) -> None:
@@ -899,7 +904,8 @@ class _Builder:
                     target.kind = "item"
                 holder = Element("icon", box=pb)
                 self.picture(holder, pb)
-                target.extra["icon"] = {"box": pb, "dh": holder.dh, "fp": holder.fp, "sd": holder.extra.get("sd", 0)}
+                target.extra["icon"] = {"box": pb, "dh": holder.dh, "fp": holder.fp, "sd": holder.extra.get("sd", 0),
+                                        "shape": shape_of(holder.extra.get("cand"))}
                 continue
             if self.in_scene(pc):
                 continue   # left for the scene pass
@@ -1061,8 +1067,9 @@ class _Builder:
         dialog = min(dialogs, key=lambda w: R.area(w["box"]))["element"] if dialogs else None
         top = self.panels[-1] if self.panels else (dialog.box if dialog is not None else None)
         for e in self.elements:
-            holder = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
-                           if inside(e.box, w["box"], 2) and e.kind != "window"), self.screen)
+            window = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
+                           if inside(e.box, w["box"], 2) and e.kind != "window"), None)
+            holder = window or self.screen
             # 12-13 (review): anything on the board is placed by its cell (a minesweeper's digits are text)
             if self.grid is not None and e.kind not in HEADERS and self.grid.cell(centre(e.box)):
                 e.at = self.grid.cell(centre(e.box))
@@ -1082,8 +1089,13 @@ class _Builder:
             if e.extra.get("point"):   # a slider's knob, a scrollbar's track past its thumb, the caret
                 e.click = tuple(round(v) for v in e.extra["point"])
             if e.kind in ("icon", "object") or (e.kind == "button" and not e.text):
+                # 12-14 (field test, vocabulary): its shape and its spot in its window's title bar, by which a
+                # greyed picture of a named one is known
+                e.extra["shape"] = shape_of(e.extra.get("cand"))
+                e.extra["spot"] = spot_of(e.box, window)
                 if e.dh and self.vocab is not None:
-                    found = self.vocab.match(e.dh, e.fp, sd=e.extra.get("sd", 99))
+                    found = self.vocab.match(e.dh, e.fp, sd=e.extra.get("sd", 99), shape=e.extra["shape"],
+                                             spot=e.extra["spot"])
                     if found:
                         e.name, e.guess = found
                 # 12-13 (field test): how it is drawn, said when no word names it ("icon ? x-mark")
@@ -1091,9 +1103,8 @@ class _Builder:
                     words = look(e.extra.get("cand"))
                     if words:
                         e.extra["look"] = words
-            icon = e.extra.get("icon")
-            if isinstance(icon, dict) and icon.get("dh") and self.vocab is not None and e.text:
-                self.vocab.saw_label(icon["dh"], icon.get("fp"), e.text, sd=icon.get("sd", 99))
+        if self.vocab is not None:
+            self.teach_labels()
 
         behind = self.behind(dialog)
         groups = self.reading_groups(behind)
@@ -1130,6 +1141,37 @@ class _Builder:
             e.parent = min(holders, key=lambda i: R.area(ordered[i].box)) + 1 if holders else 0
         self.more = len(keep) + len(rest) - n
         return ordered, top
+
+    def content(self, e: Element) -> bool:
+        """12-14 (field test, vocabulary): is this labelled row the window's content (a file, a datum) rather than
+        its interface? A row with other cells (a size, a time), under a table's headers, or across half its window
+        or more (the file list; a sidebar is narrow), or a label that reads as a name of data (digits, a dot, a
+        slash: "notes.txt", "2026-12-13")."""
+        label = e.extra.get("label")
+        point = centre(label) if isinstance(label, tuple) else centre(e.box)
+        if e.extra.get("cells") or CONTENT.search(e.text):
+            return True
+        if any(t.extra.get("header") and holds(t.extra.get("table") or (0, 0, 0, 0), point) for t in self.elements):
+            return True
+        window = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
+                       if holds(w["box"], point)), self.screen)
+        return bool(e.extra.get("row")) and e.box[2] >= WIDE_ROW * window[2]
+
+    def teach_labels(self) -> None:
+        """An icon folded into the label beside it teaches her vocabulary that word (the sidebar's house is
+        "home"). 12-14 (field test): only the stable interface teaches (a sidebar, a menu, a toolbar), never a
+        list's rows: the folder icon was learned as "desk", a file's name. And a picture that stands beside
+        different labels on one screen (the folders "desk", "games" and the sidebar's "world") names nothing: it
+        is a kind of thing, not one thing, and is kept apart as mixed."""
+        pairs = [(e, e.extra["icon"]) for e in self.elements
+                 if isinstance(e.extra.get("icon"), dict) and e.extra["icon"].get("dh") and e.text]
+        for e, icon in pairs:
+            labels = {f.text.lower() for f, other in pairs if other is icon or alike(icon, other)}
+            sd = icon.get("sd", 99)
+            if len(labels) > 1:
+                self.vocab.mark_mixed(icon["dh"], icon.get("fp"), sd)
+            elif not self.content(e):
+                self.vocab.saw_label(icon["dh"], icon.get("fp"), e.text, sd=sd, shape=icon.get("shape", ""))
 
     def behind(self, dialog: Element | None) -> set[int]:
         """12-13 (field test): with a dialog in front (the capture's focus, or no other window focused), what lies

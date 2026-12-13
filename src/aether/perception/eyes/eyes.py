@@ -125,14 +125,16 @@ class Eyes:
     def name(self, element: Element, word: str, png: bytes | None = None) -> bool:
         """Her own word for a thing (``NAME #n word``); ``png`` is the frame it was shown on."""
         fp = self._print(png, element.extra.get("pbox") or element.box, element.fp)
-        done = self.vocab.learn(word, element.dh, fp, "told", element.kind, element.extra.get("sd", 99))
+        done = self.vocab.learn(word, element.dh, fp, "told", element.kind, element.extra.get("sd", 99),
+                                shape=element.extra.get("shape", ""), spot=element.extra.get("spot"))
         self.vocab.save()
         return done
 
     def learn_effect(self, element: Element, effect: str | None, png: bytes | None = None) -> None:
         if effect and pictured(element) and not element.name:
             fp = self._print(png, element.extra.get("pbox") or element.box, element.fp)
-            self.vocab.learn_effect(element.dh, fp, effect, element.kind, element.extra.get("sd", 99))
+            self.vocab.learn_effect(element.dh, fp, effect, element.kind, element.extra.get("sd", 99),
+                                    shape=element.extra.get("shape", ""), spot=element.extra.get("spot"))
             self.vocab.save()
 
     def new_session(self) -> None:

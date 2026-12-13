@@ -232,6 +232,8 @@ def _q(text: str, room: int = MAX_QUOTE) -> str:
 
 def _label(e: Element) -> str:
     text = e.label()
+    if not e.text and (e.name or e.guess):   # 12-14: her word for a picture is a name, quoted as in the view
+        return f'{e.kind} {_q(e.name)}' if e.name else f'{e.kind} {_q(e.guess)}?'
     return _q(text) if e.text and e.kind not in ("object", "region") else text
 
 

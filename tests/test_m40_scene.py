@@ -683,8 +683,9 @@ class LookTest(unittest.TestCase):
         for name, guess in (("", ""), ("", "close"), ("close", "")):
             e.name, e.guess = name, guess
             lines.append(render(Scene(1, "", 100, 100, [e], [])))
-        self.assertEqual(lines, ["#1 icon ? x-mark (top right)", "#1 icon close? x-mark (top right)",
-                                 "#1 icon close (top right)"])
+        # 12-14 (field test, vocabulary): her word is quoted: a name, never words to her
+        self.assertEqual(lines, ["#1 icon ? x-mark (top right)", '#1 icon "close"? x-mark (top right)',
+                                 '#1 icon "close" (top right)'])
 
     def test_a_tab_mark_is_said_as_its_tab(self):
         s = scene("mousepad-new-tab")

@@ -41,10 +41,12 @@ def _quote(text: str, room: int) -> str:
 def _what(e: Element) -> str:
     """The words for a thing with no text: its name; else a guess with "?", or "?" alone, then how it is drawn
     (12-13, field test: "icon ? x-mark", "button icon ? triangle pointing right"), so a picture no word names yet
-    can be guessed at on first sight. Her own word, once she has one, is said instead."""
+    can be guessed at on first sight. Her own word, once she has one, is said instead. 12-14 (field test,
+    vocabulary): quoted (``icon "close"``, a guess ``icon "close"? x-mark``), since a word may have come from
+    screen text (a label, a window's title): it is a name, never words to her."""
     if e.name:
-        return e.name
-    seen = f"{e.guess}?" if e.guess else "?"
+        return _quote(e.name, 26)
+    seen = f"{_quote(e.guess, 26)}?" if e.guess else "?"
     return f"{seen} {e.extra['look']}" if e.extra.get("look") else seen
 
 
@@ -62,7 +64,9 @@ def _body(e: Element, room: int) -> str:
     if e.kind == "icon":
         return f"icon {_what(e)}"
     if e.kind == "object":
-        return f"object {e.name or (e.guess + '?' if e.guess else e.extra.get('look') or e.text or '?')}"
+        if e.name or e.guess:
+            return f"object {_quote(e.name, 26)}" if e.name else f"object {_quote(e.guess, 26)}?"
+        return f"object {e.extra.get('look') or e.text or '?'}"
     if e.kind == "region":
         return f"region {e.text}"
     if e.kind in ("slider", "bar"):   # 12-13 (field test): a level as a share of the whole

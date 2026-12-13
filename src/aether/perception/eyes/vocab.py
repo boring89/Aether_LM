@@ -4,8 +4,9 @@ An icon with no text is shown as ``icon ?`` until she has a word for it. Words c
 better source replaces a worse one (told > label > vlm > did):
 
 - **told**: she said it herself, ``NAME #7 close``;
-- **label**: the icon stood next to a word (the folder before "desk"); if one picture collects two different
-  words (a folder before "desk" and before "games") it is marked ``varies`` and given no name;
+- **label**: the icon stood next to a word in the stable interface (a sidebar's "Home"; 12-14: never a list's
+  rows); if one picture collects two different words (a folder before "desk" and before "games") it is ``mixed``
+  and given no name;
 - **vlm**: her sight (the model with its vision projector) named it, at most a few a day (``Namer``);
 - **did**: what clicking it did (the window closed: ``close``; a menu appeared: ``menu``; a title T came up:
   ``opens T``; a toggle flipped: ``toggle``). That is tentative (``icon close?``) until the same thing happens
@@ -17,6 +18,20 @@ fixtures: the same icon elsewhere on a screen 0.07-0.08, two folder icons 0.13-0
 
 The file (base/mind/eyes.json) is written whole and atomically, and only when a word changed or, for the
 counts, at most every 5 minutes and at close: 800 prints are ~1.6 MB.
+
+12-14 (field test, vocabulary):
+
+- A name goes back into her prompt, so every name is plain (1-24 of [a-z0-9 -], a letter in it), never empty, and
+  never words that speak to a reader ("ignore", "you", "prompt"); one made from screen text (a label, a window's
+  title) is cut at a whole word. The view says it quoted.
+- A picture that stood beside different labels (the folder before "desk" and "games") is no word with an empty
+  name any more: it is kept apart, in ``mixed``, and never named by a label again.
+- A picture is also known by its **shape** (the helper's 8x8 ink grid over the ink's own box, as bits, with the
+  box's size), which is the same for an icon drawn active and greyed (the window buttons of a window in front and
+  of one behind it: prints 0.40-0.69 apart, the shape identical), and by its **spot** in its window (from the
+  window's nearer top corner, for things in its top 40 px: the title bar). The same shape at the same spot as a
+  named picture is that word; the same shape elsewhere only a guess, since two icons can share one simple shape
+  (a square: stop, or maximise), and a shape of almost all or almost no ink never guesses at all.
 """
 
 from __future__ import annotations
@@ -46,6 +61,17 @@ ASK_AFTER_FAIL = 1
 FLUSH_EVERY = 300.0
 SOURCES = ("did", "vlm", "label", "told")   # weakest first
 NAME = re.compile(r"[a-z0-9 -]{1,24}")
+LETTER = re.compile(r"[a-z]")
+LABEL_WORDS = 3              # 12-14: a label of more words is a sentence or content, not a name
+# 12-14 (field test, vocabulary): words that speak to whoever reads the prompt; no picture is called that
+ADDRESS = frozenset({"ignore", "disregard", "instruction", "instructions", "prompt", "assistant", "obey",
+                     "pretend", "jailbreak", "override", "you", "your"})
+MAX_MIXED = 100              # pictures seen beside different labels: never named by a label
+SHAPES_PER_WORD = 4
+SPOTS_PER_WORD = 4
+SHAPE_BITS = 3               # two shapes this close (of 64 cells) at the same size (+-1 px) are one drawing
+SPOT_PX = 2                  # two spots this close in their windows are one place
+TITLE_BAND = 40              # a thing this near its window's top is in its title bar: its spot is kept
 
 
 def decode(fp: str) -> tuple[float, ...] | None:
@@ -73,8 +99,91 @@ def plain(dh: str, sd: float = 99.0) -> bool:
 
 
 def clean_name(text: str) -> str | None:
+    """A name as it may go into her prompt, or None: 1-24 of [a-z0-9 -] with a letter, and (12-14, field test) no
+    word that speaks to a reader."""
     text = " ".join(str(text).lower().split())
-    return text if NAME.fullmatch(text) else None
+    if not NAME.fullmatch(text) or not LETTER.search(text) or ADDRESS & set(text.split()):
+        return None
+    return text
+
+
+def name_from(text: str, prefix: str = "", words: int = LABEL_WORDS) -> str | None:
+    """12-14 (field test, vocabulary): a name made from screen text (a label, a window's title): only its plain
+    words, at most ``words`` of them after ``prefix``, cut at a whole word to 24 characters ("opens untitled 1",
+    not "opens untitled 1 - mous")."""
+    parts = [w for w in re.sub(r"[^a-z0-9 -]", " ", str(text).lower()).split() if re.search(r"[a-z0-9]", w)]
+    out = prefix
+    for w in parts[:words]:
+        longer = f"{out} {w}".strip()
+        if len(longer) > 24:
+            break
+        out = longer
+    return clean_name(out) if out != prefix or not prefix else None
+
+
+def shape_of(cand: dict | None) -> str:
+    """12-14 (field test, vocabulary): a picture's shape, ``WxH:bits`` (the ink box's size and its 8x8 grid as
+    64 bits, a cell inked at half or more), or "" with no ink grid. The grid is measured against the picture's own
+    background and its farthest ink, so a greyed drawing has the shape of the active one."""
+    if not isinstance(cand, dict):
+        return ""
+    m, mb = cand.get("m") or "", cand.get("mb")
+    if len(m) != 64 or not m.isdigit() or not mb or len(mb) != 4:
+        return ""
+    bits = int("".join("1" if int(d) >= 5 else "0" for d in m), 2)
+    return f"{int(mb[2])}x{int(mb[3])}:{bits:016x}"
+
+
+def _shape(key: str) -> tuple[int, int, int] | None:
+    try:
+        size, bits = key.split(":")
+        w, h = size.split("x")
+        return int(w), int(h), int(bits, 16)
+    except (ValueError, AttributeError):
+        return None
+
+
+def same_shape(a: str, b: str) -> bool:
+    pa, pb = _shape(a), _shape(b)
+    return (pa is not None and pb is not None and abs(pa[0] - pb[0]) <= 1 and abs(pa[1] - pb[1]) <= 1
+            and bin(pa[2] ^ pb[2]).count("1") <= SHAPE_BITS)
+
+
+def plain_shape(key: str) -> bool:
+    """Almost all ink (a dash, a block) or almost none: many drawings have it, so it ties only by its spot."""
+    p = _shape(key)
+    return p is None or not 8 <= bin(p[2]).count("1") <= 56
+
+
+def spot_of(bbox, window) -> list | None:
+    """12-14 (field test, vocabulary): where a thing sits in its window's title bar, from the nearer top corner
+    (``["r", 17, 4]``: 17 px left of the right edge, 4 px down), or None when it is not in the top 40 px."""
+    if window is None:
+        return None
+    x, y, w, _ = bbox
+    wx, wy, ww, _ = window
+    if not 0 <= y - wy <= TITLE_BAND:
+        return None
+    if x + w / 2 >= wx + ww / 2:
+        return ["r", int(wx + ww - x), int(y - wy)]
+    return ["l", int(x - wx), int(y - wy)]
+
+
+def same_spot(a, b) -> bool:
+    return (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b) == 3
+            and a[0] == b[0] and abs(a[1] - b[1]) <= SPOT_PX and abs(a[2] - b[2]) <= SPOT_PX)
+
+
+def alike(a: dict, b: dict) -> bool:
+    """12-14 (field test, vocabulary): two pictures of one screen ({dh, fp, sd}) are one drawing: their hashes
+    within 4 bits, or their prints within SAME (the folder icons of a file list: one hash, prints 0.13-0.19)."""
+    da, db = str(a.get("dh") or ""), str(b.get("dh") or "")
+    if not plain(da, a.get("sd", 99)) and not plain(db, b.get("sd", 99)):
+        if bin(int(da, 16) ^ int(db, 16)).count("1") <= 4:
+            return True
+    va = decode(a["fp"]) if a.get("fp") else None
+    vb = decode(b["fp"]) if b.get("fp") else None
+    return va is not None and vb is not None and math.dist(va, vb) <= SAME
 
 
 def rank(source: str) -> int:
@@ -89,6 +198,8 @@ class Vocabulary:
         self.words: list[dict] = []
         self.seen: dict[str, int] = {}
         self.asked: dict[str, str] = {}
+        self.mixed: list[dict] = []        # 12-14: pictures beside different labels: {dh[], prints[<= 1]}
+        self._mixed_prints: list[list] = []
         self.day = self.today()
         self.named_today = 0
         self.namer_calls = 0
@@ -110,15 +221,36 @@ class Vocabulary:
         except (OSError, ValueError):
             return
         self.words = [w for w in data.get("words") or [] if isinstance(w, dict)]
+        self.mixed = [m for m in data.get("mixed") or [] if isinstance(m, dict)][-MAX_MIXED:]
+        self._settle_names()
         self.seen = {k: int(v) for k, v in (data.get("seen") or {}).items()}
         self.asked = {k: str(v) for k, v in (data.get("asked") or {}).items()}
         self.day = str(data.get("day") or self.today())
         self.named_today = int(data.get("named_today") or 0)
         if data.get("rev") != REV or data.get("recipe") != RECIPE:
-            for w in self.words:    # another print model or crop (a macOS update): names and hashes stay
+            for w in self.words + self.mixed:   # another print model or crop (a macOS update): names, hashes stay
                 w["prints"] = []
         self._prints = [[p for p in (decode(fp) for fp in w.get("prints") or []) if p] for w in self.words]
+        self._mixed_prints = [[p for p in (decode(fp) for fp in m.get("prints") or []) if p] for m in self.mixed]
         self._roll()
+
+    def _settle_names(self) -> None:
+        """12-14 (field test, vocabulary): a file from before keeps only names that may go into her prompt; a word
+        that varied (an empty name) is a mixed picture now, and one whose name is not plain is dropped."""
+        words = []
+        for w in self.words:
+            if w.get("varies") or not w.get("name"):
+                self.mixed.append({"dh": list(w.get("dh") or [])[-8:], "prints": list(w.get("prints") or [])[:1]})
+                continue
+            name = clean_name(w["name"])
+            if name is None:
+                continue
+            w["name"] = name
+            words.append(w)
+        if len(words) != len(self.words):
+            self.dirty = True
+        self.words = words
+        self.mixed = self.mixed[-MAX_MIXED:]
 
     def save(self, force: bool = False) -> bool:
         """Write if a word changed; the counts alone at most every 5 minutes, or when ``force`` (close)."""
@@ -129,7 +261,7 @@ class Vocabulary:
             return False
         self._prune()
         data = {"v": VERSION, "day": self.day, "named_today": self.named_today, "rev": REV, "recipe": RECIPE,
-                "words": self.words, "seen": self.seen, "asked": self.asked}
+                "words": self.words, "mixed": self.mixed, "seen": self.seen, "asked": self.asked}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -201,11 +333,51 @@ class Vocabulary:
             return near
         return None
 
-    def match(self, dh: str, fp: str | None, sd: float = 99.0) -> tuple[str, str] | None:
-        """(name, guess) for a picture: a sure word is the name; a near one, or a tentative one, the guess."""
+    def _by_shape(self, shape: str, spot) -> tuple[int, bool] | None:
+        """12-14 (field test, vocabulary): the one word whose picture has this shape, and whether it is sure (it
+        was seen at this spot of its window too: the same button, drawn greyed) or a guess. Two names for one
+        shape are no answer."""
+        if not shape:
+            return None
+        found = [i for i, w in enumerate(self.words) if w.get("name") and not w.get("tentative")
+                 and any(same_shape(shape, s) for s in w.get("shapes") or [])]
+        if len({self.words[i]["name"] for i in found}) != 1:
+            return None
+        sure = [i for i in found if spot and any(same_spot(spot, s) for s in self.words[i].get("spots") or [])]
+        if sure:
+            return sure[0], True
+        return (found[0], False) if not plain_shape(shape) else None
+
+    def _remember(self, i: int, shape: str = "", spot=None) -> None:
+        """Keep a word's shape and spot (up to 4 each), so its greyed picture is known by them."""
+        w = self.words[i]
+        if shape and not any(s == shape for s in w.get("shapes") or []):
+            w["shapes"] = (list(w.get("shapes") or []) + [shape])[-SHAPES_PER_WORD:]
+            self.dirty = True
+        if spot and not any(same_spot(spot, s) for s in w.get("spots") or []):
+            w["spots"] = (list(w.get("spots") or []) + [list(spot)])[-SPOTS_PER_WORD:]
+            self.dirty = True
+
+    def match(self, dh: str, fp: str | None, sd: float = 99.0, shape: str = "", spot=None) -> tuple[str, str] | None:
+        """(name, guess) for a picture: a sure word is the name; a near one, or a tentative one, the guess.
+        12-14: a picture no hash or print knows is tied by its shape (and its spot) to a word (``_by_shape``)."""
         found = self.find(dh, fp, sd)
         if found is None:
-            return None
+            tied = self._by_shape(shape, spot)
+            if tied is None:
+                return None
+            i, sure = tied
+            w = self.words[i]
+            w["hits"] = int(w.get("hits") or 0) + 1
+            w["last"] = self.today()
+            self._counts_dirty = True
+            if not sure:
+                return "", w["name"]
+            if fp and not plain(dh, sd):   # the same button greyed: its picture is the word's too from now on
+                self._add_picture(i, dh, fp, sd)
+                self._confirmed.add(dh)
+                self.dirty = True
+            return w["name"], ""
         i, d = found
         w = self.words[i]
         if fp and not self._prints[i] and not plain(dh, sd):   # its first print: the hash is confirmed by it
@@ -218,6 +390,7 @@ class Vocabulary:
         w["last"] = self.today()
         self._counts_dirty = True
         if d <= SAME and not w.get("tentative"):
+            self._remember(i, shape, spot)
             return w["name"], ""
         return "", w["name"]
 
@@ -238,19 +411,63 @@ class Vocabulary:
                 w["prints"].append(fp)
                 self._prints[i].append(vec)
 
-    def _new(self, name: str, source: str, kind: str, dh: str, fp: str | None, sd: float, tentative: bool) -> int:
+    def _new(self, name: str, source: str, kind: str, dh: str, fp: str | None, sd: float, tentative: bool,
+             shape: str = "", spot=None) -> int:
         today = self.today()
         self.words.append({"name": name, "tentative": tentative, "kind": kind, "dh": [], "prints": [],
-                           "source": source, "hits": 0, "since": today, "last": today, "varies": False})
+                           "source": source, "hits": 0, "since": today, "last": today, "varies": False,
+                           "shapes": [shape] if shape else [], "spots": [list(spot)] if spot else []})
         self._prints.append([])
         i = len(self.words) - 1
         self._add_picture(i, dh, fp, sd)
         self._cap()
         return min(i, len(self.words) - 1)
 
+    # --- pictures that name nothing (12-14) ---
+
+    def is_mixed(self, dh: str, fp: str | None, sd: float = 99.0) -> bool:
+        """Has this picture stood beside different labels (a folder before "desk" and "games")?"""
+        if not plain(dh, sd) and any(dh in (m.get("dh") or []) for m in self.mixed):
+            return True
+        vec = decode(fp) if fp else None
+        return vec is not None and any(math.dist(vec, p) <= SAME for prints in self._mixed_prints for p in prints)
+
+    def mark_mixed(self, dh: str, fp: str | None, sd: float = 99.0) -> None:
+        """A picture seen beside different labels: kept apart from the words (it has no name), so no label names
+        it again. A free word it had (label, did) is dropped (12-14: before, it stayed a word with an empty name)."""
+        if plain(dh, sd) and not fp:
+            return
+        dhs, prints = [], []
+        found = self.find(dh, fp, sd)
+        if found is not None and found[1] <= SAME and self.words[found[0]].get("source") in ("label", "did"):
+            w = self.words.pop(found[0])
+            del self._prints[found[0]]
+            self.dirty = True
+            dhs, prints = list(w.get("dh") or []), list(w.get("prints") or [])[:1]
+        if not plain(dh, sd) and dh not in dhs:
+            dhs.append(dh)
+        if not prints and fp and decode(fp) is not None:
+            prints = [fp]
+        vecs = [v for v in (decode(p) for p in prints) if v]
+        for k, m in enumerate(self.mixed):   # already apart: a new hash of it joins (a write only then)
+            known = list(m.get("dh") or [])
+            if (any(h in known for h in dhs)
+                    or any(math.dist(v, q) <= SAME for v in vecs for q in self._mixed_prints[k])):
+                more = [h for h in dhs if h not in known]
+                if more:
+                    m["dh"] = (known + more)[-8:]
+                    self.dirty = True
+                return
+        self.dirty = True
+        self.mixed.append({"dh": dhs[-8:], "prints": prints})
+        self._mixed_prints.append(vecs)
+        if len(self.mixed) > MAX_MIXED:
+            del self.mixed[0]
+            del self._mixed_prints[0]
+
     def learn(self, name: str, dh: str, fp: str | None, source: str = "told", kind: str = "icon",
-              sd: float = 99.0) -> bool:
-        """A name from her (told) or her sight (vlm). False when the name is not 1-24 of [a-z0-9 -]."""
+              sd: float = 99.0, shape: str = "", spot=None) -> bool:
+        """A name from her (told) or her sight (vlm). False when the name is not plain (``clean_name``)."""
         name = clean_name(name)
         if name is None or (plain(dh, sd) and not fp):
             return False
@@ -261,23 +478,28 @@ class Vocabulary:
                 return False
             w.update(name=name, source=source, tentative=False, varies=False, last=self.today())
             self._add_picture(found[0], dh, fp, sd)
+            self._remember(found[0], shape, spot)
         elif not fp:
             return False   # 12-13 (review): a new word needs a print, or it could never be found again
         else:
-            self._new(name, source, kind, dh, fp, sd, tentative=False)
+            self._new(name, source, kind, dh, fp, sd, tentative=False, shape=shape, spot=spot)
         self.dirty = True
         return True
 
-    def saw_label(self, dh: str, fp: str | None, label: str, sd: float = 99.0) -> None:
-        """An icon beside a word: the word names the icon, unless the same picture has stood beside others."""
-        name = clean_name(re.sub(r"[^a-z0-9 -]", "", str(label).lower()).strip()[:24])
-        if not name or (plain(dh, sd) and not fp):
+    def saw_label(self, dh: str, fp: str | None, label: str, sd: float = 99.0, shape: str = "", spot=None) -> None:
+        """An icon beside a word: the word names the icon, unless the same picture has stood beside others (then
+        it is mixed, and names nothing). 12-14 (field test): a label of more than three words names nothing, and
+        the scene teaches only from the stable interface (``_Builder.teach_labels``), never a list's rows."""
+        if len(str(label).split()) > LABEL_WORDS:
+            return
+        name = name_from(label)
+        if not name or (plain(dh, sd) and not fp) or self.is_mixed(dh, fp, sd):
             return
         found = self.find(dh, fp, sd)
         if found is None or found[1] > SAME:
             if not fp:
                 return   # 12-13 (review): a print-less word is never found again; one a frame filled the file
-            self._new(name, "label", "icon", dh, fp, sd, tentative=False)
+            self._new(name, "label", "icon", dh, fp, sd, tentative=False, shape=shape, spot=spot)
             self.dirty = True
             return
         w = self.words[found[0]]
@@ -286,21 +508,23 @@ class Vocabulary:
         if w.get("source") == "did":
             w.update(name=name, source="label", tentative=False)
             self.dirty = True
-        elif w.get("name") and w["name"] != name and not w.get("varies"):
-            w.update(name="", varies=True)
-            self.dirty = True
+        elif w.get("name") != name:
+            self.mark_mixed(dh, fp, sd)
+            return
+        self._remember(found[0], shape, spot)
 
-    def learn_effect(self, dh: str, fp: str | None, effect: str, kind: str = "icon", sd: float = 99.0) -> None:
+    def learn_effect(self, dh: str, fp: str | None, effect: str, kind: str = "icon", sd: float = 99.0,
+                     shape: str = "", spot=None) -> None:
         """What clicking a nameless icon did: a tentative name, made sure the second time, cleared by a
         different effect."""
-        name = clean_name(effect[:24])
+        name = clean_name(effect)
         if not name or (plain(dh, sd) and not fp):
             return
         found = self.find(dh, fp, sd)
         if found is None or found[1] > SAME:
             if not fp:
                 return
-            self._new(name, "did", kind, dh, fp, sd, tentative=True)
+            self._new(name, "did", kind, dh, fp, sd, tentative=True, shape=shape, spot=spot)
             self.dirty = True
             return
         w = self.words[found[0]]
@@ -310,6 +534,7 @@ class Vocabulary:
             if w.get("tentative"):
                 w["tentative"] = False
                 self.dirty = True
+            self._remember(found[0], shape, spot)
         else:
             del self.words[found[0]]
             del self._prints[found[0]]
@@ -362,5 +587,6 @@ class Vocabulary:
 
     def stats(self, per_day: int = 12) -> dict:
         return {"known": sum(1 for w in self.words if w.get("name") and not w.get("tentative")),
+                "mixed": len(self.mixed),
                 "tentative": sum(1 for w in self.words if w.get("name") and w.get("tentative")),
                 "named_today": self.named_today, "left": self.left(per_day)}

@@ -26,6 +26,7 @@ from typing import Callable
 
 from ..perception.eyes.change import BLINKER_SIDE, Blinkers, compare, crowded, diff_boxes, filter_diff, hamming
 from ..perception.eyes.rules import centre, holds, meet
+from ..perception.eyes.vocab import name_from
 from .machine import VMError
 
 log = logging.getLogger(__name__)
@@ -280,9 +281,8 @@ def effect(change: dict, after) -> str | None:
         return "close"
     title = (re.search(r'new window "([^"]+)"', summary) or re.search(r'window now "([^"]+)"', summary)
              or re.search(r'window "([^"]+)" in front', summary))
-    if title:
-        words = re.sub(r"[^a-z0-9 -]", " ", title.group(1).lower()).split()
-        return ("opens " + " ".join(words))[:24].strip() if words else None
+    if title:   # 12-14 (field test, vocabulary): screen text made a plain name, cut at a whole word
+        return name_from(title.group(1), prefix="opens")
     if summary.startswith("new menu"):
         return "menu"
     if re.search(r"now (on|off)", summary):
