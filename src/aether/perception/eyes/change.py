@@ -22,6 +22,7 @@ from .rules import Box, centre, holds, iou, meet
 from .scene import HEADERS, Element, Scene
 
 MAX_SUMMARY = 160
+CROWDED = 64          # eyes.swift sends at most this many boxes of a difference, the largest first
 BLINKER_SIDE = 24
 BLINKER_LIFE = 600.0
 MAX_BLINKERS = 8
@@ -63,6 +64,18 @@ def filter_diff(diff: dict | None, blinkers=()) -> list[Box]:
             continue
         kept.append(b)
     return kept
+
+
+def crowded(diff: dict | None) -> str | None:
+    """12-13 (review): a difference its boxes cannot tell: the frame changed size (no boxes at all), or all 64 boxes
+    were sent, so the smallest changes (a small sprite's) may be the ones left out. Then everything may have
+    changed: a stored click point is not trusted, and the report says so rather than "nothing changed"."""
+    d = diff or {}
+    if d.get("resized"):
+        return "the screen changed size"
+    if len(d.get("boxes") or []) >= CROWDED:
+        return "many small changes"
+    return None
 
 
 class Blinkers:
@@ -164,12 +177,22 @@ def _place(e: Element) -> str:
     return e.at or "somewhere"
 
 
+def _where(e: Element) -> str:
+    """Where a thing known only by its look is, for "gone:" and "appeared:". 12-13 (review): an object's text is
+    its look ("yellow disc"), so a test of empty text alone never gave one its place, and "gone: yellow disc" did
+    not say which of two."""
+    if e.at and (not e.text or e.kind in ("object", "region") or e.extra.get("look")):
+        return f" ({e.at})"
+    return ""
+
+
 def _label(e: Element) -> str:
     text = e.label()
     return f'"{text}"' if e.text and e.kind not in ("object", "region") else text
 
 
-def compare(before: Scene | None, after: Scene, boxes: list[Box], shift=None) -> Change:
+def compare(before: Scene | None, after: Scene, boxes: list[Box], shift=None, note: str | None = None) -> Change:
+    """``note``: what ``crowded`` said of the difference, said too (its boxes do not hold all of the change)."""
     change = Change()
     if before is None:
         change.nothing = False
@@ -177,7 +200,7 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], shift=None) ->
         return change
     if before.focus != after.focus and after.focus:
         change.window = after.focus
-    if not boxes and change.window is None and not shift:
+    if not boxes and change.window is None and not shift and not note:
         return change
     old = [e for e in before.elements if _touches(e, boxes)]
     new = [e for e in after.elements if _touches(e, boxes)]
@@ -233,12 +256,10 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], shift=None) ->
                  and not any(holds(h.box, centre(e.box)) for h in uncovered)]
     loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held]
     if loose_gone:
-        parts.append("gone: " + ", ".join(_label(e) + (f" ({e.at})" if e.at and not e.text else "")
-                                          for e in loose_gone[:3])
+        parts.append("gone: " + ", ".join(_label(e) + _where(e) for e in loose_gone[:3])
                      + (f" (+{len(loose_gone) - 3})" if len(loose_gone) > 3 else ""))
     if loose_new:
-        parts.append("appeared: " + ", ".join(_label(e) + (f" ({e.at})" if e.at and not e.text else "")
-                                              for e in loose_new[:3])
+        parts.append("appeared: " + ", ".join(_label(e) + _where(e) for e in loose_new[:3])
                      + (f" (+{len(loose_new) - 3})" if len(loose_new) > 3 else ""))
     if shift and any(shift):
         dx, dy = shift
@@ -251,6 +272,8 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], shift=None) ->
             word = R.zone(b, (0, 0, after.w, after.h))
             if word not in change.pixels:
                 change.pixels.append(word)
+    if note:
+        parts.append(note)
     if not parts and change.pixels:
         parts.append("something changed at " + " and ".join(change.pixels[:2]))
     change.nothing = not parts

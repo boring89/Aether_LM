@@ -1,9 +1,11 @@
 """The eyes' Swift helper (eyes.swift), built and run as the vision and motion helpers are (M40, 12-13).
 
-It is compiled with the Command Line Tools' swiftc into its own binary (``settings.EYES_BIN``), rebuilt when the
-source is newer, so a merge into the live checkout rebuilds it on first use. Nothing is downloaded: Vision's text
-recognizer and feature prints ship with the OS. Frames reach the helper as files in a private temporary folder
-that lives as long as the kit.
+It is compiled with the Command Line Tools' swiftc into its own binary (``settings.EYES_BIN``), rebuilt by
+``ensure`` when the source is newer: the daemon calls it in the background at start (``Eyes.start``). 12-13
+(review): a verb never compiles. A newer eyes.swift merged into the live checkout mid-run makes ``ready`` false,
+so the desk steps back to M39's reader until the next restart builds it off the action path. Nothing is
+downloaded: Vision's text recognizer and feature prints ship with the OS. Frames reach the helper as files in a
+private temporary folder that lives as long as the kit.
 """
 
 from __future__ import annotations
@@ -56,8 +58,9 @@ class EyesKit:
             return self.binary
 
     def _run(self, *args: str) -> dict:
+        binary = self.binary if self.binary.exists() else self.ensure()   # never a compile once built (12-13)
         try:
-            done = subprocess.run([str(self.ensure()), *args], capture_output=True, text=True, timeout=self.timeout)
+            done = subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=self.timeout)
         except subprocess.TimeoutExpired as exc:
             raise PerceptionError("TIMEOUT", f"the eyes took longer than {self.timeout:.0f}s") from exc
         if done.returncode != 0:
@@ -132,6 +135,16 @@ class EyesKit:
         finally:
             source.unlink(missing_ok=True)
             out.unlink(missing_ok=True)
+
+    def print_box(self, png: bytes, box: tuple[int, int, int, int]) -> dict:
+        """One box's dHash and feature print (``{"dh", "sd", "fp"}``): for a picture the parse left unprinted (it
+        prints at most 16 a frame), before a word is stored for it (12-13, review)."""
+        source = self._file(png)
+        try:
+            x, y, w, h = (int(v) for v in box)
+            return self._run("print", str(source), str(x), str(y), str(w), str(h))
+        finally:
+            source.unlink(missing_ok=True)
 
     def dist(self, path: str | Path, a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> dict:
         """Vision's own distance between the prints of two boxes, and both prints (calibration only)."""

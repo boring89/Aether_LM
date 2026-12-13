@@ -37,6 +37,10 @@ class Grid:
             return f"r{row + 1}c{col + 1}"
         return None
 
+    def centre(self, row: int, col: int) -> tuple[float, float]:
+        """The centre of cell r{row}c{col} (1-based), the point a ``CLICK r4c4`` lands on (12-13, review)."""
+        return self.x + (col - 0.5) * self.pitch_x, self.y + (row - 0.5) * self.pitch_y
+
     def as_dict(self) -> dict:
         return {"x": self.x, "y": self.y, "cols": self.cols, "rows": self.rows,
                 "pitch": [round(self.pitch_x, 1), round(self.pitch_y, 1)]}

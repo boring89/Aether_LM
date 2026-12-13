@@ -10,16 +10,16 @@ import struct
 import tempfile
 import time
 import unittest
-from collections import Counter
 from pathlib import Path
 
 from aether.perception.eyes.kit import VERSION, EyesKit
+from aether.perception.eyes.rules import iou
 from aether.perception.eyes.scene import build_scene
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
-DRAWN = ("A", "A2", "B", "B2", "C", "D")
+DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S")
 
 
 def png_size(data: bytes) -> tuple[int, int]:
@@ -56,11 +56,21 @@ class HelperTest(unittest.TestCase):
             self.assertEqual((raw["v"], raw["w"] > 0), (VERSION, True), name)
 
     def test_a_fresh_parse_sees_what_was_recorded(self):
+        """Element by element: kind, text, states and box. 12-13 (review): so every check of test_m40_scene on the
+        recordings holds for the helper as it runs today (a macOS update, an eyes.swift edit not re-recorded).
+        On a failure: re-run scripts/eyes_record.py and see that test_m40_scene still passes."""
         for name, raw in self.parsed.items():
             recorded = json.loads((FIXTURES / "eyes" / f"{name}.json").read_text())
-            fresh = Counter(e.kind for e in build_scene(raw).elements)
-            then = Counter(e.kind for e in build_scene(recorded).elements)
-            self.assertEqual(fresh, then, name)
+            fresh, then = build_scene(raw).elements, build_scene(recorded).elements
+            self.assertEqual(len(fresh), len(then), name)
+            for a, b in zip(fresh, then):
+                self.assertEqual((a.kind, a.text, a.state), (b.kind, b.text, b.state), name)
+                self.assertGreaterEqual(iou(a.box, b.box), 0.8, f"{name}: {a.kind} {a.text!r}")
+        moved = self.kit.diff(fixture("A").read_bytes(), fixture("A2").read_bytes())["diff"]["boxes"]
+        then = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())["A>A2"]["boxes"]
+        self.assertEqual(len(moved), len(then))
+        for a, b in zip(moved, then):
+            self.assertGreaterEqual(iou(tuple(a[:4]), tuple(b[:4])), 0.8)
 
     def test_the_same_frame_differs_nowhere(self):
         data = fixture("mousepad").read_bytes()
@@ -82,6 +92,16 @@ class HelperTest(unittest.TestCase):
         mine = math.dist(*(struct.unpack("<768e", base64.b64decode(c["fp"])) for c in (a, b)))
         theirs = self.kit.dist(fixture("C"), (a["x"], a["y"], a["w"], a["h"]), (b["x"], b["y"], b["w"], b["h"]))["d"]
         self.assertLessEqual(abs(mine - theirs), 0.02)
+
+    def test_a_print_asked_for_one_box_is_the_parses(self):
+        """12-13 (review): ``print`` gives the same dHash and print as the parse for a candidate's box."""
+        raw = self.parsed["mousepad-save-as"]
+        cand = next(c for c in raw["cands"] if c["fp"])
+        got = self.kit.print_box(fixture("mousepad-save-as").read_bytes(),
+                                 (cand["x"], cand["y"], cand["w"], cand["h"]))
+        self.assertEqual((got["dh"], got["v"]), (cand["dh"], VERSION))
+        unpack = lambda fp: struct.unpack("<768e", base64.b64decode(fp))  # noqa: E731
+        self.assertLessEqual(math.dist(unpack(got["fp"]), unpack(cand["fp"])), 0.01)
 
     def test_speed(self):
         for name, seconds in self.seconds.items():

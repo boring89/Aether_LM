@@ -4,6 +4,7 @@
 //   aether-eyes diff <a.png> <b.png>
 //   aether-eyes crop <png> x y w h <out.png> [--pad 12] [--side 128]
 //   aether-eyes dist <png> x y w h x y w h
+//   aether-eyes print <png> x y w h
 //
 // It only MEASURES; Python (aether.perception.eyes) interprets. One parse is one process and one pass over a
 // frame of any kind (a GTK desktop, a board game, a map), with nothing specific to a toolkit:
@@ -559,7 +560,9 @@ func recognise(_ image: CGImage, _ languages: [String], _ w: Int, _ h: Int) -> [
     request.usesLanguageCorrection = true
     request.recognitionLanguages = languages
     let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    do { try handler.perform([request]) } catch { return [] }
+    // 12-13 (review): a failed OCR is a failed parse, as in vision.swift, so the desk falls back to M39's reader
+    // and counts it; an empty list would pass for a screen with no text on it
+    do { try handler.perform([request]) } catch { fail("ocr failed: \(error)") }
     var out: [Line] = []
     for observation in request.results ?? [] {
         guard let best = observation.topCandidates(1).first else { continue }
@@ -897,6 +900,14 @@ case "dist" where rest.count >= 9:
     var d: Float = 0
     do { try a.computeDistance(&d, to: b) } catch { fail("cannot compare: \(error)") }
     emit(["d": Double(d), "a": float16(a), "b": float16(b)])
+case "print" where rest.count >= 5:
+    // 12-13 (review): one box's dHash and print, for a picture a parse left unprinted (past --prints) that she
+    // names or her sight is asked about: a word with no print could never be recognised again
+    let bm = load(rest[0])
+    let b = clamp(argBox(rest, 1), bm)
+    let (dh, sd) = dhash(bm, b)
+    guard let fp = featurePrint(bm, b) else { fail("no feature print") }
+    emit(["v": VERSION, "dh": dh, "sd": (sd * 10).rounded() / 10, "fp": float16(fp)])
 default:
-    fail("usage: aether-eyes parse <png> [--prev <png>] | diff <a> <b> | crop <png> x y w h <out> | dist <png> x y w h x y w h")
+    fail("usage: aether-eyes parse <png> [--prev <png>] | diff <a> <b> | crop <png> x y w h <out> | dist <png> x y w h x y w h | print <png> x y w h")
 }

@@ -24,7 +24,7 @@ import shlex
 import time
 from typing import Callable
 
-from ..perception.eyes.change import Blinkers, compare, filter_diff, hamming
+from ..perception.eyes.change import BLINKER_SIDE, Blinkers, compare, crowded, diff_boxes, filter_diff, hamming
 from ..perception.eyes.rules import centre, holds, meet
 from .machine import VMError
 
@@ -53,6 +53,8 @@ RING = 8              # screens kept for CLICK #n: 2 a click, 3 commands a reply
 EYES_FAILS = 3        # failures in a row before the eyes rest
 EYES_REST = 600.0
 REMATCH_RADIUS = 24   # a thing with no text is the same thing within this many pixels
+WHOLE = 0.25          # 12-13 (review): a difference over this much of the frame changed everything
+CELL = re.compile(r"r(\d{1,2})c(\d{1,2})")   # a board's cell, as the view names it (r1c1 is the top left)
 
 Reader = Callable[[bytes, int, int], list]
 
@@ -394,6 +396,8 @@ class Desk:
                 shown["elements"] = [{"id": e.id, "kind": e.kind, "text": e.text, "state": list(e.state),
                                       "name": e.name} for e in scene.numbered()[:MAX_ELEMENTS]]
                 shown["view"] = self.eyes.view(scene)
+                if scene.grid is not None:   # 12-13 (review): a board's cells can be clicked by name (r4c4)
+                    shown["grid"] = f"{scene.grid.cols}x{scene.grid.rows}"
                 self.ring = (self.ring + [(number, scene, png)])[-RING:]
             shown["eyes_off"] = scene is None
         self.last, self.last_png, self.last_scene = shown, png, scene
@@ -418,6 +422,8 @@ class Desk:
         if self.eyes_on() and before_png is not None and before_scene is not None:
             try:
                 return self._settle_eyes(vm, before, before_png, before_scene, wait_for_change)
+            except VMError:
+                raise   # 12-13 (review): the guest's (or the reader's) failure, not the eyes': on_request's, as in M39
             except Exception as exc:  # noqa: BLE001 - the M39 way below
                 self._eyes_failed(exc)
         self.sleep(self.act_wait)
@@ -429,28 +435,37 @@ class Desk:
             now, _ = self.look(vm)
         return now, None
 
-    def _settle_eyes(self, vm, before, before_png: bytes, before_scene, wait_for_change: bool):
-        self.sleep(self.act_wait)
+    def _poll(self, vm, before_png: bytes) -> tuple[dict, bytes, dict]:
         raw = vm.call("display.capture")
         png = base64.b64decode(raw["png"])
+        return raw, png, self.eyes.diff(before_png, png)
+
+    def _settle_eyes(self, vm, before, before_png: bytes, before_scene, wait_for_change: bool):
+        """Poll the cheap diff while nothing changed. 12-13 (review): a change made only of small boxes (at most
+        24x24) is polled once more before it counts: if it changed back, with the window the same, it blinks (a
+        cursor, a spinner) and is learned, not reported, and the wait goes on; one that held over two polls is a
+        change. (Stopping at the first non-empty diff, as before, never let a blinker be learned.)"""
+        focus0 = (before or {}).get("focus", "")
+        self.sleep(self.act_wait)
+        raw, png, d = self._poll(vm, before_png)
         self.blinkers.seen_focus(str(raw.get("focus") or ""))
-        kept = filter_diff(self.eyes.diff(before_png, png), self.blinkers.current())
-        first = kept
+        kept, prev = filter_diff(d, self.blinkers.current()), []
         for _ in range(self.settle_polls if wait_for_change else 0):
-            if kept or str(raw.get("focus") or "") != (before or {}).get("focus", ""):
+            if str(raw.get("focus") or "") != focus0 or crowded(d):
                 break
+            if kept and (prev or any(b[2] > BLINKER_SIDE or b[3] > BLINKER_SIDE for b in kept)):
+                break   # a big change, or a small one that held
             self.sleep(self.settle_wait)
-            raw = vm.call("display.capture")
-            png = base64.b64decode(raw["png"])
-            kept = filter_diff(self.eyes.diff(before_png, png), self.blinkers.current())
-            # a small box that changed and then changed back, with the window the same, blinks
-            self.blinkers.learn(first, kept, str(raw.get("focus") or "") == (before or {}).get("focus", ""))
-            first = kept
+            raw, png, d = self._poll(vm, before_png)
+            if kept:   # small, seen once: did it change back?
+                self.blinkers.learn(kept, filter_diff(d), str(raw.get("focus") or "") == focus0)
+            prev, kept = kept, filter_diff(d, self.blinkers.current())
         now, _ = self._see(raw, png, prev=before_png)
         if self.last_scene is None:   # the eyes failed on the full read: lines only, no change
             return now, None
-        boxes = filter_diff(self.last_scene.diff, self.blinkers.current())
-        change = compare(before_scene, self.last_scene, boxes, (self.last_scene.diff or {}).get("shift"))
+        diff = self.last_scene.diff
+        boxes = filter_diff(diff, self.blinkers.current())
+        change = compare(before_scene, self.last_scene, boxes, (diff or {}).get("shift"), note=crowded(diff))
         return now, change
 
     # --- acting ---
@@ -581,15 +596,37 @@ class Desk:
             self.pending = (self.pending + text).split("\n")[-1]
         return self._acted(vm, before, "\n" in text)
 
+    def _fresh_lines(self, vm) -> tuple[dict, list]:
+        """The screen to find a text click's place on. 12-13 (review): with the eyes, one capture and the cheap diff
+        against the screen kept last; when nothing changed (in the same window) that screen's lines stand, and the
+        full read (~0.35 s) is saved, as a CLICK #n's is. Without them, M39's look."""
+        if not (self.eyes_on() and self.last_png is not None and self.last_scene is not None and self.last):
+            return self.look(vm)
+        raw = vm.call("display.capture")
+        now_png = base64.b64decode(raw["png"])
+        try:
+            d = self.eyes.diff(self.last_png, now_png)
+            same = (not filter_diff(d, self.blinkers.current()) and not crowded(d)
+                    and str(raw.get("focus") or "") == self.last.get("focus"))
+        except Exception as exc:  # noqa: BLE001 - then the full read decides
+            self._eyes_failed(exc)
+            same = False
+        if same:
+            self.last_png = now_png
+            return self.last, self.last_scene.lines
+        return self._see(raw, now_png)
+
     def _click(self, vm, params) -> dict:
-        text, element = params.get("text"), params.get("element")
-        if (text is None) == (element is None):
-            raise Refused("INVALID_PARAMS", "click names either the text to click or an element (#n), not both")
+        text, element, cell = params.get("text"), params.get("element"), params.get("cell")
+        if sum(v is not None for v in (text, element, cell)) != 1:
+            raise Refused("INVALID_PARAMS", "click names one of: the text to click, an element (#n), a board's cell")
         if element is not None:
             return self._click_element(vm, element, params.get("scene"))
+        if cell is not None:
+            return self._click_cell(vm, cell, params.get("scene"))
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_LINE:
             raise Refused("INVALID_PARAMS", "click names the text to click (what the screen shows)")
-        shown, lines = self.look(vm)
+        shown, lines = self._fresh_lines(vm)
         try:
             x, y = find_text(lines, text, int(params.get("occurrence") or 1))
         except VMError as exc:
@@ -651,16 +688,15 @@ class Desk:
             return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": "the numbered view is off; look again"}
         raw = vm.call("display.capture")
         now_png = base64.b64decode(raw["png"])
-        try:
-            kept = filter_diff(self.eyes.diff(png, now_png), self.blinkers.current())
-        except Exception as exc:  # noqa: BLE001 - then the full read decides
-            self._eyes_failed(exc)
-            kept = [el.box]
         shown = self.last
-        if not any(meet(el.box, b) or holds(b, centre(el.box)) for b in kept):
-            # nothing changed where it is: its point stands, no read needed (saves ~0.4 s)
-            point, before_scene = el.click, scene
-            self.last_png, self.last_scene = now_png, scene
+        if self._unchanged_at(png, now_png, el.box):
+            # nothing changed where it is: its point stands, no read needed (saves ~0.4 s). 12-13 (review): only
+            # the point comes from the old screen; the newest one stays the "before" of the report (an action
+            # earlier in the reply changed the screen since, and its change is not this click's)
+            point = el.click
+            self.last_png = now_png
+            if self.last_scene is None:   # the eyes failed on the last read: the old scene is the best there is
+                self.last_scene = scene
         else:
             shown, _ = self._see(raw, now_png)
             if self.last_scene is None:
@@ -671,8 +707,69 @@ class Desk:
         vm.call("hid.click", x=int(point[0]), y=int(point[1]))
         out = self._acted(vm, shown, True)
         if self.eyes is not None and "change" in out:
-            self.eyes.learn_effect(el, effect(out["change"], self.last_scene))
+            self.eyes.learn_effect(el, effect(out["change"], self.last_scene), png)
         return out
+
+    def _unchanged_at(self, png: bytes, now_png: bytes, where) -> bool:
+        """Did nothing change over ``where`` between a kept frame and a fresh one? 12-13 (review): a resized frame,
+        the helper's 64-box cap or a change over a quarter of the frame is "everything", and the raw boxes count
+        (only slivers and learned blinkers dropped, not caret-sized ones: a small solid piece that moved is a
+        change here, and a false alarm costs one read)."""
+        try:
+            d = self.eyes.diff(png, now_png)
+        except Exception as exc:  # noqa: BLE001 - then the full read decides
+            self._eyes_failed(exc)
+            return False
+        if crowded(d) or float(d.get("frac") or 0) > WHOLE:
+            return False
+        blinkers = self.blinkers.current()
+        boxes = [tuple(b[:4]) for b in diff_boxes(d)
+                 if b[2] > 3 and b[3] > 3 and not any(meet(tuple(b[:4]), k) for k in blinkers)]
+        return not any(meet(where, b) or holds(b, centre(where)) for b in boxes)
+
+    def _click_cell(self, vm, cell, number) -> dict:
+        """12-13 (review): a board's cell by name (``CLICK r4c4``): an empty square a piece moves to is no numbered
+        thing. The point is the cell's centre on the grid of the screen she was shown, checked against a fresh
+        capture as an element's is; she still never gives a pixel."""
+        if not isinstance(cell, str) or not CELL.fullmatch(cell.strip().lower()):
+            raise Refused("INVALID_PARAMS", "a cell is r<row>c<column>, as the view names it (r4c4)")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise Refused("INVALID_PARAMS", "a cell is named with the screen (scene) it was shown on")
+        row, col = (int(v) for v in CELL.fullmatch(cell.strip().lower()).groups())
+        entry = self._from_ring(number)
+        if entry is None:
+            return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": "that screen is gone; look again"}
+        _, scene, png = entry
+        grid = scene.grid
+        if grid is None:
+            return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": "there is no board on that screen"}
+        if not (1 <= row <= grid.rows and 1 <= col <= grid.cols):
+            return {"screen": self.last, "error": "NOT_ON_SCREEN",
+                    "message": f"there is no r{row}c{col} on that board (r1c1 to r{grid.rows}c{grid.cols})"}
+        if not self.eyes_on():
+            return {"screen": self.last, "error": "NOT_ON_SCREEN", "message": "the numbered view is off; look again"}
+        raw = vm.call("display.capture")
+        now_png = base64.b64decode(raw["png"])
+        shown = self.last
+        if self._unchanged_at(png, now_png, grid.box):
+            self.last_png = now_png
+            if self.last_scene is None:
+                self.last_scene = scene
+            point = grid.centre(row, col)
+        else:   # the board changed (a move): its lattice is read again
+            shown, _ = self._see(raw, now_png)
+            now = self.last_scene
+            if now is None:
+                return {"screen": shown, "error": "NOT_ON_SCREEN", "message": "the numbered view is off; look again"}
+            if now.grid is None or (now.grid.cols, now.grid.rows) != (grid.cols, grid.rows):
+                return {"screen": shown, "error": "NOT_ON_SCREEN",
+                        "message": "the board is no longer on screen; look again"}
+            point = now.grid.centre(row, col)
+            if (now.top is not None and holds(now.top, point)
+                    and not (scene.top is not None and meet(scene.top, now.top))):
+                return {"screen": shown, "error": "NOT_ON_SCREEN", "message": "covered by a menu/dialog; look again"}
+        vm.call("hid.click", x=int(point[0]), y=int(point[1]))
+        return self._acted(vm, shown, True)
 
     def _name(self, vm, params) -> dict:
         """M40: her own word for an icon or an object (NAME #n word). No guest op."""
@@ -682,12 +779,12 @@ class Desk:
         found = self._element(params.get("element"), params.get("scene"))
         if isinstance(found, dict):
             return found
-        _, _, el = found
+        _, png, el = found
         if not el.dh or self.eyes is None:
             return {"screen": self.last, "error": "NOT_AN_ICON",
                     "message": f"#{el.id} has no picture to name (it is {el.kind} {el.text!r})"}
         word = " ".join(word.lower().split())
-        if not self.eyes.name(el, word):
+        if not self.eyes.name(el, word, png):
             return {"screen": self.last, "error": "NOT_AN_ICON", "message": f"#{el.id} could not be named"}
         return {"screen": self.last, "named": word}
 

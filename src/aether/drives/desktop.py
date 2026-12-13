@@ -54,6 +54,9 @@ NAME #<n> <word>  remembers your own word for icon or object n (1-3 plain words)
 "disabled" means it cannot be used now; "icon ?" means not named yet; "close?" is a guess.
 每個結果會說畫面變了什麼；nothing changed 表示動作沒有效果，換個方法。
 """
+# 12-13 (review): added to EYES_NOTE only when the screen holds a board (a grid line in the view)
+GRID_NOTE = """CLICK r<row>c<col> clicks that cell of the board, an empty one too (r1c1 is the top left)
+"""
 
 WORDS = ("apple", "river", "stone", "cloud", "tiger", "maple", "bread", "chair", "lemon", "ocean", "piano",
          "robot", "sugar", "train", "wheat", "zebra", "eagle", "flame", "grape", "honey", "ivory", "jelly",
@@ -155,7 +158,7 @@ def climb(state: dict, good: bool) -> None:
 
 @dataclass
 class Action:
-    verb: str            # KEY, TYPE, CLICK, LINE (CLICK #n), NAME (NAME #n word), DONE, GIVE UP
+    verb: str            # KEY, TYPE, CLICK, LINE (CLICK #n), CELL (CLICK r4c4), NAME (NAME #n word), DONE, GIVE UP
     arg: str = ""
     n: int = 1
 
@@ -166,6 +169,8 @@ class Action:
             return f'CLICK "{self.arg[:60]}"' + (f" {self.n}" if self.n > 1 else "")
         if self.verb == "LINE":
             return f"CLICK #{self.n}"
+        if self.verb == "CELL":
+            return f"CLICK {self.arg}"
         if self.verb == "NAME":
             return f"NAME #{self.n} {self.arg}"
         return f"{self.verb} {self.arg}".strip()
@@ -227,12 +232,15 @@ def parse_actions(text: str) -> tuple[list[Action], str | None]:
             actions.append(Action("TYPE", typed))
         elif verb == "CLICK":
             line_no = re.fullmatch(r"#\s*(\d{1,3})", rest)
+            cell = re.fullmatch(r"[rR](\d{1,2})\s*[cC](\d{1,2})", rest)   # a board's cell, unquoted (12-13)
             quoted = re.fullmatch(r"([\"'])(.+?)\1\s*(\d)?", rest)
             # 12-13: what VM.Desktop would reject (no text, too long, the 0th place) is told to the model here,
             # as a reply that could not be read, never sent: a rejected request would end the session unjudged
             click = quoted.group(2) if quoted else rest
             if line_no:
                 actions.append(Action("LINE", n=int(line_no.group(1))))
+            elif cell:
+                actions.append(Action("CELL", f"r{int(cell.group(1))}c{int(cell.group(2))}"))
             elif not click.strip():
                 return [], 'CLICK needs the text to click, as CLICK "Save", or a line, as CLICK #3'
             elif len(click) > MAX_CLICK:
@@ -261,7 +269,7 @@ def desk_prompt(screen: dict) -> str:
     if "scene" not in (screen or {}):
         return DESK_PROMPT
     head, example = DESK_PROMPT.split("For example:", 1)
-    return f"{head}{EYES_NOTE}For example:{example}"
+    return f"{head}{EYES_NOTE}{GRID_NOTE if screen.get('grid') else ''}For example:{example}"
 
 
 def said_as(action: Action, screen: dict) -> str:
@@ -502,6 +510,10 @@ class DesktopMixin:
             return {"action": "type", "text": action.arg}
         if action.verb == "CLICK":
             return {"action": "click", "text": action.arg[:MAX_CLICK], "occurrence": max(1, min(9, action.n))}
+        if action.verb == "CELL":   # 12-13 (review): a board's cell; with no board shown, the text as M39 took it
+            if "scene" in screen and screen.get("grid"):
+                return {"action": "click", "cell": action.arg, "scene": screen["scene"]}
+            return {"action": "click", "text": action.arg, "occurrence": 1}
         if "scene" in screen:
             ids = {e.get("id") for e in screen.get("elements") or []}
             if action.n not in ids:

@@ -1,9 +1,11 @@
 """A screen as numbered things (M40, 12-13): the interpreting half of the eyes.
 
 ``build_scene`` turns one parse of the helper (eyes.swift) into a ``Scene``: windows, menus and their items,
-buttons, fields, toggles, tabs, icons, text, and in a scene with no windows (a board, a map) a grid, regions and
-objects. Each thing gets a kind from a closed set, its text, states that are measured (disabled, on, focused...)
-rather than guessed, and a click point the model never sees: she acts by number, the host clicks the point.
+buttons, fields, toggles, tabs, icons, text, and where there is a board or a map (the whole frame when no window
+is on it; else a grid, or a window's client area of colourful fills: 12-13, review, games run inside the window
+manager's frames) a grid, regions and objects. Each thing gets a kind from a closed set, its text, states that
+are measured (disabled, on, focused...) rather than guessed, and a click point the model never sees: she acts by
+number, the host clicks the point.
 
 Nothing here is written for one toolkit. The rules (rules.py) are about boxes, fills, outlines, pitches and
 contrasts; the thresholds came from the G16 workshop's GTK screens and four drawn scenes, and docs/m40.md says
@@ -24,7 +26,7 @@ STATES = ("disabled", "on", "off", "focused", "selected", "empty", "submenu", "d
 INTERACTIVE = ("item", "button", "field", "toggle", "tab", "icon", "object")
 HEADERS = ("window", "menu", "grid")   # shown, but not numbered: nothing to click
 MAX_ELEMENTS = 60
-MAX_TEXT = 60
+MAX_TEXT = 100   # 12-13 (review): as M39's lines (vm/desktop.MAX_LINE), so a terminal's line is not cut shorter
 
 
 @dataclass
@@ -94,7 +96,9 @@ def reader_lines(raw: dict) -> list[tuple]:
 
 
 def clean(text: str) -> str:
-    return " ".join(text.split())[:MAX_TEXT]
+    """Spaces made one; past MAX_TEXT cut, with "..." so the cut shows."""
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 3].rstrip() + "..."
 
 
 # --------------------------------------------------------------------------- the builder
@@ -117,6 +121,7 @@ class _Builder:
         self.windows: list[dict] = []
         self.panels: list[Box] = []     # open menus
         self.grid: Grid | None = None
+        self.areas: list[Box] = []      # where the scene pass runs (scene_areas)
 
     # --- reading ---
 
@@ -132,7 +137,8 @@ class _Builder:
                          and b["box"][2] >= wb[2] + 2), None)
 
         for index, line in enumerate(l for l in self.raw["lines"] if l["c"] >= 0.3):
-            words = [{"t": w["t"], "box": box(w), "ink": w.get("ink", 0), "line": index} for w in line["words"]]
+            words = [{"t": w["t"], "box": box(w), "ink": w.get("ink", 0), "line": index, "c": line["c"]}
+                     for w in line["words"]]
             self.words += [(w["t"], w["box"]) for w in words]
             words = [w for w in words if not self.button_row(w)]
             height = R.line_height(words)
@@ -150,7 +156,9 @@ class _Builder:
                                     "h": statistics.median(w["box"][3] for w in part), "line": index})
         # the icon pool: compact non-text outlines, glyph-words, small bordered fills (a window's buttons whose
         # outline joined the frame's)
-        word_boxes = [w["box"] for g in self.groups for w in g["words"] if len(w["t"]) > 1]
+        # 12-13 (review): a lone digit is text too ("Lives: 3", a calendar's days); a lone letter is not, since OCR
+        # reads close and window buttons as "x" or "o"
+        word_boxes = [w["box"] for g in self.groups for w in g["words"] if len(w["t"]) > 1 or w["t"].isdigit()]
         pool = [e for e in self.edges if not e["text"] and 6 <= e["w"] <= 120 and 6 <= e["h"] <= 120
                 and 0.2 <= e["w"] / e["h"] <= 5]
         pool += self.glyphs
@@ -201,6 +209,19 @@ class _Builder:
         if best is not None:
             element.dh, element.fp = best["dh"], best.get("fp")
             element.extra["sd"] = best.get("sd", 0)
+            element.extra["pbox"] = box(best)   # the hashed box: a print asked for later is of the same crop
+
+    def grid_cell(self, bb: Box) -> bool:
+        """Is this box one of the grid's cells (its fill, or the outline around it)? 12-13 (review): on a board with
+        lines between its cells, a cell is no button, toggle or object; what is in it is."""
+        if self.grid is None:
+            return False
+        for i in self.grid.members:
+            fb = box(self.flats[i])
+            if (R.meet(bb, fb) >= 0.8 * max(R.area(bb), R.area(fb))
+                    or (inside(bb, fb, 3) and inside(fb, bb, 3))):
+                return True
+        return False
 
     # --- windows ---
 
@@ -246,9 +267,10 @@ class _Builder:
                          and 0 < centre(run[0]["box"])[1] - m["last"] <= 3 * m["pitch"]), None)
             if menu is None:
                 opener = R.opener(panel, self.free_groups(), run)
-                if opener is None:
+                title = opener["text"] if opener is not None else self.submenu_of(panel, run, pitch)
+                if title is None:
                     continue
-                menu = {"x": run[0]["box"][0], "pitch": pitch, "header": self.add("menu", opener["text"], (), panel)}
+                menu = {"x": run[0]["box"][0], "pitch": pitch, "header": self.add("menu", title, (), panel)}
                 menus.append(menu)
             else:
                 panel = join([menu["header"].box, panel])
@@ -280,41 +302,62 @@ class _Builder:
                 y0, y1 = max(e.box[1], pb[1]), min(R.bottom(e.box), R.bottom(pb))
                 e.box = (pb[0], y0, pb[2], y1 - y0)
 
+    def submenu_of(self, panel: Box, run: list[dict], pitch: float) -> str | None:
+        """12-13 (review): a submenu opens to the side of its item, not under a word: an item marked ``submenu``
+        whose right edge meets the panel's left edge (within 8 px) and whose row is the panel's first. Its text
+        names the menu."""
+        top = centre(run[0]["box"])[1]
+        for e in self.elements:
+            if (e.kind == "item" and "submenu" in e.state and abs(right(e.box) - panel[0]) <= 8
+                    and abs(centre(e.box)[1] - top) <= pitch):
+                return e.text
+        return None
+
     # --- toggles ---
 
     def find_toggles(self) -> None:
         made: list[Box] = []
         for b in sorted(self.boxes, key=lambda b: -R.area(b["box"])):
             bb = b["box"]
-            if any(inside(bb, m, 2) for m in made):
+            if any(inside(bb, m, 2) for m in made) or self.grid_cell(bb):
                 continue
-            state = R.toggle_state(b, self.boxes)
-            if state is None:
+            state = R.toggle_state(b, self.boxes, self.edges)
+            if state is not None and self.toggle(bb, state, made):
+                self.used.add(id(b))
+        # 12-13 (review): a plain square whose tick touches its border (a black tick on white, a light one on dark)
+        # is one outline with the tick, its inside cut in pieces: no box above holds it
+        for e in self.edges:
+            eb = box(e)
+            if any(inside(eb, m, 2) for m in made) or self.grid_cell(eb) or R.ticked_square(e, self.flats) is None:
                 continue
-            cy = centre(bb)[1]
-            labels = [e for e in self.elements if e.kind == "item" and abs(centre(e.extra["label"])[1] - cy)
-                      <= bb[3] / 2 + 3 and 0 <= e.extra["label"][0] - right(bb) <= 2.5 * bb[3] + 4]
-            groups = [g for g in self.free_groups() if abs(centre(g["box"])[1] - cy) <= bb[3] / 2 + 3
-                      and 0 <= g["box"][0] - right(bb) <= 2.5 * bb[3] + 4]
-            ring = max((e for e in self.edges if inside(bb, box(e), 4) and R.area(box(e)) <= 2 * R.area(bb)),
-                       default=None, key=lambda e: R.area(box(e)))
-            outer = join([bb, box(ring)]) if ring is not None else bb
-            if labels:
-                item = labels[0]
-                item.kind, item.state = "toggle", (state,) + item.state
-                item.extra["check"] = outer
-            elif groups:
-                g = min(groups, key=lambda g: g["box"][0])
-                self.used.add(id(g))
-                el = self.add("toggle", g["text"], (state,), join([outer, g["box"]]), label=g["box"], check=outer)
-                el.ink = g["ink"]
-            else:
-                continue
-            made.append(outer)
-            self.used.add(id(b))
-            for p in self.free_pool():
-                if R.iou(box(p), outer) >= 0.4 or inside(box(p), outer, 3):
-                    self.used.add(id(p))
+            self.toggle(eb, "on", made)
+
+    def toggle(self, bb: Box, state: str, made: list[Box]) -> bool:
+        """A checkbox or radio at ``bb`` with its label to its right (an item already made, else a free group)."""
+        cy = centre(bb)[1]
+        labels = [e for e in self.elements if e.kind == "item" and abs(centre(e.extra["label"])[1] - cy)
+                  <= bb[3] / 2 + 3 and 0 <= e.extra["label"][0] - right(bb) <= 2.5 * bb[3] + 4]
+        groups = [g for g in self.free_groups() if abs(centre(g["box"])[1] - cy) <= bb[3] / 2 + 3
+                  and 0 <= g["box"][0] - right(bb) <= 2.5 * bb[3] + 4]
+        ring = max((e for e in self.edges if inside(bb, box(e), 4) and R.area(box(e)) <= 2 * R.area(bb)),
+                   default=None, key=lambda e: R.area(box(e)))
+        outer = join([bb, box(ring)]) if ring is not None else bb
+        if labels:
+            item = labels[0]
+            item.kind, item.state = "toggle", (state,) + item.state
+            item.extra["check"] = outer
+        elif groups:
+            g = min(groups, key=lambda g: g["box"][0])
+            self.used.add(id(g))
+            el = self.add("toggle", g["text"], (state,), join([outer, g["box"]]), label=g["box"], check=outer)
+            el.ink = g["ink"]
+        else:
+            return False
+        made.append(outer)
+        for p in self.free_pool():
+            if R.iou(box(p), outer) >= 0.4 or inside(box(p), outer, 3):
+                self.used.add(id(p))
+        return True
 
     # --- tabs ---
 
@@ -365,17 +408,19 @@ class _Builder:
                      if not any(right(t["box"]) - s["box"][0] > 2 for t in slots[:i])]
             if len(slots) < 2 or sum(s["box"][2] for s in slots) < 0.7 * rb[2]:
                 continue
+            if any(self.grid_cell(s["box"]) for s in slots):
+                continue
             for s in slots:
                 if id(s) not in self.used:
                     self.button(s, family=("bar", rb), slot=rb)
                     self.used.add(id(s))
         for b in sorted(self.boxes, key=lambda b: R.area(b["box"])):
             bb = b["box"]
-            if id(b) in self.used or not 16 <= bb[3] <= 60 or bb[2] < 16:
+            if id(b) in self.used or not 16 <= bb[3] <= 60 or bb[2] < 16 or self.grid_cell(bb):
                 continue
             if bb[2] > 400:   # only a field is that wide
-                light = R.luma(b["fill"]) >= 200 and R.chroma(b["fill"]) <= 30
-                if b["framed"] and light and bb[2] >= 4 * bb[3] and not any(inside(bb, p, 2) for p in self.panels):
+                if (b["framed"] and self.entry(b) and bb[2] >= 4 * bb[3]
+                        and not any(inside(bb, p, 2) for p in self.panels)):
                     self.field(b, [g for g in self.free_groups() if holds(bb, centre(g["box"]))][:1])
                 continue
             if any(holds(w["bar"], centre(bb)) for w in self.windows) or any(inside(bb, p, 2) for p in self.panels):
@@ -385,21 +430,37 @@ class _Builder:
                 continue
             self.button(b, family=("in", b.get("parent")))
 
+    def entry(self, b: dict) -> bool:
+        """A fill a field may have: plain and light, or (12-13, review: a dark theme) plain and unlike the fill
+        around it."""
+        fill = b["fill"]
+        if R.chroma(fill) > 30:
+            return False
+        if R.luma(fill) >= 200:
+            return True
+        parent = R.parent_fill(self.boxes, self.boxes.index(b))
+        return parent is not None and R.cdiff(fill, parent) > 24
+
     def button(self, b: dict, family, slot: Box | None = None) -> None:
         bb = b["box"]
         groups = [g for g in self.free_groups() if holds(bb, centre(g["box"]))]
         marks = [p for p in self.free_pool() if inside(box(p), bb, 1) and box(p) != bb]
         words = sum(len(g["words"]) for g in groups)
-        if len(groups) > 1 or words > 3:
-            return
         # 12-13: a framed box holding only a smaller framed box is a frame around a button, not one
         marks = [p for p in marks if R.iou(box(p), bb) < 0.7]
         # a drop-down's arrow: a small flat mark (twice as wide as tall) at the box's right end
         arrow = next((p for p in marks if p["w"] <= 14 and p["h"] <= 10 and p["w"] >= 1.6 * p["h"]
                       and centre(box(p))[0] > bb[0] + 0.7 * bb[2] and (groups or len(marks) > 1)), None)
         icons = [p for p in marks if p is not arrow]
-        light = R.luma(b["fill"]) >= 200 and R.chroma(b["fill"]) <= 30
-        if b["framed"] and bb[2] >= 4 * bb[3] and light and words <= 1 and arrow is None and not icons and slot is None:
+        entry = b["framed"] and bb[2] >= 4 * bb[3] and self.entry(b) and arrow is None and not icons and slot is None
+        # 12-13 (review): a field by its shape, whatever it holds: its text starts at its left edge (a button's
+        # label is centred), so "my notes.txt" or four tags in an entry are its value, not a button or nothing
+        if entry and len(groups) <= 1 and (not groups or groups[0]["box"][0] - bb[0] <= 12):
+            self.field(b, groups)
+            return
+        if len(groups) > 1 or words > 3:
+            return
+        if entry and words <= 1:
             self.field(b, groups)
             return
         if not groups and not icons:
@@ -492,10 +553,33 @@ class _Builder:
 
     # --- icons, text, objects ---
 
-    def find_icons(self, scene_mode: bool) -> None:
+    def scene_areas(self) -> list[Box]:
+        """Where the scene pass (grid, objects, regions) runs. The whole frame when no window is on it; else the
+        board (a grid), and each window's client area (below its title bar) that is mostly colourful fills, a map.
+        12-13 (review): every game in the VM runs inside the window manager's frame, so "no window" alone left a
+        board in a window as nameless icons; a text area or a dialog has no such fills."""
+        if not self.windows:
+            return [self.screen]
+        areas = [self.grid.box] if self.grid is not None else []
+        for w in self.windows:
+            wb, bar = w["box"], w["bar"]
+            client = (wb[0], R.bottom(bar), wb[2], R.bottom(wb) - R.bottom(bar))
+            if client[3] <= 0 or any(R.meet(client, a) for a in areas):
+                continue
+            big = [f for f in self.flats if inside(box(f), client, 2) and f["area"] >= 0.015 * self.W * self.H]
+            if sum(f["area"] for f in big if R.saturated(f["fill"])) >= 0.15 * R.area(client):
+                areas.append(client)
+        return areas
+
+    def in_scene(self, point) -> bool:
+        return any(holds(a, point) for a in self.areas)
+
+    def find_icons(self) -> None:
         for p in self.free_pool():
             pb = box(p)
             pc = centre(pb)
+            if self.grid_cell(pb):
+                continue   # a board's cell outline: neither an icon nor a label's (12-13, review)
             # an icon just left of a label is that label's (a folder before "desk"): folded into the item
             # 12-13: an icon as tall as the text at least, and not a flat arrow (a column's sort mark is not "Size")
             row = [g for g in self.groups if abs(centre(g["box"])[1] - pc[1]) <= max(pb[3], g["box"][3]) / 2 + 2
@@ -518,8 +602,8 @@ class _Builder:
                 self.picture(holder, pb)
                 target.extra["icon"] = {"box": pb, "dh": holder.dh, "fp": holder.fp, "sd": holder.extra.get("sd", 0)}
                 continue
-            if scene_mode:
-                continue
+            if self.in_scene(pc):
+                continue   # left for the scene pass
             self.used.add(id(p))
             el = self.add("icon", "", (), pb)
             self.picture(el, pb)
@@ -537,16 +621,18 @@ class _Builder:
             el.ink = g["ink"]
 
     def find_scene(self) -> None:
-        """No window: a board, a map, a drawing. A grid if there is one, objects on it or on the regions, and the
-        regions themselves by colour."""
-        self.grid = find_grid(self.flats)
+        """A board, a map, a drawing (``scene_areas``): the grid if there is one, objects on it or on the regions,
+        and the regions themselves by colour."""
         members = set(self.grid.members) if self.grid else set()
         if self.grid is not None:
             self.add("grid", f"{self.grid.cols}x{self.grid.rows}", (), self.grid.box)
         objects = 0
         for p in self.free_pool():
             pb = box(p)
-            if self.grid is None and pb[2] * pb[3] > 0.25 * self.W * self.H:
+            area = next((a for a in self.areas if holds(a, centre(pb))), None)
+            if area is None or self.grid_cell(pb):   # 12-13 (review): a cell's own outline is not a thing on it
+                continue
+            if self.grid is None and pb[2] * pb[3] > 0.25 * R.area(area):
                 continue
             bodies = [f for f in self.flats if inside(box(f), pb, 2) and f["area"] * 4 >= R.area(pb)
                       and self.flats.index(f) not in members]
@@ -573,6 +659,8 @@ class _Builder:
         regions: dict[str, list[dict]] = {}
         for i, f in enumerate(self.flats):
             if i in members or f["area"] < 0.015 * self.W * self.H:
+                continue
+            if not any(inside(box(f), a, 2) for a in self.areas):
                 continue
             if self.grid is not None and (inside(box(f), self.grid.box, 2) or inside(self.grid.box, box(f), 2)):
                 continue
@@ -640,7 +728,8 @@ class _Builder:
         for e in self.elements:
             holder = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
                            if inside(e.box, w["box"], 2) and e.kind != "window"), self.screen)
-            if self.grid is not None and e.kind == "object" and self.grid.cell(centre(e.box)):
+            # 12-13 (review): anything on the board is placed by its cell (a minesweeper's digits are text)
+            if self.grid is not None and e.kind not in HEADERS and self.grid.cell(centre(e.box)):
                 e.at = self.grid.cell(centre(e.box))
             elif e.kind not in HEADERS:
                 e.at = R.zone(e.box, holder)
@@ -692,16 +781,17 @@ def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame
     b = _Builder(raw, focus, vocab)
     b.read()
     b.find_windows()
+    b.grid = find_grid(b.flats)   # 12-13 (review): before the controls, so a board's cells are never buttons
     b.find_stacks()
     b.find_toggles()
     b.find_buttons()
     b.find_tabs()
     b.find_headers()
-    scene_mode = not b.windows
-    b.find_icons(scene_mode)
+    b.areas = b.scene_areas()
+    b.find_icons()
     b.widen_rows()
     b.find_text()
-    if scene_mode:
+    if b.areas:
         b.find_scene()
     b.sibling_states()
     elements, top = b.finish()

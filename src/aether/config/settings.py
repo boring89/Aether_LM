@@ -62,7 +62,7 @@ DESKTOP = os.environ.get("AETHER_DESKTOP", "1").lower() in ("1", "true", "yes")
 # M40 (12-13): general eyes for the desktop (aether.perception.eyes): elements, change after each action, a visual
 # vocabulary she builds. Read only by the daemon, as DESKTOP is; 0 leaves M39's OCR lines alone. Her sight names at
 # most EYES_NAMES_PER_DAY unknown icons a day (one small picture each).
-EYES = os.environ.get("AETHER_EYES", "1").lower() not in ("0", "false", "no")
+EYES = os.environ.get("AETHER_EYES", "1").strip().lower() in ("1", "true", "yes")  # 12-13: as every other flag
 EYES_NAMES_PER_DAY = int(os.environ.get("AETHER_EYES_NAMES_PER_DAY", "12"))
 # Claude visits (12-10): on only when an API key is there (aether.visitor.load_key); AETHER_VISITOR=0 turns it off
 VISITOR = os.environ.get("AETHER_VISITOR", "1").lower() in ("1", "true", "yes")

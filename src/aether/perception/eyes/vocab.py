@@ -182,12 +182,15 @@ class Vocabulary:
         return next((i for i, w in enumerate(self.words) if dh in (w.get("dh") or [])), None)
 
     def find(self, dh: str, fp: str | None, sd: float = 99.0) -> tuple[int, float] | None:
-        """The word for a picture and how far it is: an exact hash (confirmed once by a print), else the
-        nearest print within NEAR."""
+        """The word for a picture and how far it is: an exact hash (confirmed once by a print, or with no print
+        to check it), else the nearest print within NEAR."""
         if not plain(dh, sd):
             i = self._by_dh(dh)
             if i is not None:
-                if dh in self._confirmed:
+                # 12-13 (review): with no print to say otherwise (the parse prints at most 16 a frame, and a word
+                # may have been kept before its picture had one) the exact hash is the word; a print that points
+                # elsewhere still overrules it
+                if dh in self._confirmed or not fp or not self._prints[i]:
                     return i, 0.0
                 near = self._nearest(fp)
                 if near is not None and near[0] == i and near[1] <= NEAR:
@@ -205,6 +208,10 @@ class Vocabulary:
             return None
         i, d = found
         w = self.words[i]
+        if fp and not self._prints[i] and not plain(dh, sd):   # its first print: the hash is confirmed by it
+            self._add_picture(i, dh, fp, sd)
+            self._confirmed.add(dh)
+            self.dirty = True
         if not w.get("name"):
             return None
         w["hits"] = int(w.get("hits") or 0) + 1
@@ -254,6 +261,8 @@ class Vocabulary:
                 return False
             w.update(name=name, source=source, tentative=False, varies=False, last=self.today())
             self._add_picture(found[0], dh, fp, sd)
+        elif not fp:
+            return False   # 12-13 (review): a new word needs a print, or it could never be found again
         else:
             self._new(name, source, kind, dh, fp, sd, tentative=False)
         self.dirty = True
@@ -266,6 +275,8 @@ class Vocabulary:
             return
         found = self.find(dh, fp, sd)
         if found is None or found[1] > SAME:
+            if not fp:
+                return   # 12-13 (review): a print-less word is never found again; one a frame filled the file
             self._new(name, "label", "icon", dh, fp, sd, tentative=False)
             self.dirty = True
             return
@@ -287,6 +298,8 @@ class Vocabulary:
             return
         found = self.find(dh, fp, sd)
         if found is None or found[1] > SAME:
+            if not fp:
+                return
             self._new(name, "did", kind, dh, fp, sd, tentative=True)
             self.dirty = True
             return

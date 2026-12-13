@@ -131,7 +131,10 @@ def is_glyph(word: dict, edges: list[dict], height: float, alone: bool) -> dict 
     match = max(((iou(wb, box(e)), e) for e in edges if e["w"] >= 5 and e["h"] >= 5), default=(0, None),
                 key=lambda pair: pair[0])
     e = match[1] if match[0] >= 0.5 else None
-    if e is not None and (e["h"] > 1.2 * height or e["ch"] > 60 or e["w"] > 1.3 * e["h"]):
+    # 12-13 (review): an edge's chroma is often its background's (white text on a blue title bar): a letter or
+    # digit OCR is sure of is not made an icon by it ("Untitled 1 - Mousepad" lost its "1")
+    letter = word["t"].isalnum() and word.get("c", 1) >= 0.5
+    if e is not None and (e["h"] > 1.2 * height or (e["ch"] > 60 and not letter) or e["w"] > 1.3 * e["h"]):
         return e
     if not word["t"].isalnum():
         if e is not None and not e["text"] and e["w"] * e["h"] >= 30:
@@ -313,10 +316,11 @@ def opener(panel: Box, groups: list[dict], run: list[dict]) -> dict | None:
 
 # --------------------------------------------------------------------------- toggles
 
-def toggle_state(b: dict, boxes: list[dict]) -> str | None:
+def toggle_state(b: dict, boxes: list[dict], edges: list[dict] = ()) -> str | None:
     """Is a small square or round box a checkbox or radio, and is it on? None when it is neither.
 
-    - a hollow square: a border of 1-2 px around a light, plain fill -> off;
+    - a hollow square: a border of 1-2 px around a plain fill, light or (12-13, review: a dark theme) unlike its
+      border -> off; with a tick or dot of contrasting ink inside it (black on white, light on dark) -> on;
     - a square filled with a strong colour, with something (a tick) cut out of it -> on;
     - a ring's inside (a plain disc, filling about pi/4 of its box) -> off; with a dot in it (the inside then
       fills under 60% of its box, and a smaller box sits in it) -> on.
@@ -325,7 +329,11 @@ def toggle_state(b: dict, boxes: list[dict]) -> str | None:
     if f is None or not (9 <= fb[2] <= 22 and 9 <= fb[3] <= 22 and abs(fb[2] - fb[3]) <= 2):
         return None
     fill, fr = b["fill"], f["fr"]
-    if b["framed"] and b["border"] is not None and chroma(fill) <= 30 and luma(fill) > 180 and fr >= 0.85:
+    hollow = (b["framed"] and b["border"] is not None and chroma(fill) <= 30
+              and (luma(fill) > 180 or cdiff(b["border"], fill) >= 60))
+    if hollow and _ink_mark(fb, fill, edges):
+        return "on"
+    if hollow and fr >= 0.85:
         return "off"
     inner = box(f)
     whole = all(abs(a - b) <= 2 for a, b in zip(inner, fb))   # a checkbox's fill covers its square
@@ -342,6 +350,37 @@ def toggle_state(b: dict, boxes: list[dict]) -> str | None:
     if fr < 0.6 and dots:   # a dot in the middle of a ring
         return "on"
     return None
+
+
+def _ink_mark(fb: Box, fill, edges: list[dict]) -> bool:
+    """A tick or a dot inside a plain square: an outline within it, at least a third of its side, whose ink differs
+    from the fill by more than 60 in luma (12-13, review: a black tick on white, a light one on dark)."""
+    for e in edges:
+        eb = box(e)
+        if eb == fb or not inside(eb, fb, 0) or max(eb[2], eb[3]) < fb[2] / 3 or area(eb) * 10 >= area(fb) * 9:
+            continue
+        if max(abs(luma(c) - luma(fill)) for c in (e["lo"], e["hi"])) > 60:
+            return True
+    return False
+
+
+def ticked_square(e: dict, flats: list[dict]):
+    """12-13 (review): a checkbox ticked in ink unlike its plain fill, the tick touching the border: the outline is
+    one piece with the tick, and the tick cuts the inside into fills that cover 40-85% of it. Returns the fill, or
+    None. (A hollow square's inside is one fill, whole: the outlined box and ``toggle_state`` see it.)"""
+    eb = box(e)
+    if e["text"] or not (9 <= eb[2] <= 22 and 9 <= eb[3] <= 22 and abs(eb[2] - eb[3]) <= 2):
+        return None
+    inner = [f for f in flats if inside(box(f), eb, 0) and box(f) != eb]
+    if not inner or any(chroma(f["fill"]) > 30 for f in inner):
+        return None
+    fill = max(inner, key=lambda f: f["area"])["fill"]
+    if any(cdiff(f["fill"], fill) > 30 for f in inner):
+        return None
+    side = (eb[2] - 2) * (eb[3] - 2)   # inside a 1 px border
+    if not 0.4 * side <= sum(f["area"] for f in inner) < 0.85 * side:
+        return None
+    return fill if max(abs(luma(c) - luma(fill)) for c in (e["lo"], e["hi"])) > 60 else None
 
 
 # --------------------------------------------------------------------------- shapes

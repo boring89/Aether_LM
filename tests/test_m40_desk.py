@@ -13,14 +13,16 @@ import unittest
 from pathlib import Path
 
 from aether.core import Result
-from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, Action, DesktopMixin, desk_prompt, done_line,
-                                   parse_actions)
+from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, GRID_NOTE, Action, DesktopMixin, desk_prompt,
+                                   done_line, parse_actions)
 from aether.perception.eyes.eyes import Eyes
+from aether.perception.eyes.kit import VERSION, EyesKit
 from aether.perception.eyes.render import render
 from aether.perception.eyes.scene import Element, Scene, build_scene
 from aether.perception.eyes.vocab import Vocabulary
 from aether.perception.vision import PerceptionError
 from aether.vm.desktop import DEPLOYED_OPS, Desk, Refused
+from aether.vm.machine import VMError
 from test_m39_desktop import LINE_TASK, FakeDesk, FakeGuest
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -50,10 +52,14 @@ class FakeVM:
         self.ops: list[tuple[str, dict]] = []
         self.focus, self.captures = focus, 0
 
+    fail_capture = 0   # the capture that raises the guest's error (0: none)
+
     def call(self, op, **params):
         self.ops.append((op, params))
         if op == "display.capture":
             self.captures += 1
+            if self.captures == self.fail_capture:
+                raise VMError("AGENT_ERROR", "Input/output error")
             return {"width": 1024, "height": 768, "frame": self.captures, "focus": self.focus, "pointer": [0, 0],
                     "png": base64.b64encode(f"screen {self.captures}".encode()).decode()}
         return {}
@@ -99,14 +105,17 @@ class FakeEyes:
 
     def diff(self, before, after):
         self.calls.append("diff")
-        return {"boxes": [list(b) + [99] for b in (self.boxes.pop(0) if self.boxes else [])]}
+        boxes = self.boxes.pop(0) if self.boxes else []
+        if isinstance(boxes, dict):   # a whole difference, as the helper gives it
+            return boxes
+        return {"boxes": [list(b) + [99] for b in boxes]}
 
-    def name(self, el, word):
+    def name(self, el, word, png=None):
         self.calls.append("name")
         self.named.append((el.id, word))
         return True
 
-    def learn_effect(self, el, effect):
+    def learn_effect(self, el, effect, png=None):
         self.effects.append((el.id, effect))
 
     def new_session(self):
@@ -287,6 +296,115 @@ class DeskTest(unittest.TestCase):
         desk.serve(self.vm, "click", {"text": "save"})
         self.assertEqual(self.vm.sent("hid.click"), [("hid.click", {"x": 312, "y": 206})])
 
+    # --- 12-13: the review's findings ---
+
+    def test_a_blinker_is_learned_while_settling(self):
+        """A small box that changes and changes back is learned, not reported, and the wait goes on."""
+        blink = (400, 300, 10, 14)
+        eyes = FakeEyes(save_screen(), boxes=[[blink], [], [blink], []])
+        desk = self.desk(eyes)
+        desk.look(self.vm)
+        result = desk.serve(self.vm, "key", {"key": "Enter"})
+        self.assertEqual(desk.blinkers.current(), [blink])
+        self.assertEqual(result["change"]["summary"], "nothing changed")
+        self.assertEqual(eyes.calls.count("diff"), 5, "polled to the end, not stopped by the blink")
+
+    def test_a_small_change_that_holds_is_a_change(self):
+        typed = (400, 300, 10, 14)
+        eyes = FakeEyes(save_screen(), boxes=[[typed], [typed]])
+        desk = self.desk(eyes)
+        desk.look(self.vm)
+        desk.serve(self.vm, "key", {"key": "Enter"})
+        self.assertEqual(desk.blinkers.current(), [])
+        self.assertEqual(eyes.calls[-3:], ["diff", "diff", "see"])
+
+    def test_a_quick_click_reports_against_the_newest_screen(self):
+        """TYPE then CLICK #2 of the screen shown first: the click's change is measured from what TYPE left."""
+        def typed(text, width):
+            s = save_screen()
+            s.elements[3] = element("text", text, (120, 200, width, 12), 3)
+            return s
+
+        after = typed("hello", 40)
+        after.diff = {"boxes": [[120, 200, 80, 12, 99]]}
+        eyes = FakeEyes(save_screen(), typed("hello world", 80), after,
+                        boxes=[[[120, 200, 80, 12]], [], [[120, 200, 80, 12]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        desk.serve(self.vm, "type", {"text": " world"})
+        result = desk.serve(self.vm, "click", {"element": 2, "scene": number})
+        self.assertEqual(self.vm.sent("hid.click")[-1], ("hid.click", {"x": 686, "y": 110}), "the old point")
+        self.assertEqual(result["change"]["summary"], '"hello world" now reads "hello"')
+        self.assertEqual(eyes.effects, [(2, None)], "nothing from the earlier TYPE is learned as the icon's effect")
+
+    def test_a_click_reads_again_when_the_diff_cannot_be_trusted(self):
+        """A resized frame, 64 boxes, or a caret-sized change on the thing itself: the full read decides."""
+        for diff in ({"resized": True, "frac": 1.0, "boxes": []},
+                     {"frac": 0.01, "boxes": [[i * 9, 700, 4, 4, 16] for i in range(64)]},
+                     [[684, 104, 8, 8]]):
+            eyes = FakeEyes(save_screen(), boxes=[diff])
+            desk = self.desk(eyes)
+            number = desk.look(self.vm)[0]["scene"]
+            eyes.calls.clear()
+            desk.serve(self.vm, "click", {"element": 2, "scene": number})
+            self.assertEqual(eyes.calls[:2], ["diff", "see"], diff)
+
+    def test_a_guest_error_while_settling_is_not_the_eyes(self):
+        eyes = FakeEyes(save_screen())
+        desk = self.desk(eyes)
+        desk.look(self.vm)
+        self.vm.fail_capture = 2
+        with self.assertRaises(VMError):
+            desk.serve(self.vm, "key", {"key": "Enter"})
+        self.assertEqual((desk.eyes_fails, self.vm.captures), (0, 2), "not counted, not captured again")
+
+    def test_a_text_click_on_an_unchanged_screen_reads_nothing(self):
+        eyes = FakeEyes(save_screen())
+        desk = self.desk(eyes)
+        desk.look(self.vm)
+        eyes.calls.clear()
+        desk.serve(self.vm, "click", {"text": "Edit"})
+        self.assertEqual(eyes.calls[:2], ["diff", "diff"], "a diff, no read, before the click")
+        self.assertEqual(eyes.calls.count("see"), 1, "only the settle's read")
+        self.assertEqual(len(self.vm.sent("hid.click")), 1)
+        eyes = FakeEyes(save_screen(), boxes=[[[100, 100, 300, 200]]])
+        desk = self.desk(eyes)
+        desk.look(self.vm)
+        eyes.calls.clear()
+        desk.serve(self.vm, "click", {"text": "Edit"})
+        self.assertEqual(eyes.calls[:2], ["diff", "see"], "changed: read again, from the same capture")
+
+    def test_a_board_cell_is_clicked_by_name(self):
+        desk = Desk(reader, sleep=lambda s: None, eyes=Eyes(RecordedKit("A"), Vocabulary(None)))
+        shown = desk.look(self.vm)[0]
+        self.assertEqual(shown["grid"], "8x8")
+        desk.serve(self.vm, "click", {"cell": "r4c4", "scene": shown["scene"]})
+        self.assertEqual(self.vm.sent("hid.click"), [("hid.click", {"x": 256, "y": 256})])
+        far = desk.serve(self.vm, "click", {"cell": "r9c1", "scene": shown["scene"]})
+        self.assertEqual((far["error"], far["message"]),
+                         ("NOT_ON_SCREEN", "there is no r9c1 on that board (r1c1 to r8c8)"))
+        for bad in ({"cell": "a1", "scene": shown["scene"]}, {"cell": "r1c1"},
+                    {"cell": "r1c1", "text": "x", "scene": shown["scene"]}):
+            with self.assertRaises(Refused):
+                desk.serve(self.vm, "click", bad)
+        plain = self.desk(FakeEyes(save_screen()))
+        number = plain.look(self.vm)[0]["scene"]
+        self.assertEqual(plain.serve(self.vm, "click", {"cell": "r1c1", "scene": number})["message"],
+                         "there is no board on that screen")
+
+    def test_ocr_failing_in_the_helper_falls_back_to_the_reader(self):
+        """eyes.swift exits 1 when Vision's text request fails (as vision.swift does): M39's reader is used."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            stub = tmp / "aether-eyes"
+            stub.write_text("#!/bin/sh\necho 'ocr failed: out of memory' >&2\nexit 1\n")
+            stub.chmod(0o755)
+            desk = self.desk(Eyes(EyesKit(binary=stub), Vocabulary(None)))
+            shown, lines = desk.look(self.vm)
+            self.assertEqual((lines, shown["eyes_off"], desk.eyes_fails), (reader(b"", 0, 0), True, 1))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class BlockingKit:
     def __init__(self, fail=False):
@@ -320,7 +438,7 @@ class RecordedKit:
         return self.raw
 
     def diff(self, a, b):
-        return {"diff": {"boxes": [], "frac": 0}}
+        return {"v": self.raw["v"], "diff": {"boxes": [], "frac": 0}}
 
     def close(self):
         pass
@@ -351,6 +469,26 @@ class EyesTest(unittest.TestCase):
         self.assertIn("BUILD_FAILED", eyes.dead)
         with self.assertRaises(PerceptionError):
             eyes.see(b"png", 1024, 768)
+
+    def test_a_helper_of_another_version_is_not_read(self):
+        kit = RecordedKit("mousepad")
+        kit.raw = dict(kit.raw, v=VERSION + 1)
+        eyes = Eyes(kit, Vocabulary(None))
+        with self.assertRaises(PerceptionError) as caught:
+            eyes.see(b"png", 1024, 768)
+        self.assertEqual(caught.exception.code, "VERSION")
+        desk = Desk(reader, sleep=lambda s: None, eyes=eyes)
+        shown, lines = desk.look(FakeVM())
+        self.assertEqual((lines, shown["eyes_off"]), (reader(b"", 0, 0), True))
+
+    def test_a_newer_source_mid_run_turns_them_aside(self):
+        """12-13 (review): a merge into the live checkout: no compile on the action path, M39's lines instead."""
+        kit = RecordedKit("mousepad")
+        eyes = Eyes(kit, Vocabulary(None))
+        self.assertTrue(eyes.ready())
+        kit.ready = lambda: False
+        self.assertFalse(eyes.ready())
+        self.assertTrue(Desk(reader, sleep=lambda s: None, eyes=eyes).look(FakeVM())[0]["eyes_off"])
 
     def test_see_gives_m39_lines_and_a_scene(self):
         eyes = Eyes(RecordedKit("mousepad-save-as"), Vocabulary(None))
@@ -530,6 +668,20 @@ class GrammarTest(unittest.TestCase):
         self.assertEqual(with_eyes.split("For example:\n")[1], DESK_PROMPT.split("For example:\n")[1])
         self.assertLess(with_eyes.index("NAME #<n>"), with_eyes.index("For example:"))
 
+    def test_a_cell_is_clicked_by_name_only_on_a_board(self):
+        actions, error = parse_actions("THINK: move\nCLICK #3\nCLICK r4c4")
+        self.assertIsNone(error)
+        self.assertEqual([(a.verb, a.arg) for a in actions], [("LINE", ""), ("CELL", "r4c4")])
+        self.assertEqual(actions[1].describe(), "CLICK r4c4")
+        params = DesktopMixin._desk_params
+        board = {"scene": 4, "grid": "8x8", "elements": [], "lines": []}
+        self.assertEqual(params(actions[1], board), {"action": "click", "cell": "r4c4", "scene": 4})
+        self.assertEqual(params(actions[1], {"scene": 4, "elements": [], "lines": []}),
+                         {"action": "click", "text": "r4c4", "occurrence": 1}, "no board: text, as in M39")
+        self.assertIn(GRID_NOTE, desk_prompt(board))
+        self.assertNotIn(GRID_NOTE, desk_prompt({"scene": 4, "elements": []}))
+        self.assertEqual(parse_actions('CLICK "r4c4"')[0][0].verb, "CLICK", "quoted is text")
+
     def test_done_lines_drop_numbers(self):
         self.assertEqual(done_line("CLICK x -> ok: #5 moved"), "CLICK x -> ok: 5 moved")
         self.assertEqual(len(done_line("x" * 300)), 120)
@@ -611,3 +763,21 @@ class AttachTest(unittest.TestCase):
 
         from aether import daemon
         self.assertIn("_attach_eyes(app)", inspect.getsource(daemon.run))
+
+
+class FlagTest(unittest.TestCase):
+    def test_aether_eyes_is_read_as_every_other_flag(self):
+        """12-13 (review): "off" or " 0" (a stray space in the plist) turned the eyes on."""
+        import os
+        import subprocess
+        import sys
+
+        code = ("import importlib, os, sys\nfrom aether.config import settings\nfor v in sys.argv[1:]:\n"
+                "    os.environ['AETHER_EYES'] = v\n    print(importlib.reload(settings).EYES)\n"
+                "os.environ.pop('AETHER_EYES')\nprint(importlib.reload(settings).EYES)")
+        values = ["0", "off", " 0", "false", "no", "1", "yes", " TRUE "]
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+        env.pop("AETHER_EYES", None)
+        done = subprocess.run([sys.executable, "-c", code, *values], capture_output=True, text=True, env=env,
+                              timeout=60)
+        self.assertEqual(done.stdout.split(), ["False"] * 5 + ["True"] * 3 + ["True"], done.stderr)

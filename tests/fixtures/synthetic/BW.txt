@@ -1,0 +1,18 @@
+# 820x650: scene B's map inside a window titled Freeciv, moved by (+10,+38), with a city name (M40 review)
+@bg #2b2b2b
+@rect 10 10 800 630 #ececec
+@rect 10 10 800 28 #3c6eb4
+@text 22 16 15 #ffffff Freeciv
+@line 786 18 798 30 2 #ffffff
+@line 798 18 786 30 2 #ffffff
+@rect 10 38 800 600 #5b8c3a
+@poly 10 418 810 338 810 398 10 478 #3a6ec8
+@line 410 38 410 638 16 #9a9a9a
+@rect 130 138 40 40 #c0392b
+@ellipse 260 288 14 14 #8e44ad
+@ellipse 530 258 9 9 #f1c40f
+@ellipse 660 538 9 9 #f1c40f
+@ellipse 160 558 16 16 #1e5631
+@ellipse 185 543 16 16 #1e5631
+@poly 710 118 740 130 710 142 #ffffff
+@text 560 140 15 #ffffff Rome

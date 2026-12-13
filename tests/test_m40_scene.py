@@ -12,16 +12,16 @@ import time
 import unittest
 from pathlib import Path
 
-from aether.perception.eyes.change import Blinkers, compare, filter_diff
+from aether.perception.eyes.change import Blinkers, compare, crowded, filter_diff
 from aether.perception.eyes.kit import VERSION
 from aether.perception.eyes.render import render
 from aether.perception.eyes.rules import centre, iou
-from aether.perception.eyes.scene import build_scene
+from aether.perception.eyes.scene import Element, Scene, build_scene, clean
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
-DRAWN = ("A", "A2", "B", "B2", "C", "D")
+DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S")
 
 
 def raw(name: str) -> dict:
@@ -143,6 +143,13 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(min(e.id for e in s.numbered() if e.parent and s.elements[e.parent - 1] is dialog), 1,
                          "the dialog's things are numbered first")
 
+    def test_a_digit_in_a_title_is_text(self):
+        """12-13 (review): white "1" on the blue bar was an icon, and the title read "Untitled - Mousepad"."""
+        s = build_scene(raw("mousepad-new-tab"), "Untitled 1 - Mousepad")
+        window = kinds(s, "window")[0]
+        self.assertEqual((window.text, window.state), ("Untitled 1 - Mousepad", ("focused",)))
+        self.assertFalse([e for e in kinds(s, "icon") if iou(e.box, (497, 136, 7, 9)) > 0.3], "no icon over the 1")
+
     def test_new_tab(self):
         s = scene("mousepad-new-tab")
         tabs = kinds(s, "tab")
@@ -216,6 +223,65 @@ class DrawnTest(unittest.TestCase):
         self.assertEqual(len(kinds(s, "icon")), 2, "the close cross and the info sign")
 
 
+class ReviewDrawnTest(unittest.TestCase):
+    """12-13 (review): the scenes drawn for the review's findings."""
+
+    def test_a_board_in_a_window_is_still_a_board(self):
+        s = scene("AW")
+        self.assertEqual([e.text for e in kinds(s, "window")], ["Chess"])
+        self.assertEqual((s.grid.cols, s.grid.rows), (8, 8))
+        self.assertEqual(sorted((e.at, e.text) for e in kinds(s, "object")),
+                         sorted((e.at, e.text) for e in kinds(scene("A"), "object")))
+        self.assertEqual(len(kinds(s, "icon")), 1, "the close cross only")
+
+    def test_a_map_in_a_window_has_regions_and_things(self):
+        s = scene("BW")
+        self.assertEqual([e.text for e in kinds(s, "window")], ["Freeciv"])
+        self.assertLessEqual({"green", "blue"}, set(texts(s, "region")))
+        self.assertEqual(sorted(texts(s, "object")), ["green blob", "purple disc", "red square", "white triangle",
+                                                       "yellow disc", "yellow disc"])
+        self.assertIn("Rome", texts(s, "text"))
+        self.assertEqual(len(kinds(s, "icon")), 1, "the close cross only")
+
+    def test_a_board_with_lines_lists_what_is_in_its_cells(self):
+        s = scene("M")
+        self.assertEqual((s.grid.cols, s.grid.rows), (10, 8))
+        self.assertEqual(sorted((e.kind, e.text, e.at) for e in s.numbered()),
+                         [("object", "black disc", "r5c6"), ("text", "1", "r2c3"), ("text", "2", "r3c7"),
+                          ("text", "3", "r6c2")], "no element per empty cell, no cell as a button")
+        self.assertIn('#1 text "1" (r2c3)', render(s))
+
+    def test_a_field_is_known_by_its_shape(self):
+        fields = {e.text: (e.extra.get("value"), e.state) for e in kinds(scene("F"), "field")}
+        self.assertEqual(fields, {"File name:": ("my notes.txt", ()), "Search:": ("", ("empty",)),
+                                  "Tags:": ("red green blue gold", ()), "Name:": ("notes", ())})
+        self.assertEqual(sorted(texts(scene("F"), "button")), ["Cancel", "Open"], "centred labels stay buttons")
+
+    def test_lone_digits_are_text(self):
+        s = scene("N")
+        read = [(w["t"], tuple(w[k] for k in "xywh")) for line in raw("N")["lines"] if line["c"] >= 0.3
+                for w in line["words"] if w["t"].isdigit() and len(w["t"]) == 1]
+        self.assertGreaterEqual(len(read), 5)
+        for digit, wb in read:
+            self.assertFalse([e for e in kinds(s, "icon") if iou(e.box, wb) > 0.3], digit)
+        self.assertTrue({"4", "5", "7", "Lives: 3", "Score: 120 Level 2"} <= set(texts(s, "text")))
+
+    def test_checkboxes_and_fields_in_a_light_and_a_dark_theme(self):
+        for name in ("G", "G2"):
+            s = scene(name)
+            self.assertEqual({e.text: e.state for e in kinds(s, "toggle")},
+                             {"Autosave": ("off",), "Sound": ("on",)}, name)
+            self.assertEqual([(e.text, e.extra.get("value")) for e in kinds(s, "field")], [("Name:", "aether")], name)
+
+    def test_a_submenu_to_the_side_is_a_menu(self):
+        s = scene("S")
+        menus = {e.text: e for e in kinds(s, "menu")}
+        self.assertEqual(set(menus), {"File", "Open Recent"})
+        self.assertEqual(s.top, menus["Open Recent"].box, "the submenu is the topmost panel")
+        self.assertEqual([e.text for e in s.numbered()[:4]], ["notes.txt", "todo.txt", "plan.md", "Clear History"])
+        self.assertTrue(all(e.kind == "item" for e in s.numbered()[:4]))
+
+
 class ChangeTest(unittest.TestCase):
     def test_a_menu_appears(self):
         c = change("mousepad", "mousepad-file-menu")
@@ -241,8 +307,18 @@ class ChangeTest(unittest.TestCase):
     def test_a_map_has_a_move_a_loss_and_a_find(self):
         c = change("B", "B2")
         self.assertIn("purple disc moved", c.summary)
-        self.assertIn("gone: yellow disc", c.summary)
-        self.assertIn("appeared: yellow disc", c.summary)
+        # 12-13 (review): which coin went and where the new one is
+        self.assertIn("gone: yellow disc (middle)", c.summary)
+        self.assertIn("appeared: yellow disc (top)", c.summary)
+
+    def test_a_difference_its_boxes_cannot_hold_is_said(self):
+        """12-13 (review): a resized frame, or the helper's 64 boxes all used, is not "nothing changed"."""
+        self.assertEqual(crowded({"resized": True, "boxes": []}), "the screen changed size")
+        self.assertEqual(crowded({"boxes": [[i * 10, 0, 4, 4, 9] for i in range(64)]}), "many small changes")
+        self.assertIsNone(crowded({"boxes": [[0, 0, 40, 40, 900]]}))
+        s = scene("mousepad")
+        c = compare(s, s, [], note="the screen changed size")
+        self.assertEqual((c.nothing, c.summary), (False, "the screen changed size"))
 
     def test_a_dialog_appears(self):
         c = change("mousepad", "mousepad-quit-dialog")
@@ -292,7 +368,17 @@ class RenderTest(unittest.TestCase):
                          'button "Default (UTF-8)" (dropdown)', 'button "Text Files" (dropdown)',
                          'button "Cancel"', 'button "Save" (disabled)', "icon ? (top right, 1st of 3)"):
             self.assertTrue(any(expected in line for line in lines), expected)
-        self.assertTrue(all(len(line) <= 80 for line in lines))
+        self.assertTrue(all(len(line) <= 80 for line in lines if not re.match(r"#\d+ (text|field) ", line)))
+
+    def test_a_long_line_is_shown_whole(self):
+        """12-13 (review): M39 showed 100 characters of a line; the view cut a terminal's command at ~57."""
+        command = "aether@localhost:/srv/world$ grep -rn shopping notes/2026/december/lists.txt | sort | head"
+        e = Element("text", clean(command), (), (10, 10, 600, 14))
+        e.id = 1
+        view = render(Scene(1, "", 1024, 768, [e], []))
+        self.assertIn("| sort | head", view)
+        self.assertEqual(clean("x" * 150)[-3:], "...", "a cut shows")
+        self.assertEqual(len(clean("x" * 150)), 100)
 
     def test_no_pixel_values_in_any_view(self):
         for name in SCREENS + DRAWN:

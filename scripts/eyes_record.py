@@ -2,6 +2,7 @@
 
     .venv/bin/python scripts/eyes_record.py             # parse every screen; render missing synthetic PNGs
     .venv/bin/python scripts/eyes_record.py --render    # draw the synthetic scenes again first
+    .venv/bin/python scripts/eyes_record.py AW M         # only these (12-13: the others stay as recorded)
 
 The real screens (tests/fixtures/screens/*.png) are captures from the G16 workshop VM. The synthetic ones
 (tests/fixtures/synthetic/*.txt) are drawn with the vision helper's ``render``: a board, a map, a toolbar of
@@ -35,6 +36,13 @@ def frames() -> dict[str, Path]:
     return found
 
 
+def size_of(source: Path) -> tuple[int, int]:
+    """A drawn scene's size from its first line, ``# 660x680: ...``."""
+    head = source.read_text().split("\n", 1)[0]
+    w, h = head.lstrip("# ").split(":", 1)[0].split("x")
+    return int(w), int(h)
+
+
 def render(again: bool) -> None:
     kit = VisionKit()
     for source in sorted((FIXTURES / "synthetic").glob("*.txt")):
@@ -42,7 +50,7 @@ def render(again: bool) -> None:
         if out.exists() and not again:
             continue
         lines = [line for line in source.read_text().splitlines() if line and not line.startswith("#")]
-        w, h = SIZES[source.stem]
+        w, h = SIZES.get(source.stem) or size_of(source)
         with tempfile.TemporaryDirectory() as tmp:
             drawn = kit.render("\n".join(lines), Path(tmp) / "scene.png", w, h)
             out.write_bytes(drawn.read_bytes())
@@ -52,10 +60,14 @@ def render(again: bool) -> None:
 def main() -> int:
     render("--render" in sys.argv)
     kit = EyesKit()
+    kit.ensure()   # 12-13: a verb never rebuilds a stale binary, so build it here
     out = FIXTURES / "eyes"
     out.mkdir(parents=True, exist_ok=True)
     found = frames()
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
     for name, path in found.items():
+        if only and name not in only:
+            continue
         parsed = kit.parse_file(path)
         (out / f"{name}.json").write_text(json.dumps(parsed, separators=(",", ":"), sort_keys=True) + "\n")
         print(f"{name}: {parsed['ms']['total']} ms, {len(parsed['lines'])} lines, {len(parsed['edges'])} edges, "

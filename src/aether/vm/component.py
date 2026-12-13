@@ -124,6 +124,8 @@ class VMComponent(AbstractComponent):
             element=Schema(int, minimum=1, maximum=60, optional=True,
                            description="click or name: the number of a thing on a shown screen"),
             scene=Schema(int, minimum=1, optional=True, description="click or name: the screen it was shown on"),
+            # 12-13 (review): a board's cell by name (an empty square has no number); the host finds its centre
+            cell=Schema(str, optional=True, description="click: a cell of the board on that screen, as r4c4"),
             names=Schema(int, minimum=0, maximum=1, optional=True,
                          description="open: 1 lets her sight name one icon while she is alone")),
             "Use the VM's desktop like a person: open mousepad or xterm, look (the screen's text, read by OCR), "

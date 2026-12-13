@@ -1,0 +1,19 @@
+# 480x260: the same preferences in a dark theme: an unchecked box, one checked with a light tick, a field (M40 review)
+@bg #6a6a6a
+@rect 20 20 440 220 #2d2d30
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Preferences
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@rect 50 80 16 16 #8a8a8a
+@rect 51 81 14 14 #1e1e1e
+@text 76 80 14 #e0e0e0 Autosave
+@rect 50 120 16 16 #8a8a8a
+@rect 51 121 14 14 #1e1e1e
+@line 53 128 57 132 2 #e0e0e0
+@line 57 132 63 123 2 #e0e0e0
+@text 76 120 14 #e0e0e0 Sound
+@text 50 172 14 #e0e0e0 Name:
+@rect 110 166 260 28 #8a8a8a
+@rect 111 167 258 26 #1e1e1e
+@text 118 172 14 #e0e0e0 aether

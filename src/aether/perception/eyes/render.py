@@ -1,7 +1,8 @@
 """A scene as the few lines of text the model reads (M40, 12-13).
 
 One thing per line, numbered: ``#4 field "Name:" (focused, empty)``, ``#7 icon ? (top right, 1st of 3)``,
-``#3 object white triangle (r5c4)``. Headers (a window, an open menu, a grid) are shown unnumbered above what
+``#3 object white triangle (r5c4)``; a line is at most 80 characters, but a text's or a field's holds its whole
+text (up to 100, as M39's lines). Headers (a window, an open menu, a grid) are shown unnumbered above what
 they hold. No pixel value is ever written: she acts by number and the host keeps the points.
 
 Over the budget (about 2400 characters, ~600 tokens) things are left out in this order: regions, unnamed icons
@@ -12,12 +13,15 @@ the focused area goes last (12-13: a terminal task needs every line of the termi
 
 from __future__ import annotations
 
+import re
+
 from .rules import centre, holds
-from .scene import HEADERS, Element, Scene
+from .scene import HEADERS, MAX_TEXT, Element, Scene
 
 BUDGET = 2400
 MAX_LINE = 80
 ORDINALS = {1: "1st", 2: "2nd", 3: "3rd"}
+CELL = re.compile(r"r\d+c\d+")
 
 
 def _quote(text: str, room: int) -> str:
@@ -51,8 +55,9 @@ def _body(e: Element, room: int) -> str:
 
 
 def _where(e: Element) -> str:
-    """Where a thing is, for the things whose words alone do not tell them apart."""
-    if e.kind in ("icon", "object", "region") or (e.kind == "button" and not e.text):
+    """Where a thing is, for the things whose words alone do not tell them apart, and anything on a board by its
+    cell (12-13, review: a digit in a minesweeper's cell)."""
+    if e.kind in ("icon", "object", "region") or (e.kind == "button" and not e.text) or CELL.fullmatch(e.at):
         return e.at
     return ""
 
@@ -71,6 +76,11 @@ def line(e: Element, nth: str = "") -> str:
         tail = ", ".join(x for x in [where, nth] if x)
         bits = ", ".join(notes + ([tail] if tail else []))
         head = f"#{e.id} "
+        if e.kind in ("text", "field"):
+            # 12-13 (review): a text's whole line (as M39's lines had it, up to 100 characters; a terminal's command
+            # and its output), and a field's label and value each in full: the budget, not the line, bounds them
+            body = _body(e, 2 * (MAX_TEXT + 2) if e.kind == "field" else MAX_TEXT + 2)
+            return head + body + (f" ({bits})" if bits else "")
         room = MAX_LINE - len(head) - len(bits) - 16
         out = head + _body(e, max(12, room)) + (f" ({bits})" if bits else "")
     return out[:MAX_LINE]

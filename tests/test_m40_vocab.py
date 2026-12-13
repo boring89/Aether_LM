@@ -233,7 +233,7 @@ class NamingTest(unittest.TestCase):
             for _ in range(2):
                 self.vocab.new_session()
                 self.vocab.saw(dh)
-            self.eyes._wanted[dh] = (b"png", (1, 2, 12, 12), at(1.0, 1 + DH.index(dh)), 40.0, "icon")
+            self.eyes._wanted[dh] = (b"png", (1, 2, 12, 12), at(1.0, 1 + DH.index(dh)), 40.0, "icon", (1, 2, 12, 12))
 
     def test_one_a_flush_within_the_days_budget(self):
         self.want(DH[1], DH[2], DH[3])
@@ -269,7 +269,7 @@ class NamingTest(unittest.TestCase):
 
     def test_seen_once_is_not_asked(self):
         self.vocab.saw(DH[1])
-        self.eyes._wanted[DH[1]] = (b"png", (1, 2, 12, 12), BASE, 40.0, "icon")
+        self.eyes._wanted[DH[1]] = (b"png", (1, 2, 12, 12), BASE, 40.0, "icon", (1, 2, 12, 12))
         self.assertEqual(self.eyes.flush_names(), 0)
         self.assertEqual(self.namer.calls, 0)
 
@@ -281,3 +281,99 @@ class NamingTest(unittest.TestCase):
         view = render(build_scene(raw, vocab=self.vocab))
         self.assertEqual(sum("button icon play" in line for line in view.splitlines()), 2, view)
         self.assertEqual(self.namer.calls, 0)
+
+
+class PrintKit:
+    """A recorded parse, and a print for any box asked (eyes.swift ``print``)."""
+
+    def __init__(self, name, fp):
+        self.raw = json.loads((FIXTURES / "eyes" / f"{name}.json").read_text())
+        self.fp, self.printed = fp, []
+
+    def parse(self, png, prev=None, **kw):
+        return self.raw
+
+    def print_box(self, png, box):
+        self.printed.append(tuple(box))
+        return {"dh": "", "sd": 40.0, "fp": self.fp}
+
+    def close(self):
+        pass
+
+
+class PrintlessTest(unittest.TestCase):
+    """12-13 (review): the parse prints at most 16 pictures a frame; a word kept for one it did not print was never
+    recognised, and a labelled one made a new word (and a file write) every frame."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.days = Days()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_naming_an_unprinted_picture_asks_its_print_and_it_is_known_again(self):
+        kit = PrintKit("mousepad-save-as", at(1.0, 9))
+        eyes = Eyes(kit, Vocabulary(None, today=self.days))
+        _, scene, _ = eyes.see(b"png", 1024, 768, "Save As")
+        el = next(e for e in scene.elements if e.dh == "010d286040680c05")
+        self.assertIsNone(el.fp, "past the 16 prints")
+        self.assertTrue(eyes.name(el, "back", b"png"))
+        self.assertEqual(kit.printed, [el.extra["pbox"]])
+        for _ in range(3):
+            _, scene, _ = eyes.see(b"png", 1024, 768, "Save As")
+            self.assertEqual(next(e for e in scene.elements if e.dh == el.dh).name, "back")
+
+    def test_no_print_no_new_word(self):
+        v = Vocabulary(None, today=self.days)
+        self.assertFalse(v.learn("back", DH[1], None))
+        v.learn_effect(DH[1], None, "close")
+        v.saw_label(DH[1], None, "Home")
+        self.assertEqual(v.words, [])
+
+    def test_a_word_kept_without_a_print_is_found_by_its_hash_and_takes_one(self):
+        v = Vocabulary(None, today=self.days)
+        v.words = [{"name": "back", "tentative": False, "kind": "icon", "dh": [DH[1]], "prints": [],
+                    "source": "told", "hits": 0, "since": "2026-12-13", "last": "2026-12-13", "varies": False}]
+        v._prints = [[]]
+        self.assertEqual(v.match(DH[1], None), ("back", ""))
+        self.assertEqual(v.match(DH[1], BASE), ("back", ""))
+        self.assertEqual(len(v.words[0]["prints"]), 1, "its first print kept")
+        self.assertEqual(v.match("", at(0.05)), ("back", ""), "and now known by it")
+
+    def test_a_labelled_icon_with_no_print_does_not_fill_the_file(self):
+        data = json.loads((FIXTURES / "eyes" / "mousepad-save-as.json").read_text())
+        home = next(c for c in data["cands"] if c["dh"] == "c040013030743000")
+        home["fp"] = None
+        v = Vocabulary(self.tmp / "eyes.json", today=self.days)
+        writes = []
+        for _ in range(10):
+            build_scene(data, vocab=v)
+            writes.append(v.save())
+        self.assertEqual(len(v.words), 3, "desk, world, games; no word for Home without its print")
+        self.assertLessEqual(sum(writes), 1)
+
+
+class SameTwiceTest(unittest.TestCase):
+    def test_a_picture_named_under_another_hash_is_not_paid_for_again(self):
+        vocab = Vocabulary(None, today=Days())
+        namer = FakeNamer()
+        eyes = Eyes(FakeKit(), vocab, namer, per_day=5)
+        vocab.learn("folder", DH[1], BASE, source="vlm")
+        for _ in range(2):
+            vocab.new_session()
+            vocab.saw(DH[2])
+        eyes._wanted[DH[2]] = (b"png", (1, 2, 12, 12), at(0.1), 40.0, "icon", (1, 2, 12, 12))
+        self.assertEqual(eyes.flush_names(), 0)
+        self.assertEqual((namer.calls, vocab.named_today), (0, 0))
+
+    def test_no_print_to_be_had_no_call(self):
+        vocab = Vocabulary(None, today=Days())
+        namer = FakeNamer()
+        eyes = Eyes(FakeKit(), vocab, namer, per_day=5)   # FakeKit has no print verb
+        for _ in range(2):
+            vocab.new_session()
+            vocab.saw(DH[3])
+        eyes._wanted[DH[3]] = (b"png", (1, 2, 12, 12), None, 40.0, "icon", (1, 2, 12, 12))
+        self.assertEqual(eyes.flush_names(), 0)
+        self.assertEqual((namer.calls, vocab.named_today), (0, 0))
