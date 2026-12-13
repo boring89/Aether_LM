@@ -429,7 +429,7 @@ class VMDesktopComponentTest(unittest.TestCase):
             self.assertTrue(result.ok, params)
             self.assertEqual(result.value["error"], "NOT_ALLOWED", params)
         self.assertEqual(len(self.guest.sent("hid.type")), 1)
-        self.assertEqual(self.guest.sent("hid.key"), [])
+        self.assertEqual(self.guest.sent("hid.key"), [("hid.key", {"key": "Enter"})])  # the allowed line's newline
 
     def test_a_line_built_one_key_at_a_time_is_checked_as_a_whole(self):
         self.terminal()
@@ -941,13 +941,38 @@ class WorkshopGuest(FakeGuest):
             elif len(key) == 1 or key == "Enter":
                 self.put("\n" if key == "Enter" else key)
         elif op == "hid.type" and self.app == "mousepad":
-            self.put(params["text"])
+            self.put(params["text"].replace("\n", ""))  # as on the G16: GTK drops xdotool's typed newline
         elif op == "hid.type" and self.app == "xterm":
             *whole, self.line = (self.line + params["text"]).split("\n")
             for command in whole:
                 self.run(command)
+        elif op == "hid.key" and self.app == "xterm" and params["key"] == "Enter":
+            command, self.line = self.line, ""
+            self.run(command)
         self.draw()
         return value
+
+
+class TypedNewlineTest(unittest.TestCase):
+    """12-13 (end to end on the G16): a typed newline is an Enter key, since Mousepad ignores xdotool's."""
+
+    def test_each_newline_is_sent_as_enter(self):
+        from aether.vm.desktop import Desk
+        sent = []
+
+        class VM:
+            def call(self, op, **params):
+                sent.append((op, params))
+                if op == "display.capture":
+                    return {"width": 1024, "height": 768, "frame": len(sent), "focus": "x - Mousepad",
+                            "pointer": [0, 0], "png": ""}
+                return {}
+
+        desk = Desk(reader=lambda png, w, h: [], sleep=lambda s: None)
+        desk.serve(VM(), "type", {"text": "hello\n\nworld\n"})
+        acts = [(op, p.get("text") or p.get("key")) for op, p in sent if op in ("hid.type", "hid.key")]
+        self.assertEqual(acts, [("hid.type", "hello"), ("hid.key", "Enter"), ("hid.key", "Enter"),
+                                ("hid.type", "world"), ("hid.key", "Enter")])
 
 
 class Golden:

@@ -418,7 +418,14 @@ class Desk:
             if problem:
                 return {"screen": self.last, "error": "NOT_ALLOWED", "message": problem}
         before = self.last
-        vm.call("hid.type", text=text)
+        # 12-13 (end to end on the G16): xdotool's typed newline reaches xterm but Mousepad (GTK) drops it, so
+        # "a\nb" became "ab" in the file; each newline is an Enter key instead
+        parts = text.split("\n")
+        for i, part in enumerate(parts):
+            if part:
+                vm.call("hid.type", text=part)
+            if i < len(parts) - 1:
+                vm.call("hid.key", key="Enter")
         if self.xterm:
             self.pending = (self.pending + text).split("\n")[-1]
         return {"screen": self.settle(vm, before, "\n" in text)}
