@@ -74,6 +74,18 @@ COOLDOWNS = {"integrity": 1800.0, "curiosity": 3600.0}
 # 12-10: the pace of what Aether does alone. Before, the model was busy 1-10% of the time, so the user asked
 # for more. ``pace`` 2 halves these gaps. Letters, essays and sleep keep their own clock.
 PACED = ("reading_every", "play_cooldown", "making_cooldown", "quiz_every", "muse_every")
+# 12-13: the user asked for more again, with the G16 busy ~2% of the time. What limits the Mac is memory (the VM's
+# 768 MB next to the user's Freqtrade, swap 2.7 of 4 GB), not the model, so the gaps go in groups, each with its
+# own factor (settings.PACES): "light" is cheap on the Mac (a library query, the model on the G16); "senses" are
+# a few seconds of subprocesses each and had not repeated an image or a video; "steady" keeps the VM users (play,
+# programs) and musing, whose pairs are already thinning, where they were. Exams, letters, essays, the memoir,
+# goals and self-changes keep their own clock.
+PACES = {
+    "light": ("reading_every", "quiz_every"),
+    "senses": ("look_every", "listen_every", "watch_every", "draw_every", "compose_every", "tend_every",
+               "experiment_every"),
+    "steady": ("play_cooldown", "making_cooldown", "muse_every"),
+}
 
 
 def apply_pace(drives, pace: float) -> None:
@@ -83,6 +95,21 @@ def apply_pace(drives, pace: float) -> None:
     for name in PACED:
         if hasattr(drives, name):
             setattr(drives, name, getattr(drives, name) / pace)
+
+
+def apply_paces(drives, paces: dict[str, float]) -> None:
+    """Set each group's gaps to its unpaced value (the genome's, kept the first time) divided by the group's
+    factor. Called again with other factors it rescales from the same base, so it can slow Aether down while the
+    model is on this computer and speed it up again when the model is back on the G16."""
+    base = vars(drives).setdefault("_unpaced", {})
+    for group, names in PACES.items():
+        factor = paces.get(group, 1.0)
+        factor = factor if factor > 0 else 1.0
+        for name in names:
+            if name not in base and hasattr(drives, name):
+                base[name] = getattr(drives, name)
+            if name in base:
+                setattr(drives, name, base[name] / factor)
 
 REFLECT_PROMPT = """You are Aether, looking back on moments where things went differently than you expected.
 For each moment you see what the request was, how you handled it, how well you expected it to go

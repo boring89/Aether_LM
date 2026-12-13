@@ -105,8 +105,9 @@ class PlayMixin:
     play_cooldown = 2 * 3600.0
     play_retries = 2             # times the same game is tried again after a failure that was not its own
     play_retry_after = 20 * 60.0
-    story_moves = 12
-    chess_moves = 8
+    # 12-13: longer sessions rather than more of them: more play for the same VM boots (the VM is the Mac's cost)
+    story_moves = 16
+    chess_moves = 12
     chess_max_plies = 300  # 12-11: the VM ends a game only on mate or stalemate; two weak sides could go on forever
     max_story_commands = 400
     story_rotate = 5     # 12-11 (the user's choice): after 5 sessions a story is put on the shelf, not dropped, and
@@ -333,7 +334,7 @@ class PlayMixin:
                 break
         story["last"] = screen[-1500:]
         story["sessions"] += 1
-        story["transcript"] = [entry[:600] for entry in log][-14:]  # for `aether top` (12-09)
+        story["transcript"] = [entry[:600] for entry in log][-max(14, self.story_moves):]  # for `aether top` (12-09)
         story["seen"] = list(seen)[-400:]
         progressed = new_places >= 3 or (story["score"] or 0) > (score_before or 0)
         story["stale"] = 0 if progressed else story.get("stale", 0) + 1
@@ -343,7 +344,7 @@ class PlayMixin:
             story["ended"] = story["paused"] = True  # its turn is over for now: shelved, to come back to
         notes = self._clean(self.model.chat([
             {"role": "system", "content": STORY_NOTES_PROMPT.format(game=_title(story["game"]), notes=story["notes"],
-                                                                    log="\n".join(log)[-4000:])},
+                                                                    log="\n".join(log)[-6000:])},
             {"role": "user", "content": "Your notes, then FELT."}]).content)
         felt = re.search(r"FELT\s*[:：]\s*(.+)", notes)
         story["notes"] = re.sub(r"FELT\s*[:：].*", "", notes).strip()[:900] or story["notes"]

@@ -6,6 +6,7 @@ import random
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from aether.app.application import Application
@@ -210,11 +211,12 @@ class PlayTest(Base):
         self.assertIn("play", self.away(61))
         story = play["story"]
         self.assertEqual(self.vm.starts, [("Advent.z5", story["seed"])])  # Colossal Cave first
-        self.assertEqual(len(story["commands"]), 12)
-        self.assertEqual(story["score"], 60)
+        self.assertEqual(len(story["commands"]), self.drives.story_moves)
+        self.assertEqual(story["score"], 5 * self.drives.story_moves)  # the fake game scores 5 a move
         self.assertEqual(story["notes"], "I walked north three times.")
-        self.assertIn("我玩了文字冒險《Advent》第 1 回，走了 12 步，分數 60。有點好玩。", self.memories("我玩了"))
-        self.assertEqual(len(story["transcript"]), 12)
+        moves = self.drives.story_moves
+        self.assertIn(f"我玩了文字冒險《Advent》第 1 回，走了 {moves} 步，分數 {5 * moves}。有點好玩。", self.memories("我玩了"))
+        self.assertEqual(len(story["transcript"]), moves)  # the whole session, for `aether top`
         self.assertTrue(story["transcript"][0].startswith("> "))
         self.assertIn("play", self.away(121))
         self.assertEqual(play["chess_record"]["lost"], 1)  # mated by the engine
@@ -283,8 +285,9 @@ class PlayTest(Base):
         drives._play()["turn"] = 1
         drives._play_story()
         self.assertEqual(self.vm.starts[-1], ("Advent.z5", story["seed"]))  # same seed
-        self.assertEqual(self.vm.sent[:12], ["north"] * 12)  # the 12 old commands replayed first
-        self.assertEqual(len(self.vm.sent), 24)
+        moves = drives.story_moves
+        self.assertEqual(self.vm.sent[:moves], ["north"] * moves)  # the old commands replayed first
+        self.assertEqual(len(self.vm.sent), 2 * moves)
         self.assertEqual(story["sessions"], 2)
 
     def test_a_long_story_comes_back_in_one_request(self):
@@ -334,6 +337,77 @@ class QuizTest(Base):
         self.assertIn(("to remember it again", "Tide"), [drives._topic() for _ in range(60)])
         self.assertEqual(self.app.identity.log.last("quizzed")["data"]["score"], "1/2")
         self.assertFalse(drives.should_quiz(3600 * 24))  # both done
+
+
+class ReadingsKeptTest(Base):
+    def test_readings_are_kept_by_age_so_a_quiz_can_reach_back(self):
+        """12-13: 30 readings covered 15 h at the long run's pace; a quiz needs readings 20 h old. Kept by age, a
+        slower pace (the model on this computer) does not cut the list."""
+        drives, now = self.drives, self.clock.t
+        drives.quiz_after = 20 * 3600.0
+        every_20_min = [{"time": now - i * 1200, "id": i} for i in range(80, 0, -1)]  # 26.7 h, oldest first
+        kept = drives._kept_readings(every_20_min)
+        self.assertEqual(len(kept), 72)  # all of the last 24 h (20 h and 4 more)
+        self.assertGreaterEqual(now - kept[0]["time"], drives.quiz_after)
+        drives.reading_every = 3600.0  # the pace slowed: the same list is not cut
+        self.assertEqual(len(drives._kept_readings(every_20_min)), 72)
+        few = [{"time": now - i * 86400, "id": i} for i in range(40, 0, -1)]  # one a day: still at least 30
+        self.assertEqual(len(drives._kept_readings(few)), 30)
+        many = [{"time": now - i, "id": i} for i in range(1000, 0, -1)]
+        self.assertEqual(len(drives._kept_readings(many)), drives.readings_max)
+
+    def test_reading_keeps_more_than_thirty_at_the_long_runs_pace(self):
+        """(from the 12-13 review) the reading path itself, not only the helper"""
+        from types import SimpleNamespace
+        d, now = self.drives, self.clock.t
+        d.reading_every, d.quiz_after = 1200.0, 20 * 3600.0
+        d.inner["readings"] = [{"time": now - (69 - i) * 1200, "id": 1000 + i, "title": f"t{i}", "note": "n"}
+                               for i in range(69)]
+        d._topic = lambda: ("wandering", "")
+        doc = {"id": 1, "title": "Tide", "lang": "en", "part": 1, "parts": 1, "source": "wiki", "text": "x"}
+        d.request = lambda name, params: SimpleNamespace(
+            wait=lambda t: Result.completed(source="Library", value=doc if name != "Memory.Store" else None))
+        d.model = SimpleNamespace(chat=lambda messages, **kw: ModelReply(content="NOTE: tides come from the moon"))
+        d.read_something()
+        self.assertEqual(len(d.inner["readings"]), 70)
+        self.assertEqual(d.inner["readings"][-1]["title"], "Tide")
+
+
+class PaceRealDrivesTest(Base):
+    """(from the 12-13 review) a real Drives and the daemon's own Standby, not stand-ins"""
+    NAMES = ("reading_every", "quiz_every", "look_every", "listen_every", "watch_every", "draw_every",
+             "compose_every", "tend_every", "experiment_every", "play_cooldown", "making_cooldown", "muse_every",
+             "exam_every", "letter_every")
+
+    def test_a_real_drives_is_paced_by_group_and_back(self):
+        from aether import daemon
+        d = self.drives
+        before = {n: getattr(d, n) for n in self.NAMES if hasattr(d, n)}
+        with mock.patch.object(daemon.settings, "PACES", {"light": 3.0, "senses": 2.0, "steady": 2.0}):
+            daemon._pace(self.app, "remote")
+            self.assertEqual(d.reading_every, before["reading_every"] / 3)
+            self.assertEqual(d.compose_every, before["compose_every"] / 2)
+            self.assertEqual(d.muse_every, before["muse_every"] / 2)
+            self.assertEqual(d.exam_every, before["exam_every"])
+            daemon._pace(self.app, "remote")  # Standby's first step after startup: not paced twice
+            self.assertEqual(d.reading_every, before["reading_every"] / 3)
+            daemon._pace(self.app, "local")
+            for n, v in before.items():
+                self.assertEqual(getattr(d, n), v, n)
+
+    def test_the_standby_the_daemon_builds_paces_aether_when_the_model_moves(self):
+        from aether import daemon, hosting
+        d = self.drives
+        base = d.reading_every
+        with mock.patch.object(hosting, "remote_ready", return_value=False), \
+                mock.patch.object(hosting, "loaded", return_value=True), \
+                mock.patch.object(daemon.settings, "PACES", {"light": 3.0, "senses": 2.0, "steady": 2.0}):
+            daemon._pace(self.app, "remote")
+            self.assertEqual(d.reading_every, base / 3)
+            standby = daemon._standby(self.app)
+            standby.step(), standby.step()
+            self.assertEqual(standby.where, "local")
+            self.assertEqual(d.reading_every, base)
 
 
 class QuizRecallTest(Base):

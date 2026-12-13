@@ -274,8 +274,10 @@ class Standby:
     up_samples = 2
     down_samples = 2
 
-    def __init__(self, remote_up, local_loaded, start_local, stop_local, gpu_busy, hold, release, record=None):
+    def __init__(self, remote_up, local_loaded, start_local, stop_local, gpu_busy, hold, release, record=None,
+                 moved=None):
         self.remote_up, self.local_loaded = remote_up, local_loaded
+        self.moved = moved  # 12-13: told where the model went (the daemon slows Aether down on this computer)
         self.start_local, self.stop_local, self.gpu_busy = start_local, stop_local, gpu_busy
         self.hold, self.release, self.record = hold, release, record
         self.up = self.down = 0
@@ -323,6 +325,8 @@ class Standby:
         self.where = where
         if self.record:
             self.record("model_moved", {"to": where})
+        if self.moved:
+            self.moved(where)
         return where
 
     def status(self) -> dict:

@@ -252,6 +252,17 @@ class ReadingMixin:
                 return result.value
         return None
 
+    readings_max = 400
+
+    def _kept_readings(self, readings: list[dict]) -> list[dict]:
+        """The readings kept: every one younger than a quiz's reach (quiz_after and 4 h more), never fewer than 30
+        nor more than readings_max. 12-13: the last 30 covered only 15 h at 48 readings a day, and a quiz asks
+        only about readings at least quiz_after (20 h) old, so no quiz had been due since 12-11 06:44. By age,
+        not by the gap: a count from the gap would cut the list when the pace slows (the model on this computer)."""
+        now, reach = self.clock(), getattr(self, "quiz_after", 0.0) + 4 * 3600
+        young = sum(1 for r in readings if now - r.get("time", now) <= reach)
+        return readings[-min(max(30, young), self.readings_max):]
+
     def read_something(self) -> dict | None:
         why, topic = self._topic()
         doc, part, web = None, 1, None
@@ -329,7 +340,7 @@ class ReadingMixin:
         entry = {"time": self.clock(), "id": text["id"], "title": text["title"], "lang": text["lang"],
                  "part": text["part"], "why": why, "note": note[:400], "question": question[:200],
                  "surprise": surprise[:200]}
-        self.inner["readings"] = (self.inner["readings"] + [entry])[-30:]
+        self.inner["readings"] = self._kept_readings(self.inner["readings"] + [entry])
         self._met("read", text["title"], note + (f" Question: {question}" if question else ""))
         self.inner["read_times"] = (self.inner["read_times"] + [self.clock()])[-60:]
         self.inner["reading_count"] += 1

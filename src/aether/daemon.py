@@ -253,9 +253,8 @@ def run() -> int:
     habitat = settings.HABITAT and sandbox_available()
     app = Application(autonomy=True, habitat=habitat, network=settings.NETWORK, body=settings.BODY,
                       selfmod=settings.SELFMOD, rehearse=settings.REHEARSE, workshop=settings.WORKSHOP)
-    if app.drives is not None:  # 12-10: the long run's pace (settings.DRIVES_PACE), not the tests'
-        from aether.drives.component import apply_pace
-        apply_pace(app.drives, settings.DRIVES_PACE)
+    if app.drives is not None:  # 12-10: the long run's pace, not the tests'; 12-13: by group (settings.PACES)
+        _pace(app, "local" if settings.is_local_url(settings.MODEL_URL) else "remote")
     daemon = Daemon(app)
     daemon.yielder = _standby(app) if not settings.is_local_url(settings.MODEL_URL) else _yielder(app)
     daemon.visitor = _visitor(daemon)
@@ -313,6 +312,14 @@ def _away(app, reason: str | None) -> None:
         app.maintenance.model_away = reason
 
 
+def _pace(app, where: str | None) -> None:
+    """12-13: the long run's pace by group; back to 1 while the model is on this computer, where every activity
+    took ~3.5x the model time and the Mac shares its 16 GB with the user's Freqtrade."""
+    from aether.drives.component import apply_paces
+    if getattr(app, "drives", None) is not None:
+        apply_paces(app.drives, settings.LOCAL_PACES if where == "local" else settings.PACES)
+
+
 def _model_where(app) -> dict | None:
     """M37: which model answered last and which are up (only with more than one model)."""
     model = getattr(app.lm, "model", None)
@@ -335,7 +342,8 @@ def _standby(app):
         gpu_busy=lambda: (hosting.gpu_busy_average() or 0.0) >= hosting.Yielder.busy_gpu,
         hold=lambda reason: _away(app, reason),
         release=lambda: _away(app, None),
-        record=(lambda kind, data: identity.log.append(kind, data)) if identity is not None else None)
+        record=(lambda kind, data: identity.log.append(kind, data)) if identity is not None else None,
+        moved=lambda where: _pace(app, where))
     # it answers the daemon's yield loop and the status op like the Yielder does
     standby.yielding = False
     standby.resume = lambda: None

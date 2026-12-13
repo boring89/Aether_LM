@@ -47,6 +47,12 @@ MODEL_THINKING = os.environ.get("AETHER_MODEL_THINKING", "0").lower() in ("1", "
 MODEL_MAX_TOKENS = int(os.environ.get("AETHER_MODEL_MAX_TOKENS", "2048"))
 # how much Aether does alone: 2 halves the gaps between readings, games, programs, quizzes, musings (12-10)
 DRIVES_PACE = float(os.environ.get("AETHER_PACE", "2"))
+# 12-13: by group (aether.drives.component.PACES): reading and quizzes 3, the senses 2, the VM users and musing
+# 2 as before. While the model is on this computer (the G16 away), every group goes back to 1.
+PACES = {"light": float(os.environ.get("AETHER_LIGHT_PACE", "3")),
+         "senses": float(os.environ.get("AETHER_SENSE_PACE", "2")),
+         "steady": float(os.environ.get("AETHER_PACE", "2"))}
+LOCAL_PACES = {group: 1.0 for group in PACES}
 # Claude visits (12-10): on only when an API key is there (aether.visitor.load_key); AETHER_VISITOR=0 turns it off
 VISITOR = os.environ.get("AETHER_VISITOR", "1").lower() in ("1", "true", "yes")
 VISITOR_MODEL = os.environ.get("AETHER_VISITOR_MODEL", "claude-sonnet-5-5")  # the user's choice (12-10)

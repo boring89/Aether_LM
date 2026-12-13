@@ -95,6 +95,15 @@ class StandbyTest(unittest.TestCase):
         self.assertEqual(self.standby.step(), "remote")
         self.assertEqual([e for e in self.events if e in ("start", "stop")], ["stop", "start", "stop"])
 
+    def test_it_says_where_the_model_went(self):
+        moves = []
+        self.standby.moved = moves.append
+        self.standby.step(), self.standby.step()
+        self.remote = False
+        self.standby.step(), self.standby.step()
+        self.standby.step()  # still here: not told again
+        self.assertEqual(moves, ["remote", "local"])
+
     def test_with_the_gpu_busy_it_waits_instead_of_starting_the_stand_in(self):
         self.standby.step(), self.standby.step()  # remote, local stopped
         self.remote, self.busy = False, True
