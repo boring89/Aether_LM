@@ -333,6 +333,7 @@ class SelectingVMTest(Base):
         self.assertEqual(vm.host, G16)
         self.assertIs(vm.current, self.remote)
         self.remote._alive_cache = (0.0, True)
+        self.remote._failed_status = self.remote.unreachable_limit - 1  # 12-13: unreachable for a while now
         self.assertFalse(vm.alive())  # unreachable: the component will stop and boot again
         self.assertEqual(self.local.starts, 0)
         vm.stop()
@@ -783,3 +784,111 @@ class AwayTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlipTest(Base):
+    """12-13 review: the G16 is on Wi-Fi. A short drop must not end a game, and a stop it missed is asked again."""
+
+    def boot(self):
+        self.remote.renew(None)
+        self.remote.start()
+        self.remote.status_every = self.remote.retry_every = 0.0  # every question asks
+
+    def test_a_short_drop_keeps_the_vm_alive(self):
+        self.boot()
+        self.transport.up = False
+        for _ in range(self.remote.unreachable_limit - 1):
+            self.assertTrue(self.remote.alive())
+            self.assertTrue(self.remote.unreachable)
+        self.transport.up = True
+        self.assertTrue(self.remote.alive())
+        self.assertFalse(self.remote.unreachable)
+        self.transport.up = False  # the count starts again after an answer
+        self.assertTrue(self.remote.alive())
+
+    def test_a_drop_that_lasts_ends_the_vm_but_is_marked_unreachable(self):
+        self.boot()
+        self.transport.up = False
+        results = [self.remote.alive() for _ in range(self.remote.unreachable_limit)]
+        self.assertEqual(results[-1], False)
+        self.assertTrue(self.remote.unreachable)
+
+    def test_an_answered_dead_vm_is_dead_at_once(self):
+        self.boot()
+        self.transport.running["workshop"] = False
+        self.assertFalse(self.remote.alive())
+        self.assertFalse(self.remote.unreachable)
+
+    def test_a_stop_that_did_not_reach_the_g16_is_asked_again(self):
+        self.boot()
+        self.transport.up = False
+        self.remote.stop()
+        self.assertTrue(self.remote.stop_owed)
+        self.remote.settle_every = 0.0
+        self.assertFalse(self.remote.settle())  # still away
+        self.assertTrue(self.remote.stop_owed)
+        self.transport.up = True
+        self.assertTrue(self.remote.settle())
+        self.assertFalse(self.remote.stop_owed)
+        self.assertFalse(self.transport.running["workshop"])
+        self.assertEqual(self.transport.calls[-1], ("stop", "workshop"))
+
+    def test_a_new_daemon_stops_what_an_earlier_one_left_running(self):
+        self.transport.running["workshop"] = True  # left by an earlier daemon
+        vm = self.selecting()
+        self.assertTrue(vm.stop_owed)
+        self.assertTrue(vm.settle())
+        self.assertFalse(self.transport.running["workshop"])
+        self.assertFalse(vm.stop_owed)
+
+    def test_settle_never_stops_the_vm_in_use_and_waits_between_tries(self):
+        vm = self.selecting()
+        vm.renew(self.golden)
+        vm.start()
+        self.remote.stop_owed = True
+        self.assertTrue(vm.settle())  # the G16's VM is the current one: nothing to do
+        self.assertTrue(self.transport.running["workshop"])
+        vm.stop()
+        self.transport.up = False
+        vm.stop  # noqa: B018
+        self.remote.stop_owed, self.remote._settled_at = True, 0.0
+        before = len(self.transport.calls)
+        vm.settle()
+        vm.settle()  # within settle_every: not asked twice
+        self.assertEqual(len(self.transport.calls) - before, 1)
+
+    def test_the_component_rides_out_a_drop_and_does_not_spend_its_restarts(self):
+        world = self.tmp / "world"
+        (world / "workshop").mkdir(parents=True)
+        self.agent.WORLD = str(world.resolve())
+        self.agent.PYTHON = __import__("sys").executable
+        component = VMComponent(self.selecting(), open_apps=(), on_demand=True,
+                                fresh_from=VirtualMachine(self.tmp / "golden"))
+        component.push = lambda *a, **k: None
+        component.on_initialize()
+        self.assertTrue(component.on_request("VM.Run", {"name": "a.py", "code": "print(1)"}).ok)
+        self.remote.status_every, self.remote.retry_every = 0.0, 60.0
+        self.transport.up = False
+        component.vm.call = lambda op, **p: {"pid": 1}  # the bridge rides out the drop (ServerAlive)
+        component.tick()
+        component.tick()  # within retry_every: not asked again
+        self.assertEqual(self.remote._failed_status, 1)
+        self.assertEqual(component.restarts, 0)  # one missed answer: still the same VM
+        self.remote.retry_every, self.remote._alive_cache = 0.0, (0.0, True)
+        for _ in range(3):  # the third missed answer: gone; booted again (on this Mac), not charged
+            component.tick()
+            if component.restarts:
+                break
+        self.assertEqual(component.restarts, 1)
+        self.assertEqual(len(component._restarts), 0)
+        self.assertEqual(component.vm.host, "local")
+        self.assertTrue(component.running().get("stop_owed"))  # the G16's qemu may still run
+
+
+class FallbackLogTest(Base):
+    def test_falling_back_to_the_mac_is_a_warning(self):
+        self.transport.up = False
+        vm = self.selecting()
+        with self.assertLogs("aether.vm.remote", level="WARNING") as logs:
+            vm.renew(self.golden)
+        self.assertTrue(any("booting the VM on this Mac" in line for line in logs.output))

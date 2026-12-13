@@ -200,6 +200,7 @@ class VMComponent(AbstractComponent):
             return
         if self._given_up or self._restoring:
             return
+        self._settle()
         if self.on_demand and not self._up:
             self._publish()
             return
@@ -219,6 +220,17 @@ class VMComponent(AbstractComponent):
             self._recover(fault)
         self._publish()
 
+    def _settle(self) -> None:
+        """12-13 (review): ask the G16 again for a stop it still owes (after a Wi-Fi drop, or left by an earlier
+        daemon), at most once a minute and never for the VM in use there (``SelectingVM.settle``)."""
+        settle = getattr(self.vm, "settle", None)
+        if settle is None:
+            return
+        try:
+            settle()
+        except Exception:  # noqa: BLE001 - asked again later
+            self.log.warning("could not settle the VM host", exc_info=True)
+
     def _recover(self, fault: str) -> None:
         now = time.monotonic()
         while self._restarts and now - self._restarts[0] > 3600:
@@ -229,7 +241,10 @@ class VMComponent(AbstractComponent):
             self.log.error("VM keeps failing (%s); leaving it stopped", fault)
             self.push(ALERT, {"reason": fault, "action": "stopped"})
             return
-        self._restarts.append(now)
+        if not getattr(self.vm, "unreachable", False):
+            # 12-13 (review): the G16 not answering is not a VM that keeps failing (as VM_AWAY in _ensure_up):
+            # a Wi-Fi drop must not rest the workshop for an hour
+            self._restarts.append(now)
         self.restarts += 1
         self.push(ALERT, {"reason": fault, "action": "restarted"})
         try:
@@ -265,7 +280,11 @@ class VMComponent(AbstractComponent):
         """What the daemon reports to top and the dashboard (12-13: in place of looking for an aether-vm
         process, which a VM on the G16 does not have): cheap, no snapshot listing and no ssh."""
         known = getattr(self.vm, "known_alive", None)
-        return {"alive": bool(known() if known is not None else self.vm.alive()), "host": getattr(self.vm, "host", "local") or "none"}
+        state = {"alive": bool(known() if known is not None else self.vm.alive()),
+                 "host": getattr(self.vm, "host", "local") or "none"}
+        if getattr(self.vm, "stop_owed", False):  # 12-13 (review): it may still run on the G16
+            state["stop_owed"] = True
+        return state
 
     def _publish(self) -> None:
         self.push(STATUS, self.status())

@@ -41,6 +41,7 @@ VERBS = ("info", "start", "stop", "status", "console", "snapshot", "snapshots", 
 _ARG = re.compile(r"^(?:[a-z0-9][a-z0-9_-]{0,31}|--[a-z]+|[0-9]{1,6})$")
 _TARGET = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 PROTOCOL_VERSION = 1
+UNREACHABLE = frozenset({"REMOTE_UNREACHABLE", "REMOTE_TIMEOUT"})  # no answer, as opposed to an answer
 # Only what one forced command needs. -F /dev/null: no user or system ssh_config, so nothing can add a
 # ProxyCommand, a forwarding or a shared master connection behind our back; the options below say the rest.
 SSH_OPTIONS = ("-F", "/dev/null", "-T", "-x", "-a",
@@ -217,6 +218,11 @@ class RemoteVirtualMachine:
     """The VM ``name`` on the G16, through ``transport`` (an SSHTransport, or a fake in tests)."""
 
     status_every = 10.0  # how long an answer to ``status`` is trusted: the component asks every 2 s
+    # 12-13 (review): how many failed ``status`` questions in a row (each up to 10 s) before a VM we cannot reach
+    # counts as gone. The G16 is on Wi-Fi: a few seconds' drop must not end a game and boot anew.
+    unreachable_limit = 3
+    retry_every = 3.0  # after an unanswered ``status``, how long the last answer stands before asking again
+    settle_every = 60.0  # how often a ``stop`` the G16 still owes is asked again
     snapshots_every = 60.0
 
     def __init__(self, transport, name: str = "workshop", *, directory: Path | None = None, cpus: int = 4,
@@ -235,6 +241,12 @@ class RemoteVirtualMachine:
         self._channel: Channel | None = None
         self._lock = threading.Lock()
         self._next_id = 0
+        self._failed_status = 0
+        self.unreachable = False  # the last ``status`` went unanswered: the G16 away, not the VM dead
+        # 12-13 (review): a ``stop`` the G16 may still owe. True at first: an earlier daemon (killed, or cut off
+        # from the G16 when it stopped) may have left this VM running there, 4 GB beside the model server.
+        self.stop_owed = True
+        self._settled_at = 0.0
 
     # lifecycle ------------------------------------------------------------------------------
 
@@ -246,7 +258,7 @@ class RemoteVirtualMachine:
         try:
             info = self.info(timeout)
         except VMError as exc:
-            LOG.info("the VM host %s is away: %s", self.host, exc)
+            LOG.warning("the VM host %s is away: %s", self.host, exc)
             return False
         if info.get("version") != PROTOCOL_VERSION or not info.get("golden"):
             LOG.warning("the VM host %s cannot boot the workshop: %s", self.host, info)
@@ -268,10 +280,39 @@ class RemoteVirtualMachine:
         try:
             alive = bool(self.transport.run("status", self.name).get("alive"))
         except VMError as exc:
+            self.unreachable = exc.code in UNREACHABLE
+            if self.unreachable and self._failed_status + 1 < self.unreachable_limit:
+                # 12-13 (review): not an answer. Keep what we knew and ask again in ``retry_every`` seconds (one
+                # tick asks ``alive`` twice); only an outage that lasts makes the VM count as gone.
+                self._failed_status += 1
+                self._alive_cache = (time.monotonic() - self.status_every + self.retry_every, alive)
+                LOG.warning("no status from %s (%d in a row): %s", self.host, self._failed_status, exc)
+                return alive
             LOG.warning("no status from %s: %s", self.host, exc)
-            alive = False  # a VM we cannot reach is as good as gone: the component boots again
+            alive = False  # a VM we cannot reach for long is as good as gone: the component boots again
+        else:
+            self.unreachable = False
+        self._failed_status = 0
         self._alive_cache = (time.monotonic(), alive)
         return alive
+
+    def settle(self) -> bool:
+        """Ask the G16 again for a ``stop`` it still owes (at most every ``settle_every`` seconds), while
+        nothing is booted here. True when nothing is owed any more."""
+        if not self.stop_owed:
+            return True
+        if self._booted or time.monotonic() - self._settled_at < self.settle_every:
+            return False
+        self._settled_at = time.monotonic()
+        try:
+            self.transport.run("stop", self.name)
+        except VMError as exc:
+            if exc.code in UNREACHABLE:
+                LOG.warning("the VM on %s may still be running; will ask again: %s", self.host, exc)
+                return False
+            LOG.debug("stop on %s: %s", self.host, exc)  # most often: nothing was running
+        self.stop_owed = False
+        return True
 
     def known_alive(self) -> bool:
         """What ``alive`` last found, without asking the G16 (for status screens that refresh every 2 s)."""
@@ -285,7 +326,10 @@ class RemoteVirtualMachine:
         self._alive_cache = (0.0, False)
         try:
             self.transport.run("stop", self.name)
+            self.stop_owed = False
         except VMError as exc:  # most often: nothing was running
+            if exc.code not in UNREACHABLE:
+                self.stop_owed = False
             LOG.debug("stop before a fresh boot on %s: %s", self.host, exc)
         self._fresh = True
 
@@ -319,9 +363,14 @@ class RemoteVirtualMachine:
         self._drop()
         self._booted = False
         self._alive_cache = (0.0, False)
+        self._failed_status = 0
         try:
             self.transport.run("stop", self.name)
+            self.stop_owed = False
         except VMError as exc:
+            if exc.code in UNREACHABLE:  # 12-13 (review): it may still run there; asked again (``settle``)
+                self.stop_owed = True
+                self._settled_at = time.monotonic()
             LOG.warning("could not stop the VM on %s: %s", self.host, exc)
 
     def wait_agent(self, timeout: float = 180.0) -> dict:
@@ -483,13 +532,29 @@ class SelectingVM:
             else:
                 chosen = self.local
                 if self.remote is not None:
-                    LOG.info("the VM host %s is away: booting the VM on this Mac", self.remote.host)
+                    LOG.warning("the VM host %s is away: booting the VM on this Mac", self.remote.host)
             self._current = self._last = chosen
             self._unstarted = True
             return chosen
 
     def provisioned(self) -> bool:
         return self.remote is not None or (self.golden or self.local).provisioned()
+
+    @property
+    def unreachable(self) -> bool:
+        """Is the current boot on a G16 that stopped answering (not a VM that died)?"""
+        return bool(getattr(self._current, "unreachable", False))
+
+    @property
+    def stop_owed(self) -> bool:
+        return bool(self.remote is not None and self.remote.stop_owed)
+
+    def settle(self) -> bool:
+        """Between boots: ask the G16 again for a ``stop`` it may owe (see ``RemoteVirtualMachine.settle``)."""
+        with self._lock:
+            if self.remote is None or self._current is self.remote:
+                return True
+            return self.remote.settle()
 
     def alive(self) -> bool:
         current = self._current

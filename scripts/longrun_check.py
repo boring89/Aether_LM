@@ -61,6 +61,10 @@ def main() -> int:
                                      for m in where.get("models") or [])
                          + (f"; stand-in {stepped.get('model_at')}, held {stepped.get('held')}"
                             if "model_at" in stepped else ""))
+        vm = status.get("vm")  # 12-13: the workshop VM, on this Mac or the G16
+        if vm:
+            lines.append(f"- workshop VM: {'up on ' + str(vm.get('host')) if vm.get('alive') else 'resting'}"
+                         + ("; A STOP IS OWED: its qemu may still run on the G16" if vm.get("stop_owed") else ""))
         if stepped.get("yielding"):
             lines.append(f"- STEPPED ASIDE since {time.strftime('%m-%d %H:%M', time.localtime(stepped['since']))}: "
                          f"something else is using the GPU ({stepped.get('gpu')}%); the model server is stopped "
