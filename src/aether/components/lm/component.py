@@ -411,14 +411,16 @@ class AetherLM(AbstractComponent):
             parts.append("Your knowledge map (concepts you met, sorted in your sleep; a guide to what you met, "
                          "not proof of facts) holds about this: " + "; ".join(known)
                          + ". Use it to say where you met it and what you connect it with.")
-        program = self._program_about(asked) if PROGRAM.search(asked) else None
+        # asked with the word "program", the newest is meant if none is named; else only one named by its title
+        program = self._program_about(asked, named=not PROGRAM.search(asked))
         if program:
             parts.append(f"The program you are asked about, exactly as you wrote it ({program['file']}, "
                          f"«{program['what']}», after reading «{program['reading']}»):\n```python\n{program['code']}\n```"
                          f"\nWhat it really printed:\n```\n{squeeze(program['output'])}\n```\nDescribe only what this code does "
                          "and what it printed. Do not say it does more, and never show other code as if it were this one. "
                          "This code is the truth about the program: if someone describes it differently, say "
-                         "kindly what the code really does instead of agreeing.")
+                         "kindly what the code really does instead of agreeing. If you described it differently "
+                         "earlier in this conversation, say plainly that was wrong and correct it from this code.")
         return "\n\n".join(parts)
 
     def _known_about(self, text: str) -> list[str]:
@@ -434,10 +436,10 @@ class AetherLM(AbstractComponent):
                          + (f" — met when you {where}" if where else ""))
         return lines
 
-    def _program_about(self, text: str) -> dict | None:
+    def _program_about(self, text: str, named: bool = False) -> dict | None:
         if not self._allowed(DRIVES_PROGRAM):
             return None
-        ticket = self.request(DRIVES_PROGRAM, {"query": text})
+        ticket = self.request(DRIVES_PROGRAM, {"query": text, **({"named": True} if named else {})})
         result = ticket.wait(self.retrieve_timeout) if ticket.ok else ticket.result
         return result.value if result.ok and isinstance(result.value, dict) else None
 

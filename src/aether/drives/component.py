@@ -200,7 +200,8 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         dmz.event(WROTE, Schema.struct(kind=str, title=str), "Aether wrote its weekly essay or a letter")
         dmz.capability("Drives.Status", None, "Aether's needs, mood and what it did about them", Risk.LOW)
         dmz.capability("Drives.Reflect", None, "Reflect on recent surprises now and keep the lessons", Risk.LOW)
-        dmz.capability("Drives.Program", Schema.struct(query=Schema(str, description="Which program, in words")),
+        dmz.capability("Drives.Program", Schema.struct(query=Schema(str, description="Which program, in words"),
+                                                       named=Schema(bool, optional=True)),
                        "One of Aether's own programs as it really wrote it: its code and its output", Risk.LOW)
         dmz.event(MOOD, Schema.struct(label=str, valence=float, arousal=float), "Aether's mood changed")
         dmz.event(NOTE, Schema.struct(text=str), "Something Aether wants to tell the user when they are back")
@@ -580,12 +581,16 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         if name == "Drives.Reflect":
             return Result.completed(source=self.name, value={"lessons": self.reflect()})
         if name == "Drives.Program":
-            return Result.completed(source=self.name, value=self.program_about(str(params.get("query") or "")))
+            return Result.completed(source=self.name, value=self.program_about(str(params.get("query") or ""),
+                                                                               bool(params.get("named"))))
         return super().on_request(name, params)
 
-    def program_about(self, query: str) -> dict | None:
+    def program_about(self, query: str, named: bool = False) -> dict | None:
         """The program ``query`` names (by the words of its title or its file), else the newest one. 12-11: asked
-        about its f-block program, chat described rules and pasted code the program never had."""
+        about its f-block program, chat described rules and pasted code the program never had. ``named``: only a
+        program the query names by at least half its title words or its file (12-13: Claude asked about
+        "Convergence Simulation" without the word 程式, so the code was not looked up and chat invented a
+        gradient descent the program never had)."""
         makes = [m for m in self.inner.get("makes") or [] if m.get("code")]
         if not makes:
             return None
@@ -595,6 +600,8 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             return (sum(word in asked for word in words) / max(1, len(words))
                     + (1 if make.get("file") and make["file"].lower() in asked else 0))
         best = max(reversed(makes), key=hits)  # the newest among equals
+        if named and hits(best) < 0.5:
+            return None
         if not hits(best):
             best = makes[-1]
         return {"what": best.get("what", ""), "file": best.get("file", ""), "reading": best.get("reading", ""),

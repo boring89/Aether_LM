@@ -104,10 +104,12 @@ class OnRecordTest(unittest.TestCase):
         self.assertIn("58 Unknown", said)
         self.assertIn("never show other code", said)
         self.assertIn("instead of agreeing", said)  # 12-11 14:10: it gave in to a wrong correction
-        stub._program_about.assert_called_once()
+        self.assertIn("say plainly that was wrong", said)  # 12-13: it kept to a story it had made up a turn before
+        stub._program_about.assert_called_once_with("你的程式排出來的結果一樣嗎？", named=False)
         stub._program_about.reset_mock()
-        AetherLM._on_record(stub, "今天天氣很好。")
-        stub._program_about.assert_not_called()
+        stub._program_about.return_value = None
+        AetherLM._on_record(stub, "我最好奇的是那個 Convergence Simulation：你是想模擬什麼？")
+        stub._program_about.assert_called_once_with("我最好奇的是那個 Convergence Simulation：你是想模擬什麼？", named=True)
 
 
 class ProgramAboutTest(unittest.TestCase):
@@ -121,6 +123,11 @@ class ProgramAboutTest(unittest.TestCase):
         self.assertEqual(Drives.program_about(stub, "m14.py")["file"], "m14.py")
         self.assertEqual(Drives.program_about(stub, "你的程式怎麼樣")["file"], "m16.py")
         self.assertIsNone(Drives.program_about(mock.Mock(inner={"makes": []}), "x"))
+        # 12-13: a question that names no program, only its title, looks it up by name and nothing else
+        self.assertEqual(Drives.program_about(stub, "那個 f-block Element Explorer 在做什麼", named=True)["file"], "m16.py")
+        self.assertEqual(Drives.program_about(stub, "m14.py 呢", named=True)["file"], "m14.py")
+        self.assertIsNone(Drives.program_about(stub, "今天天氣很好", named=True))
+        self.assertIsNone(Drives.program_about(stub, "a hardness test", named=True))  # one word of three
 
 
 class VisitorReadingsTest(unittest.TestCase):
