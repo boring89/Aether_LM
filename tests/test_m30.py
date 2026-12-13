@@ -377,7 +377,7 @@ class PaceRealDrivesTest(Base):
     """(from the 12-13 review) a real Drives and the daemon's own Standby, not stand-ins"""
     NAMES = ("reading_every", "quiz_every", "look_every", "listen_every", "watch_every", "draw_every",
              "compose_every", "tend_every", "experiment_every", "play_cooldown", "making_cooldown", "muse_every",
-             "exam_every", "letter_every")
+             "desktop_every", "exam_every", "letter_every")
 
     def test_a_real_drives_is_paced_by_group_and_back(self):
         from aether import daemon
@@ -388,6 +388,7 @@ class PaceRealDrivesTest(Base):
             self.assertEqual(d.reading_every, before["reading_every"] / 3)
             self.assertEqual(d.compose_every, before["compose_every"] / 2)
             self.assertEqual(d.muse_every, before["muse_every"] / 2)
+            self.assertEqual(d.desktop_every, before["desktop_every"] / 2)  # M39: steady, as play
             self.assertEqual(d.exam_every, before["exam_every"])
             daemon._pace(self.app, "remote")  # Standby's first step after startup: not paced twice
             self.assertEqual(d.reading_every, before["reading_every"] / 3)

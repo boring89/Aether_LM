@@ -372,9 +372,11 @@ class SelectingVMTest(Base):
         self.assertEqual(caught.exception.code, "WRONG_HOST")
 
 
-CAPABILITIES = {  # as before 12-13: moving the VM must not change what may be asked of it, or at what risk
+CAPABILITIES = {  # as before 12-13, plus M39's VM.Desktop: moving the VM must not change what may be asked of it,
+    # or at what risk
     "VM.Snapshot": Risk.MEDIUM, "VM.Snapshots": Risk.LOW, "VM.Restore": Risk.HIGH, "VM.Checkpoint": Risk.LOW,
     "VM.Status": Risk.LOW, "VM.Run": Risk.MEDIUM, "VM.Story": Risk.LOW, "VM.Chess": Risk.LOW,
+    "VM.Desktop": Risk.MEDIUM,
 }
 
 
@@ -385,10 +387,16 @@ class ComponentTest(Base):
         return component
 
     def test_capabilities_and_risks_are_unchanged(self):
+        golden = VirtualMachine(self.tmp / "golden")
         for vm in (VirtualMachine(self.tmp / "vm"), self.selecting()):
             dmz = DMZ("VM")
-            self.component(vm).define(dmz)
+            self.component(vm, fresh_from=golden).define(dmz)  # the workshop
             self.assertEqual({n: c.risk for n, c in dmz.capabilities.items()}, CAPABILITIES)
+            # 12-13: a VM not booted fresh (the Operator's body) offers no desktop, and nothing else changes
+            dmz = DMZ("VM")
+            self.component(vm).define(dmz)
+            self.assertEqual({n: c.risk for n, c in dmz.capabilities.items()},
+                             {n: r for n, r in CAPABILITIES.items() if n != "VM.Desktop"})
 
     def test_the_workshop_on_the_g16(self):
         world = self.tmp / "world"

@@ -210,16 +210,18 @@ class PaceTest(unittest.TestCase):
         from aether.drives.component import apply_paces
         gaps = dict(reading_every=3600.0, quiz_every=10800.0, look_every=10800.0, watch_every=21600.0,
                     experiment_every=36000.0, play_cooldown=7200.0, making_cooldown=14400.0, muse_every=10800.0,
-                    exam_every=86400.0, letter_every=86400.0, goal_cooldown=21600.0, incubate_every=600.0)
+                    desktop_every=14400.0, exam_every=86400.0, letter_every=86400.0, goal_cooldown=21600.0, incubate_every=600.0)
         drives = SimpleNamespace(**gaps)
         apply_paces(drives, {"light": 3, "senses": 2, "steady": 2})
         self.assertEqual((drives.reading_every, drives.quiz_every), (1200.0, 3600.0))
         self.assertEqual((drives.look_every, drives.watch_every, drives.experiment_every), (5400.0, 10800.0, 18000.0))
         self.assertEqual((drives.play_cooldown, drives.making_cooldown, drives.muse_every), (3600.0, 7200.0, 5400.0))
+        self.assertEqual(drives.desktop_every, 7200.0)  # M39: with the VM users
         for fixed in ("exam_every", "letter_every", "goal_cooldown", "incubate_every"):
             self.assertEqual(getattr(drives, fixed), gaps[fixed])
         apply_paces(drives, settings.LOCAL_PACES)  # the G16 is away: from the same base, not from the paced gaps
         self.assertEqual((drives.reading_every, drives.look_every, drives.play_cooldown), (3600.0, 10800.0, 7200.0))
+        self.assertEqual(drives.desktop_every, 14400.0)
         apply_paces(drives, settings.PACES)  # and back
         self.assertEqual(drives.reading_every, 3600.0 / settings.PACES["light"])
         self.assertFalse(hasattr(drives, "listen_every"))  # a gap the drives do not have is not made up

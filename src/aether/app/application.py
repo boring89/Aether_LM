@@ -220,6 +220,7 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "VM.Run")  # M29: its own programs, in the VM's workshop
         .allow("Drives", Operation.EXEC, "VM.Story")  # M30: text adventures
         .allow("Drives", Operation.EXEC, "VM.Chess")  # M30: chess against Stockfish
+        .allow("Drives", Operation.EXEC, "VM.Desktop")  # M39 (12-13): using the workshop's desktop
         .allow("AetherLM", Operation.EXEC, "Library.*")
         .allow("Cognition", Operation.EXEC, "Library.*")
         .allow("User", Operation.EXEC, "Library.*")
@@ -423,12 +424,14 @@ class Application:
                 SizeFilter("FileSystem.WriteFile", "content", 100_000),
                 SizeFilter("Keyboard.Type", "text", 1_000),
                 SizeFilter("Body.Type", "text", 1_000),
+                SizeFilter("VM.Desktop", "text", 400),  # M39: the guest's xdotool has 15 s for a type
                 SizeFilter("Network.Fetch", "url", 2_000),
                 OverwriteFilter(workspace),
             ),
             budgets=budgets if budgets is not None else Budgets(DEFAULT_BUDGETS + (
                 BudgetRule("Operator", "Body.*", 300, 3600),
                 BudgetRule("*", "Network.Fetch", 120, 3600),
+                BudgetRule("Drives", "VM.Desktop", 240, 3600),  # M39: a session is at most ~50 requests
             )),
             approval_timeout=approval_timeout,
         )

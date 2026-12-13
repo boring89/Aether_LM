@@ -1,0 +1,24 @@
+# 480x340: a table's column headers right under the title bar, over rows of values (M40 review: no menu bar)
+@bg #2b2b2b
+@rect 19 19 442 302 #303030
+@rect 20 20 440 300 #ececec
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Processes
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@text 30 58 14 #202020 PID
+@text 90 58 14 #202020 User
+@text 160 58 14 #202020 CPU
+@text 220 58 14 #202020 Command
+@rect 20 78 440 1 #a0a0a0
+@text 30 88 14 #202020 412
+@text 90 88 14 #202020 root
+@text 160 88 14 #202020 3.2
+@text 220 88 14 #202020 sshd
+@text 30 112 14 #202020 977
+@text 90 112 14 #202020 aether
+@text 160 112 14 #202020 0.4
+@text 220 112 14 #202020 python
+@rect 340 270 100 30 #a0a0a0
+@rect 341 271 98 28 #f8f8f8
+@text 370 276 14 #202020 Close

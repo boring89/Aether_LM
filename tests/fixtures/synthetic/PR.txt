@@ -1,0 +1,27 @@
+# 900x720: an editor holding twenty lines of prose, its caret alone at the right of the first line (review: the
+# helper's 40 strokes were filled by letters' stems left to right before the caret was reached)
+@bg #3a3a3a
+@rect 10 10 880 700 #ffffff
+@rect 10 10 880 26 #dedede
+@text 20 14 13 #202020 tale.txt - Editor
+@text 16 46 13 #202020 The little boat left the harbour just before dawn, while the lamps on the hill
+@text 16 68 13 #202020 were still burning and the gulls had not yet started their loud morning talk.
+@text 16 90 13 #202020 Old Hilda held the tiller with both hands and watched the black water ahead,
+@text 16 112 13 #202020 humming a tune her father had liked, a slow and patient fishing ballad.
+@text 16 134 13 #202020 Behind her the village slept, its windows dark, its bells silent and still.
+@text 16 156 13 #202020 By the time the light had climbed above the cliffs, the nets were all ready,
+@text 16 178 13 #202020 folded in tidy piles beside the bulkhead, weighted with lead and with cork.
+@text 16 200 13 #202020 She checked the knots twice, then a third time, as she always did at sea.
+@text 16 222 13 #202020 Clouds built slowly in the west, tall white towers with flat grey bellies,
+@text 16 244 13 #202020 and the wind backed a little, bringing the smell of kelp and of cold rain.
+@text 16 266 13 #202020 Hilda did not mind the weather; she had fished these banks for fifty years
+@text 16 288 13 #202020 and knew which shoals held cod in the spring and which held only bladderwrack.
+@text 16 310 13 #202020 At midday she ate bread and hard cheese, sitting on the hatch in the sun,
+@text 16 332 13 #202020 and told the gulls, who had found her at last, that they would get nothing.
+@text 16 354 13 #202020 The afternoon brought a fair catch: haddock, a few ling, one hulking halibut
+@text 16 376 13 #202020 that took all her skill and both of her old, scarred hands to bring aboard.
+@text 16 398 13 #202020 She headed home with the tide, the hull low and the bilge pump ticking,
+@text 16 420 13 #202020 while the lights of the village blinked on, one by one, along the dark hill.
+@text 16 442 13 #202020 That night the whole harbour talked of the halibut, and the kettle boiled
+@text 16 464 13 #202020 till late in the little kitchen where Hilda told the tale to her grandchild.
+@rect 720 44 1 19 #000000

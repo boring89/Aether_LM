@@ -1,0 +1,637 @@
+{
+ "A>A2": {
+  "boxes": [
+   [
+    232,
+    296,
+    48,
+    48,
+    1200
+   ],
+   [
+    232,
+    233,
+    48,
+    47,
+    1152
+   ]
+  ],
+  "frac": 0.0071,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0,
+  "shift": null
+ },
+ "B>B2": {
+  "boxes": [
+   [
+    236,
+    236,
+    28,
+    28,
+    640
+   ],
+   [
+    276,
+    236,
+    28,
+    28,
+    640
+   ],
+   [
+    291,
+    141,
+    18,
+    18,
+    276
+   ],
+   [
+    511,
+    211,
+    18,
+    18,
+    276
+   ]
+  ],
+  "frac": 0.0038,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0,
+  "shift": null
+ },
+ "BX3>BX4": {
+  "boxes": [
+   [
+    24,
+    78,
+    590,
+    106,
+    62540
+   ]
+  ],
+  "frac": 0.2443,
+  "held": 0.002,
+  "pane": null,
+  "resized": false,
+  "same": 0.562,
+  "shift": null
+ },
+ "BX4>BX3": {
+  "boxes": [
+   [
+    24,
+    78,
+    590,
+    106,
+    62540
+   ]
+  ],
+  "frac": 0.2443,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.562,
+  "shift": null
+ },
+ "DC1>DC2": {
+  "boxes": [
+   [
+    20,
+    20,
+    440,
+    300,
+    95746
+   ],
+   [
+    290,
+    195,
+    100,
+    30,
+    2969
+   ],
+   [
+    180,
+    195,
+    100,
+    30,
+    2966
+   ],
+   [
+    101,
+    150,
+    215,
+    14,
+    1204
+   ]
+  ],
+  "frac": 0.6304,
+  "held": 0.047,
+  "pane": null,
+  "resized": false,
+  "same": 0.016,
+  "shift": null
+ },
+ "G>G2": {
+  "boxes": [
+   [
+    0,
+    0,
+    480,
+    260,
+    111842
+   ]
+  ],
+  "frac": 0.8962,
+  "held": 0.022,
+  "pane": null,
+  "resized": false,
+  "same": 0.98,
+  "shift": null
+ },
+ "LO>OC": {
+  "boxes": [
+   [
+    10,
+    10,
+    620,
+    380,
+    56783
+   ]
+  ],
+  "frac": 0.2218,
+  "held": 0.188,
+  "pane": null,
+  "resized": false,
+  "same": 0.024,
+  "shift": null
+ },
+ "P3>P3b": {
+  "boxes": [
+   [
+    230,
+    232,
+    150,
+    12,
+    1800
+   ],
+   [
+    601,
+    70,
+    10,
+    80,
+    800
+   ],
+   [
+    601,
+    300,
+    10,
+    80,
+    800
+   ],
+   [
+    282,
+    191,
+    76,
+    16,
+    544
+   ]
+  ],
+  "frac": 0.0147,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.313,
+  "shift": null
+ },
+ "T>T2": {
+  "boxes": [
+   [
+    40,
+    60,
+    200,
+    236,
+    40000
+   ],
+   [
+    256,
+    62,
+    57,
+    228,
+    3083
+   ]
+  ],
+  "frac": 0.2805,
+  "held": 0.778,
+  "pane": [
+   40,
+   60,
+   273,
+   236
+  ],
+  "resized": false,
+  "same": 0.756,
+  "shift": [
+   0,
+   48
+  ]
+ },
+ "live-new-typed>live-saveas": {
+  "boxes": [
+   [
+    0,
+    0,
+    1024,
+    768,
+    506737
+   ]
+  ],
+  "frac": 0.6443,
+  "held": 0.023,
+  "pane": null,
+  "resized": false,
+  "same": 0.007,
+  "shift": null
+ },
+ "live-saveas>live-saveas-typed": {
+  "boxes": [
+   [
+    932,
+    735,
+    84,
+    23,
+    1394
+   ],
+   [
+    75,
+    38,
+    191,
+    17,
+    950
+   ]
+  ],
+  "frac": 0.003,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.233,
+  "shift": null
+ },
+ "live-words-selected>live-words-typed": {
+  "boxes": [
+   [
+    195,
+    179,
+    633,
+    85,
+    53790
+   ],
+   [
+    375,
+    136,
+    273,
+    11,
+    1812
+   ]
+  ],
+  "frac": 0.0707,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.694,
+  "shift": null
+ },
+ "live-words-typed>live-words-saved": {
+  "boxes": [
+   [
+    375,
+    136,
+    273,
+    11,
+    1812
+   ]
+  ],
+  "frac": 0.0023,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.679,
+  "shift": null
+ },
+ "live-words>live-words-selected": {
+  "boxes": [
+   [
+    195,
+    179,
+    633,
+    85,
+    53805
+   ]
+  ],
+  "frac": 0.0684,
+  "held": 0.001,
+  "pane": null,
+  "resized": false,
+  "same": 0.77,
+  "shift": null
+ },
+ "mousepad-edit-menu>mousepad": {
+  "boxes": [
+   [
+    231,
+    157,
+    343,
+    398,
+    7698
+   ],
+   [
+    260,
+    460,
+    164,
+    36,
+    1148
+   ],
+   [
+    260,
+    308,
+    106,
+    36,
+    882
+   ],
+   [
+    260,
+    437,
+    35,
+    9,
+    165
+   ],
+   [
+    260,
+    285,
+    34,
+    9,
+    163
+   ],
+   [
+    259,
+    260,
+    33,
+    12,
+    149
+   ]
+  ],
+  "frac": 0.013,
+  "held": 0.098,
+  "pane": null,
+  "resized": false,
+  "same": 0.022,
+  "shift": null
+ },
+ "mousepad-file-menu>mousepad-edit-menu": {
+  "boxes": [
+   [
+    192,
+    157,
+    382,
+    398,
+    17176
+   ]
+  ],
+  "frac": 0.0218,
+  "held": 0.023,
+  "pane": null,
+  "resized": false,
+  "same": 0.081,
+  "shift": null
+ },
+ "mousepad-new-tab>mousepad-quit-dialog": {
+  "boxes": [
+   [
+    255,
+    335,
+    516,
+    133,
+    33390
+   ],
+   [
+    192,
+    132,
+    640,
+    19,
+    11987
+   ],
+   [
+    195,
+    216,
+    87,
+    17,
+    340
+   ],
+   [
+    798,
+    190,
+    11,
+    11,
+    114
+   ]
+  ],
+  "frac": 0.0583,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.191,
+  "shift": null
+ },
+ "mousepad-new-tab>mousepad-save-as": {
+  "boxes": [
+   [
+    0,
+    0,
+    1024,
+    768,
+    505633
+   ]
+  ],
+  "frac": 0.6429,
+  "held": 0.017,
+  "pane": null,
+  "resized": false,
+  "same": 0.008,
+  "shift": null
+ },
+ "mousepad-quit-dialog>mousepad-new-tab": {
+  "boxes": [
+   [
+    255,
+    335,
+    516,
+    133,
+    33390
+   ],
+   [
+    192,
+    132,
+    640,
+    19,
+    11987
+   ],
+   [
+    195,
+    216,
+    87,
+    17,
+    340
+   ],
+   [
+    798,
+    190,
+    11,
+    11,
+    114
+   ]
+  ],
+  "frac": 0.0583,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.191,
+  "shift": null
+ },
+ "mousepad-save-as>mousepad-new-tab": {
+  "boxes": [
+   [
+    0,
+    0,
+    1024,
+    768,
+    505633
+   ]
+  ],
+  "frac": 0.6429,
+  "held": 0.08,
+  "pane": null,
+  "resized": false,
+  "same": 0.008,
+  "shift": null
+ },
+ "mousepad-search-menu>mousepad-edit-menu": {
+  "boxes": [
+   [
+    231,
+    157,
+    343,
+    398,
+    12952
+   ],
+   [
+    260,
+    460,
+    164,
+    36,
+    1148
+   ],
+   [
+    260,
+    437,
+    35,
+    9,
+    165
+   ]
+  ],
+  "frac": 0.0181,
+  "held": 0.014,
+  "pane": null,
+  "resized": false,
+  "same": 0.067,
+  "shift": null
+ },
+ "mousepad>mousepad": {
+  "boxes": [],
+  "frac": 0,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0,
+  "shift": null
+ },
+ "mousepad>mousepad-file-menu": {
+  "boxes": [
+   [
+    192,
+    157,
+    304,
+    374,
+    9305
+   ],
+   [
+    220,
+    336,
+    63,
+    34,
+    450
+   ]
+  ],
+  "frac": 0.0124,
+  "held": 0.009,
+  "pane": null,
+  "resized": false,
+  "same": 0.026,
+  "shift": null
+ },
+ "mousepad>mousepad-new-tab": {
+  "boxes": [
+   [
+    192,
+    178,
+    640,
+    55,
+    24609
+   ],
+   [
+    394,
+    136,
+    236,
+    11,
+    1482
+   ]
+  ],
+  "frac": 0.0332,
+  "held": 0.059,
+  "pane": null,
+  "resized": false,
+  "same": 0.209,
+  "shift": null
+ },
+ "mousepad>mousepad-quit-dialog": {
+  "boxes": [
+   [
+    255,
+    335,
+    516,
+    133,
+    33390
+   ],
+   [
+    192,
+    178,
+    640,
+    51,
+    24828
+   ],
+   [
+    192,
+    132,
+    640,
+    19,
+    11972
+   ]
+  ],
+  "frac": 0.0893,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.167,
+  "shift": null
+ }
+}

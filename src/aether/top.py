@@ -147,6 +147,8 @@ def bar(value: float, room: int) -> str:
 LIFE = {"read": lambda d: f"read «{d.get('title', '')}» part {d.get('part', '')}",
         "played": lambda d: f"played {d.get('game', '')}" + (f": {d['result']}" if d.get("result") else ""),
         "made": lambda d: f"made {d.get('file', '')}: {d.get('what', '')} ({'ran' if d.get('ok') else 'failed'})",
+        "desktop": lambda d: f"used the computer: {d.get('kind', '')}, level {d.get('level', '')} "
+                             f"({'done' if d.get('good') else 'not done'})",
         "quizzed": lambda d: f"quiz: {'remembered' if d.get('right') else 'forgot'}",
         "mused": lambda d: "mused: " + (d.get("insight") or "no link"),
         "visited": lambda d: f"visit from {d.get('by', '')}",

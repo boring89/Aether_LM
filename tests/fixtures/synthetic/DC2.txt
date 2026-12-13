@@ -1,0 +1,15 @@
+# 480x340: a dialog that closes as a new, smaller one opens where it was: the second (M40 review)
+@bg #2b2b2b
+@rect 79 99 322 142 #303030
+@rect 80 100 320 140 #ececec
+@rect 80 100 320 28 #3c6eb4
+@text 92 106 15 #ffffff Confirm
+@line 376 108 388 120 2 #ffffff
+@line 388 108 376 120 2 #ffffff
+@text 100 150 14 #202020 Reset every setting to its default?
+@rect 180 195 100 30 #a0a0a0
+@rect 181 196 98 28 #f8f8f8
+@text 205 201 14 #202020 Cancel
+@rect 290 195 100 30 #a0a0a0
+@rect 291 196 98 28 #f8f8f8
+@text 325 201 14 #202020 Reset

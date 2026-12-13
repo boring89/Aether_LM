@@ -24,6 +24,8 @@ STOP_ZH = set("的了嗎呢吧啊呀你我他她它們是在有和與及說過�
 DESCRIBE = {
     "read": lambda d: f"read «{d.get('title')}» ({d.get('source')})",
     "made": lambda d: f"wrote a program «{d.get('what')}» ({'ran' if d.get('ok') else 'failed'})",
+    "desktop": lambda d: f"used the computer ({d.get('kind')}, level {d.get('level')}): "
+                         f"{'done' if d.get('good') else 'not done'}",
     "played": lambda d: f"played {d.get('game')}" + (f" «{d.get('title')}»" if d.get("title") else "")
     + (f", score {d.get('score')}" if d.get("score") is not None else ""),
     "quizzed": lambda d: f"quizzed itself on «{d.get('title')}»: {'right' if d.get('right') else 'wrong'}",

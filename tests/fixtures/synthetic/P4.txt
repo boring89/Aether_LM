@@ -1,0 +1,17 @@
+# 640x480: a game's map: a HUD with an HP bar and gold, sprites on grass (M40 field test)
+@bg #3a5f2a
+@rect 0 0 640 40 #1a1a1a
+@text 10 12 14 #ff4040 HP 12/20
+@rect 100 14 100 10 #400000
+@rect 100 14 60 10 #e03030
+@text 230 12 14 #ffd040 Gold 37
+@ellipse 120 150 30 18 #6b4f2a
+@ellipse 400 300 40 25 #6b4f2a
+@ellipse 500 120 22 22 #808080
+@poly 300 200 316 230 284 230 #2050ff
+@rect 296 230 8 10 #2050ff
+@ellipse 200 320 10 10 #ff2020
+@ellipse 220 320 10 10 #ff2020
+@poly 560 380 590 380 575 350 #f0f0f0
+@ellipse 80 400 6 6 #ffd040
+@ellipse 600 220 6 6 #ffd040

@@ -1,0 +1,35 @@
+# 400x300: a compact calendar: the weekdays right under the title bar head columns of day numbers (M40 review: no menu bar)
+@bg #2b2b2b
+@rect 20 20 360 260 #ececec
+@rect 20 20 360 28 #3c6eb4
+@text 32 26 15 #ffffff Calendar
+@line 356 28 368 40 2 #ffffff
+@line 368 28 356 40 2 #ffffff
+@text 40 58 14 #202020 Mo
+@text 86 58 14 #202020 Tu
+@text 132 58 14 #202020 We
+@text 178 58 14 #202020 Th
+@text 224 58 14 #202020 Fr
+@text 270 58 14 #202020 Sa
+@text 316 58 14 #202020 Su
+@text 44 92 14 #202020 1
+@text 90 92 14 #202020 2
+@text 136 92 14 #202020 3
+@text 182 92 14 #202020 4
+@text 228 92 14 #202020 5
+@text 274 92 14 #202020 6
+@text 320 92 14 #202020 7
+@text 44 120 14 #202020 8
+@text 90 120 14 #202020 9
+@text 132 120 14 #202020 10
+@text 178 120 14 #202020 11
+@text 224 120 14 #202020 12
+@text 270 120 14 #202020 13
+@text 316 120 14 #202020 14
+@text 40 148 14 #202020 15
+@text 86 148 14 #202020 16
+@text 132 148 14 #202020 17
+@text 178 148 14 #202020 18
+@text 224 148 14 #202020 19
+@text 270 148 14 #202020 20
+@text 316 148 14 #202020 21

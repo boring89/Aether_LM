@@ -1,0 +1,27 @@
+# 480x320: a list of colours (M40 field test)
+@bg #2b2b2b
+@rect 20 20 440 290 #ececec
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Colours
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@rect 40 60 200 20 #c0392b
+@text 256 62 14 #202020 brick 1
+@rect 40 84 200 20 #e67e22
+@text 256 86 14 #202020 orange 2
+@rect 40 108 200 20 #f1c40f
+@text 256 110 14 #202020 sun 3
+@rect 40 132 200 20 #27ae60
+@text 256 134 14 #202020 leaf 4
+@rect 40 156 200 20 #16a085
+@text 256 158 14 #202020 teal 5
+@rect 40 180 200 20 #2980b9
+@text 256 182 14 #202020 sea 6
+@rect 40 204 200 20 #8e44ad
+@text 256 206 14 #202020 plum 7
+@rect 40 228 200 20 #2c3e50
+@text 256 230 14 #202020 night 8
+@rect 40 252 200 20 #d35400
+@text 256 254 14 #202020 rust 9
+@rect 40 276 200 20 #7f8c8d
+@text 256 278 14 #202020 stone 10

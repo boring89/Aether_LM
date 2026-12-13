@@ -1,0 +1,19 @@
+# 480x260: preferences in a light theme: an unchecked box, one checked with a black tick, a field (M40 review)
+@bg #2b2b2b
+@rect 20 20 440 220 #ececec
+@rect 20 20 440 28 #3c6eb4
+@text 32 26 15 #ffffff Preferences
+@line 436 28 448 40 2 #ffffff
+@line 448 28 436 40 2 #ffffff
+@rect 50 80 16 16 #6a6a6a
+@rect 51 81 14 14 #ffffff
+@text 76 80 14 #202020 Autosave
+@rect 50 120 16 16 #6a6a6a
+@rect 51 121 14 14 #ffffff
+@line 53 128 57 132 2 #111111
+@line 57 132 63 123 2 #111111
+@text 76 120 14 #202020 Sound
+@text 50 172 14 #202020 Name:
+@rect 110 166 260 28 #8a8a8a
+@rect 111 167 258 26 #ffffff
+@text 118 172 14 #202020 aether

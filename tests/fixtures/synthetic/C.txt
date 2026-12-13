@@ -1,0 +1,31 @@
+# 640x160: icon-only toolbar buttons, the 4th disabled, the 5th toggled; a second row repeats two (M40 scene C)
+@bg #f2f2f2
+@rect 0 0 640 56 #e4e4e4
+@rect 8 8 40 40 #a8a8a8
+@rect 9 9 38 38 #fbfbfb
+@rect 64 8 40 40 #a8a8a8
+@rect 65 9 38 38 #fbfbfb
+@rect 120 8 40 40 #a8a8a8
+@rect 121 9 38 38 #fbfbfb
+@rect 176 8 40 40 #a8a8a8
+@rect 177 9 38 38 #fbfbfb
+@rect 232 8 40 40 #a8a8a8
+@rect 233 9 38 38 #cfe0f7
+@rect 288 8 40 40 #a8a8a8
+@rect 289 9 38 38 #fbfbfb
+@poly 22 16 40 28 22 40 #2d2d2d
+@rect 74 18 20 20 #2d2d2d
+@ellipse 140 28 10 10 #d62828
+@line 186 28 206 28 4 #c4c4c4
+@line 196 18 196 38 4 #c4c4c4
+@ring 249 25 8 3 #2d2d2d
+@line 255 31 263 39 4 #2d2d2d
+@line 299 19 317 37 4 #2d2d2d
+@line 317 19 299 37 4 #2d2d2d
+@line 352 10 352 46 1 #b8b8b8
+@rect 8 100 40 40 #a8a8a8
+@rect 9 101 38 38 #fbfbfb
+@poly 22 108 40 120 22 132 #2d2d2d
+@rect 64 100 40 40 #a8a8a8
+@rect 65 101 38 38 #fbfbfb
+@rect 74 110 20 20 #2d2d2d

@@ -1,0 +1,33 @@
+# 640x420: a window of icon buttons (play, stop, search), checkboxes, a slider, a progress bar, a scrollbar and a Close button (M40 field test)
+@bg #2b2b2b
+@rect 20 20 600 380 #ececec
+@rect 20 20 600 28 #3c6eb4
+@text 32 26 15 #ffffff Downloads
+@line 596 28 608 40 2 #ffffff
+@line 608 28 596 40 2 #ffffff
+@rect 36 60 30 30 #ffffff
+@poly 44 68 58 75 44 82 #303030
+@rect 74 60 30 30 #ffffff
+@rect 82 68 14 14 #303030
+@rect 112 60 30 30 #ffffff
+@ring 127 75 8 2 #303030
+@line 132 80 138 86 2 #303030
+@rect 40 110 16 16 #6a6a6a
+@rect 41 111 14 14 #ffffff
+@text 66 110 14 #202020 report.pdf
+@rect 40 140 16 16 #3c6eb4
+@line 43 148 47 152 2 #ffffff
+@line 47 152 54 143 2 #ffffff
+@text 66 140 14 #202020 photo.png
+@text 36 190 14 #202020 Volume
+@rect 110 197 300 4 #b0b0b0
+@rect 110 197 180 4 #3c6eb4
+@ellipse 290 199 8 8 #3c6eb4
+@text 36 230 14 #202020 Progress
+@rect 110 232 300 12 #d0d0d0
+@rect 110 232 120 12 #4caf50
+@rect 600 60 12 330 #dddddd
+@rect 601 70 10 80 #9a9a9a
+@rect 480 350 120 30 #a0a0a0
+@rect 481 351 118 28 #f8f8f8
+@text 496 356 14 #202020 Close

@@ -207,6 +207,7 @@ class DrivesLanesTest(unittest.TestCase):
         for what in BACKGROUND:
             self.assertIn(what, names)
         self.assertIn("reading", names)
+        self.assertIn("desktop", BACKGROUND)  # M39: it uses the VM, as play does
         self.assertNotIn("reading", BACKGROUND)
         self.assertNotIn("quiz", BACKGROUND)
 

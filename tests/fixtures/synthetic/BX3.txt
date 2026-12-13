@@ -1,0 +1,13 @@
+# 640x400: an editor whose text starts after two blank lines, its caret blinked off (review: select-all)
+@bg #2b2b2b
+@rect 20 20 600 360 #c8c8c8
+@rect 20 20 600 28 #3c6eb4
+@text 32 26 15 #ffffff notes.txt - Editor
+@line 596 28 608 40 2 #ffffff
+@line 608 28 596 40 2 #ffffff
+@text 30 54 14 #202020 File  Edit  View
+@rect 21 76 598 302 #ffffff
+@text 28 116 14 #202020 hazel
+@text 28 133 14 #202020 timber
+@text 28 150 14 #202020 noble
+@text 28 167 14 #202020 nectar
