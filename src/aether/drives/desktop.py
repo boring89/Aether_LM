@@ -541,7 +541,10 @@ class DesktopMixin:
         else:
             shown = "\n".join(f"[{i}] {line['text']}" for i, line in enumerate(lines, 1)) or "(no text on the screen)"
             title = "The screen's text:"
-        return (f"Task: {task.goal}\n\nWindow title: {screen.get('focus') or '(none)'}\n"
+        # 12-13 (field test): with the eyes, the view's own window header names the window in front
+        named = screen.get("view") is not None and screen.get("titled")
+        window = "" if named else f"Window title: {screen.get('focus') or '(none)'}\n"
+        return (f"Task: {task.goal}\n\n{window}"
                 f"{title}\n{shown}\n\n"
                 + ("What you did so far:\n" + "\n".join(f"- {d}" for d in done[-4:]) + "\n\n" if done else "")
                 + (f"{note}\n\n" if note else "")

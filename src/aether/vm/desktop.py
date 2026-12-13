@@ -399,6 +399,10 @@ class Desk:
                 shown["elements"] = [{"id": e.id, "kind": e.kind, "text": e.text, "state": list(e.state),
                                       "name": e.name} for e in scene.numbered()[:MAX_ELEMENTS]]
                 shown["view"] = self.eyes.view(scene)
+                # 12-13 (field test): the view's header already names the window in front, so the prompt's
+                # "Window title" line would say it twice
+                shown["titled"] = any(e.kind == "window" and "focused" in e.state and not e.extra.get("behind")
+                                      for e in scene.elements)
                 if scene.grid is not None:   # 12-13 (review): a board's cells can be clicked by name (r4c4)
                     shown["grid"] = f"{scene.grid.cols}x{scene.grid.rows}"
                 self.ring = (self.ring + [(number, scene, png)])[-RING:]
@@ -666,16 +670,20 @@ class Desk:
         (non-empty) text, or with no text the same picture within 24 px; two candidates are no answer; and a
         point under a menu or dialog that has opened since is not clicked (12-13: CLICK #9 of the old screen
         would land on the File menu's items)."""
+        # 12-13 (field test): what lies behind a dialog in front has no number; found there, it is refused as such
+        pool = [e for e in now_scene.elements if e.id > 0 or e.extra.get("behind")]
         if el.text.strip():
-            found = [e for e in now_scene.numbered() if e.kind == el.kind and squash(e.text) == squash(el.text)
+            found = [e for e in pool if e.kind == el.kind and squash(e.text) == squash(el.text)
                      and abs(centre(e.box)[1] - centre(el.box)[1]) <= max(40, el.box[3])]
         else:
-            found = [e for e in now_scene.numbered() if e.kind == el.kind and e.dh and el.dh
+            found = [e for e in pool if e.kind == el.kind and e.dh and el.dh
                      and hamming(e.dh, el.dh) <= 6
                      and max(abs(a - b) for a, b in zip(centre(e.box), centre(el.box))) <= REMATCH_RADIUS]
         if len(found) != 1:
             return None, (f"#{el.id} is no longer on screen" if not found
                           else f"#{el.id} cannot be told apart from others now; look again")
+        if found[0].extra.get("behind"):
+            return None, "behind a dialog; answer the dialog first"
         point = found[0].click
         top = now_scene.top
         if top is not None and holds(top, point) and not (scene.top is not None and meet(scene.top, top)):

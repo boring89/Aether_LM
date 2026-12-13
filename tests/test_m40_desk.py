@@ -150,6 +150,22 @@ class DeskTest(unittest.TestCase):
         self.assertEqual(set(result), {"screen"})
         self.assertEqual(set(result["screen"]), {"focus", "frame", "lines"})
 
+    def test_the_window_in_front_is_named_once(self):
+        """12-13 (field test): the view's window header and the prompt's "Window title" line said one title twice;
+        with the header naming the focused window, the line is left out. M39's screens (no view) keep it."""
+        focused = save_screen()
+        focused.elements[0].state = ("focused",)
+        shown, _ = self.desk(FakeEyes(focused)).look(self.vm)
+        self.assertTrue(shown["titled"])
+        user = DesktopMixin._desk_view(LINE_TASK, shown, [], "", 10)
+        self.assertNotIn("Window title:", user)
+        self.assertEqual(user.count("notes.txt - Mousepad"), 1, user)
+        shown, _ = self.desk(FakeEyes(save_screen())).look(self.vm)   # no window matched the focus
+        self.assertFalse(shown["titled"])
+        self.assertIn("Window title: notes.txt - Mousepad", DesktopMixin._desk_view(LINE_TASK, shown, [], "", 10))
+        shown, _ = self.desk().look(self.vm)
+        self.assertIn("Window title: notes.txt - Mousepad", DesktopMixin._desk_view(LINE_TASK, shown, [], "", 10))
+
     def test_a_look_numbers_the_screen(self):
         desk = self.desk(FakeEyes(save_screen()))
         shown, lines = desk.look(self.vm)
@@ -209,6 +225,22 @@ class DeskTest(unittest.TestCase):
         result = desk.serve(self.vm, "click", {"element": 1, "scene": number})
         self.assertEqual((result["error"], result["message"]),
                          ("NOT_ON_SCREEN", "covered by a menu/dialog; look again"))
+        self.assertEqual(self.vm.sent("hid.click"), [])
+
+    def test_a_stale_click_behind_a_new_dialog_is_refused(self):
+        """12-13 (field test): what lies behind a dialog in front has no number; CLICK #1 of the screen before the
+        dialog finds its Save there and is told why it cannot be clicked."""
+        behind = save_screen()
+        save = behind.elements[1]
+        save.id, save.extra["behind"] = 0, True
+        behind.elements.append(element("window", "Save Changes", (300, 300, 200, 100)))
+        behind.elements.append(element("button", "Cancel", (320, 360, 60, 30), 1))
+        eyes = FakeEyes(save_screen(), behind, boxes=[[[300, 300, 200, 100]]])
+        desk = self.desk(eyes)
+        number = desk.look(self.vm)[0]["scene"]
+        result = desk.serve(self.vm, "click", {"element": 1, "scene": number})
+        self.assertEqual((result["error"], result["message"]),
+                         ("NOT_ON_SCREEN", "behind a dialog; answer the dialog first"))
         self.assertEqual(self.vm.sent("hid.click"), [])
 
     def test_three_like_icons_each_click_its_own(self):

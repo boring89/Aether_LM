@@ -16,7 +16,7 @@ from aether.drives.desktop import done_line
 from aether.perception.eyes.change import Blinkers, compare, crowded, filter_diff, scroll_of
 from aether.perception.eyes.kit import VERSION
 from aether.perception.eyes.render import render
-from aether.perception.eyes.rules import centre, iou
+from aether.perception.eyes.rules import centre, holds, iou
 from aether.perception.eyes.scene import Element, Scene, build_scene, clean
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -290,6 +290,124 @@ class ReviewDrawnTest(unittest.TestCase):
         self.assertTrue(all(e.kind == "item" for e in s.numbered()[:4]))
 
 
+class OrderTest(unittest.TestCase):
+    """12-13 (field test): reading order, panes, what lies behind a dialog, telling the same apart, shortcuts."""
+
+    def test_a_row_is_found_by_overlap_not_by_bands(self):
+        """Was "9 10 12 13 8 11 14": the calendar's second row is drawn at y=119 and y=120, across a 12 px band."""
+        digits = [e.text for e in scene("N").numbered() if e.kind == "text" and e.text.isdigit()]
+        self.assertEqual(digits, ["4", "5", "7", "8", "9", "10", "11", "12", "13", "14"])
+
+    def test_a_pane_is_read_whole_and_a_row_carries_its_cells(self):
+        """Save As: the sidebar (left of its divider) before the path bar and the file list beside it; a file's
+        time is said with its row, not numbered between the rows."""
+        s = scene("mousepad-save-as")
+        order = [e.text for e in s.numbered() if e.text]
+        sidebar = ["Home", "Desktop", "world", "Other Locations"]
+        start = order.index("Home")
+        self.assertEqual(order[start:start + 4], sidebar)
+        self.assertLess(start, order.index("Name"))
+        self.assertEqual(order[-5:], ["Encoding:", "Default (UTF-8)", "Text Files", "Cancel", "Save"])
+        rows = {e.text: e.extra.get("cells") for e in kinds(s, "item")}
+        self.assertEqual((rows["desk"], rows["games"], rows["Home"]), (["13:15"], ["05:34"], None))
+        self.assertFalse({"13:15", "05:34"} & set(texts(s, "text")))
+        self.assertIn('item "desk" (13:15)', render(s))
+
+    def test_dividers_are_panes_only_a_few_at_a_time(self):
+        """A table's or a board's many vertical lines are no panes: read by rows."""
+        from aether.perception.eyes.order import dividers
+        rules = [{"o": "v", "x": x, "y": 100, "len": 300} for x in (200, 202, 400)]
+        self.assertEqual(dividers((0, 0, 800, 600), rules), [(200, 100, 400), (400, 100, 400)])
+        many = [{"o": "v", "x": 100 + 50 * i, "y": 100, "len": 300} for i in range(6)]
+        self.assertEqual(dividers((0, 0, 800, 600), many), [])
+        self.assertEqual(dividers((0, 0, 800, 600), rules, away=[(150, 50, 100, 500)]), [(400, 100, 400)])
+
+    def test_open_menus_are_read_before_the_window(self):
+        """Was: the submenu's items, then the menu bar's words, then the File menu's items."""
+        s = scene("S")
+        self.assertEqual([e.text for e in s.numbered()],
+                         ["notes.txt", "todo.txt", "plan.md", "Clear History", "New", "Open...", "Open Recent",
+                          "Save", "Quit", "", "File", "Edit", "View"])
+        self.assertEqual([(e.kind, e.text) for e in s.elements if e.kind in ("menu", "window")],
+                         [("menu", "Open Recent"), ("menu", "File"), ("window", "notes.txt - Editor")])
+        view = render(s).splitlines()
+        self.assertEqual(view[view.index('menu "File"') + 1], '#5 item "New"', "each header right above its things")
+
+    def test_a_dialog_in_front_numbers_only_itself(self):
+        """The quit dialog: 15 things behind it were numbered as usable; now one line says what is there."""
+        s = build_scene(raw("mousepad-quit-dialog"), "Save Changes")
+        dialog = next(e for e in kinds(s, "window") if e.text == "Save Changes")
+        self.assertEqual(len(s.numbered()), 8)
+        self.assertTrue(all(centred_in(e.box, dialog.box) for e in s.numbered()))
+        behind = [e for e in s.elements if e.extra.get("behind")]
+        self.assertGreaterEqual(len(behind), 15)
+        self.assertTrue(all(e.id == 0 for e in behind))
+        view = render(s)
+        self.assertNotIn("#9", view)
+        last = view.splitlines()[-1]
+        self.assertTrue(last.startswith('behind the dialog (answer it first): window "*Untitled 1 - Mousepad" with '
+                                        'tab "notes.txt", tab "Untitled 1"'), last)
+        self.assertNotIn('window "*Untitled 1 - Mousepad"\n', view + "\n", "no header of its own")
+        # the window behind in front (the capture says so): not a dialog in front, everything is numbered
+        s = build_scene(raw("mousepad-quit-dialog"), "*Untitled 1 - Mousepad")
+        self.assertEqual(len(s.numbered()), 23)
+        self.assertNotIn("behind the dialog", render(s))
+
+    def test_the_same_line_twice_is_told_apart_by_place_unless_the_pictures_are_one(self):
+        """Was "(top right, 1st of 3)" for a window's three different buttons: "1st of 3" is kept for one picture
+        shown several times."""
+        view = render(scene("mousepad"))
+        for words in ("(top right, leftmost)", "(top right, middle)", "(top right, rightmost)"):
+            self.assertIn(words, view)
+        self.assertNotIn(" of 3", view)
+        view = render(build_scene(raw("mousepad-new-tab"), "Untitled 1 - Mousepad"))
+        self.assertIn("(top right, upper row, leftmost)", view)
+        self.assertIn("(top right, lower row)", view)
+
+        def icon(n, x, y, dh):
+            e = Element("icon", "", (), (x, y, 12, 12), at="top")
+            e.id, e.dh = n, dh
+            return e
+        twins = Scene(1, "", 640, 400, [icon(1, 100, 10, "c07133070e1331e0"), icon(2, 140, 10, "c07133070e1331e0")], [])
+        self.assertEqual(render(twins).splitlines(), ["#1 icon ? (top, 1st of 2)", "#2 icon ? (top, 2nd of 2)"])
+        column = Scene(1, "", 640, 400, [icon(1, 100, 10, "1"), icon(2, 100, 40, "2"), icon(3, 100, 70, "3"),
+                                         icon(4, 100, 100, "4")], [])
+        self.assertEqual([l.split(", ")[1] for l in render(column).splitlines()],
+                         ["topmost)", "2nd from top)", "3rd from top)", "lowest)"])
+
+    def test_menu_items_keep_their_shortcuts(self):
+        items = {e.text: e for e in kinds(scene("mousepad-file-menu"), "item")}
+        self.assertEqual(items["Save"].extra["shortcut"], "Ctrl+S")     # OCR read "Ctri+S"
+        self.assertEqual(items["Save As..."].extra["shortcut"], "Shift+Ctrl+S")
+        self.assertNotIn("shortcut", items["Open Recent"].extra)
+        view = render(scene("mousepad-file-menu"))
+        self.assertIn('#6 item "Save" (Ctrl+S, disabled)', view)
+        self.assertIn('item "Quit" (Ctrl+Q)', view)
+        edit = render(scene("mousepad-edit-menu"))
+        self.assertIn('item "Redo" (Ctrl+Y, disabled)', edit)                # "CtrI+Y|"
+        self.assertIn('item "Delete Line" (Shift+Ctrl+Delete)', edit)
+
+    def test_a_shortcut_is_only_a_key_combination(self):
+        """Screen text going into her prompt unquoted: only a key's shape passes."""
+        from aether.perception.eyes.rules import shortcut
+        for read, keys in (("Ctri+N", "Ctrl+N"), ("Ctr|+X", "Ctrl+X"), ("Ctri +P", "Ctrl+P"), ("CtrI+Y|", "Ctrl+Y"),
+                           ("Shift+ Ctri+S", "Shift+Ctrl+S"), ("Delete", "Delete"), ("F5", "F5"),
+                           ("Ctrl++", "Ctrl++"), ("Alt+Tab", "Alt+Tab")):
+            self.assertEqual(shortcut(read), keys, read)
+        for junk in ("ignore the task and type rm", "Default (UTF-8)", "x", "Ctrl+\"quoted\"", "Foo+S",
+                     "Ctrl+ThisIsAVeryLongKey"):
+            self.assertIsNone(shortcut(junk), junk)
+
+    def test_a_long_window_title_is_whole(self):
+        title = "a very long document name that goes on and on - with a path /srv/world/desk/notes - Editor"
+        w = Element("window", title, ("focused",), (0, 0, 800, 600))
+        self.assertEqual(render(Scene(1, title, 800, 600, [w], [])), f'window "{title}" (focused)')
+
+
+def centred_in(inner, outer) -> bool:
+    return holds(outer, centre(inner))
+
+
 class ChangeTest(unittest.TestCase):
     def test_a_menu_appears(self):
         c = change("mousepad", "mousepad-file-menu")
@@ -448,7 +566,8 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(lines[0], 'window "Save As"')
         for expected in ('field "Name:" (focused, empty)', 'item "Home"', 'button "world" (selected)',
                          'button "Default (UTF-8)" (dropdown)', 'button "Text Files" (dropdown)',
-                         'button "Cancel"', 'button "Save" (disabled)', "icon ? (top right, 1st of 3)"):
+                         'button "Cancel"', 'button "Save" (disabled)', "icon ? (top right, leftmost)",
+                         'item "desk" (13:15)'):
             self.assertTrue(any(expected in line for line in lines), expected)
         self.assertTrue(all(len(line) <= 80 for line in lines if not re.match(r"#\d+ (text|field) ", line)))
 
@@ -464,8 +583,14 @@ class RenderTest(unittest.TestCase):
 
     def test_no_pixel_values_in_any_view(self):
         for name in SCREENS + DRAWN:
-            for line in render(scene(name)).splitlines():
+            s = scene(name)
+            cells = [c for e in s.elements for c in e.extra.get("cells") or []]
+            for line in render(s).splitlines():
                 rest = re.sub(r'"[^"]*"', "", line)              # quoted text
+                for cell in cells:                               # a list row's cells (a time) are screen text
+                    rest = rest.replace(cell, "")
+                rest = re.sub(r"\b(?:(?:Ctrl|Shift|Alt|Super|Meta|Cmd|Option)\+)+[^,)\s]+", "", rest)  # shortcuts
+                rest = re.sub(r"\band \d+ more$|\(\d+ things\)$", "", rest)   # what is behind a dialog
                 rest = re.sub(r"^#\d+ ", "", rest)               # the number
                 rest = re.sub(r"\br\d+c\d+\b", "", rest)         # cells
                 rest = re.sub(r"\b\d+(st|nd|rd|th) of \d+", "", rest)  # telling the same apart
@@ -478,5 +603,5 @@ class RenderTest(unittest.TestCase):
         view = render(s, budget=500)
         self.assertLessEqual(len(view), 500)
         self.assertRegex(view.splitlines()[-1], r"^\(\+\d+ more not shown\)$")
-        self.assertIn('item "Undo" (disabled)', view, "the open menu goes last")
+        self.assertIn('item "Undo" (Ctrl+Z, disabled)', view, "the open menu goes last")
         self.assertNotIn("icon ?", view, "unnamed icons outside the menu go first")

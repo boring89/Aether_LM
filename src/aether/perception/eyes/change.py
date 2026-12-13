@@ -348,6 +348,8 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     held = {id(e) for e in appeared if any(holds(h.box, centre(e.box)) for h in new_heads)}
     uncovered = {id(e) for e in appeared if any(meet(e.box, h.box) for h in old_heads)}
     # states and texts
+    told: set[int] = set()
+    moved: set[int] = set()
     for b, a in pairs:
         if a.kind in HEADERS:
             if a.kind == "window" and squash(a.text) != squash(b.text) and squash(a.text) not in said:
@@ -360,21 +362,24 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
             if part_of(a.text, b.text) and (any(meet(a.box, h.box) for h in over)
                                             or any(meet(b.box, h.box) for h in old_heads)):
                 continue   # partly covered by what opened, or uncovered by what closed: the same text
-            change.changed.append(a.id)
+            told.add(id(a))
             parts.append(f"{_q(b.text)} now reads {_q(a.text)}")
         elif added or lost:
-            change.changed.append(a.id)
+            told.add(id(a))
             words = [f"now {', '.join(added)}"] if added else []
             words += [f"no longer {', '.join(lost)}"] if lost else []
             parts.append(f"{_label(a)} {' and '.join(words)}")
         if shift and R.inside(a.box, pane, 2):
             continue   # in the pane that scrolled: what moves there, the scroll moved
         if math.dist(centre(a.box), centre(b.box)) > 4 and a.kind not in ("item", "text"):
-            change.moved.append(a.id)
+            moved.add(id(a))
             parts.append(f"{_label(a)} moved {_place(b)} -> {_place(a)}")
     if change.window is not None and squash(change.window) not in said:
         window_clause(Element("window", change.window), "in front")
+    # 12-13 (field test): by number only what is numbered (a thing behind a dialog has none); by identity inside
     change.appeared = [e.id for e in appeared if e.id > 0]
+    change.changed = [a.id for _, a in pairs if id(a) in told and a.id > 0]
+    change.moved = [a.id for _, a in pairs if id(a) in moved and a.id > 0]
     loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered]
     loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered]
     change.gone = [e.label() for e in loose_gone]
@@ -393,7 +398,7 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
             parts.append("gone: " + _listed(loose_gone))
         if loose_new:
             parts.append("appeared: " + _listed(loose_new))
-    explained = [e.box for e in appeared + gone] + [a.box for b, a in pairs if a.id in change.changed + change.moved]
+    explained = [e.box for e in appeared + gone] + [a.box for b, a in pairs if id(a) in told | moved]
     for b in boxes:
         if not any(meet(b, e) for e in explained):
             word = R.zone(b, (0, 0, after.w, after.h))

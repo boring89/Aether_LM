@@ -12,6 +12,7 @@ A box is ``(x, y, w, h)``, origin top-left.
 from __future__ import annotations
 
 import colorsys
+import re
 import statistics
 
 Box = tuple[int, int, int, int]
@@ -312,6 +313,41 @@ def opener(panel: Box, groups: list[dict], run: list[dict]) -> dict | None:
         if 0 <= panel[1] - bottom(gb) <= 12 and panel[0] - 4 <= centre(gb)[0] <= panel[0] + 0.6 * panel[2]:
             return g
     return None
+
+
+# 12-13 (field test): the modifier names every desktop writes beside a menu item, by the first letters OCR keeps
+# of them (it reads "Ctrl" as "Ctri", "CtrI", "Ctr|")
+MODIFIERS = (("ctr", "Ctrl"), ("shi", "Shift"), ("alt", "Alt"), ("sup", "Super"), ("met", "Meta"), ("cmd", "Cmd"),
+             ("opt", "Option"))
+NAMED_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,9}|F\d{1,2}|\d")
+SYMBOL_KEY = re.compile(r"[^\sA-Za-z0-9\"'()\[\]{}<>`\\]")
+
+
+def shortcut(text: str) -> str | None:
+    """A menu item's key combination as it is typed ("Ctrl+S", "Shift+Ctrl+W", "Delete"), or None when the words
+    are not one. 12-13 (field test): the prompt is keyboard-first, so an item's shortcut is worth its few
+    characters; OCR's spaces and stray bars are taken out ("Ctri +P", "CtrI+Y|"), and since it is screen text
+    going into her prompt, only a key's shape passes (a modifier name, then a key name of <= 10 letters or one
+    symbol): nothing else on the screen can ride along."""
+    flat = "".join(text.split())
+    if flat.endswith("++"):   # Ctrl++ : the key is the plus
+        parts, key = flat[:-2].split("+"), "+"
+    else:
+        *parts, key = flat.split("+")
+        key = key.strip("|") or key
+    mods = []
+    for part in parts:
+        name = next((full for start, full in MODIFIERS if part.casefold().startswith(start)), None)
+        if name is None or len(part) > 8:
+            return None
+        mods.append(name)
+    if NAMED_KEY.fullmatch(key):
+        key = key.upper() if len(key) == 1 else key
+    elif not SYMBOL_KEY.fullmatch(key):
+        return None
+    if not mods and (len(key) < 2 or not key[0].isupper()):
+        return None   # a lone key is a named one ("Delete", "F5"), not a stray letter or word in lower case
+    return "+".join(mods + [key])
 
 
 # --------------------------------------------------------------------------- toggles

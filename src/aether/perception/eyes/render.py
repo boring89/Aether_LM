@@ -1,9 +1,13 @@
 """A scene as the few lines of text the model reads (M40, 12-13).
 
-One thing per line, numbered: ``#4 field "Name:" (focused, empty)``, ``#7 icon ? (top right, 1st of 3)``,
+One thing per line, numbered: ``#4 field "Name:" (focused, empty)``, ``#6 item "Save" (Ctrl+S, disabled)``,
 ``#3 object white triangle (r5c4)``; a line is at most 80 characters, but a text's or a field's holds its whole
-text (up to 100, as M39's lines). Headers (a window, an open menu, a grid) are shown unnumbered above what
+text (up to 100, as M39's lines). Headers (a window, an open menu, a grid) are shown unnumbered right above what
 they hold. No pixel value is ever written: she acts by number and the host keeps the points.
+
+12-13 (field test): lines that would read the same are told apart by place ("leftmost", "upper row, middle"),
+and by "1st of 3" only when their pictures are the same (one dHash): "1st of 3" said three copies of one thing
+of a window's three different buttons. What lies behind a dialog in front is one unnumbered line.
 
 Over the budget (about 2400 characters, ~600 tokens) things are left out in this order: regions, unnamed icons
 repeated outside the topmost panel, other unnamed icons, then whatever lies outside the focused area; the text of
@@ -22,6 +26,8 @@ BUDGET = 2400
 MAX_LINE = 80
 ORDINALS = {1: "1st", 2: "2nd", 3: "3rd"}
 CELL = re.compile(r"r\d+c\d+")
+PLAIN_CELL = re.compile(r"[\w .:/,%-]{1,16}")   # a list cell shown as it reads (a size, a time, a date)
+MAX_BEHIND = 150   # the line for what is behind a dialog: context, not things to act on
 
 
 def _quote(text: str, room: int) -> str:
@@ -38,6 +44,16 @@ def _what(e: Element) -> str:
     if e.guess:
         return f"{e.guess}?"
     return "?"
+
+
+def _ordinal(k: int) -> str:
+    return ORDINALS.get(k, f"{k}th")
+
+
+def _cell(text: str) -> str:
+    """A list row's cell: as it reads when it is plain (``13:15``, ``4.2 kB``), else quoted, since it is screen
+    text going into her prompt."""
+    return text if PLAIN_CELL.fullmatch(text) else _quote(text, 20)
 
 
 def _body(e: Element, room: int) -> str:
@@ -64,7 +80,9 @@ def _where(e: Element) -> str:
 
 def line(e: Element, nth: str = "") -> str:
     if e.kind == "window":
-        out = f"window {_quote(e.text, 60)}" + (" (focused)" if "focused" in e.state else "")
+        # 12-13 (field test): the whole title (as M39's lines, up to 100): the prompt's own "Window title" line
+        # is left out when this header says it
+        return f"window {_quote(e.text, MAX_TEXT)}" + (" (focused)" if "focused" in e.state else "")
     elif e.kind == "menu":
         out = f"menu {_quote(e.text, 60)}"
     elif e.kind == "grid":
@@ -72,6 +90,10 @@ def line(e: Element, nth: str = "") -> str:
         out = f"grid {e.text} (cells r1c1 top-left to r{rows}c{cols})"
     else:
         notes = [s for s in e.state]
+        if e.extra.get("shortcut"):   # 12-13 (field test): kept, first: the prompt is keyboard-first
+            notes.insert(0, e.extra["shortcut"])
+        if e.extra.get("cells"):      # a list row's other cells (its time, its size)
+            notes[:0] = [_cell(c) for c in e.extra["cells"]]
         where = _where(e)
         tail = ", ".join(x for x in [where, nth] if x)
         bits = ", ".join(notes + ([tail] if tail else []))
@@ -86,22 +108,97 @@ def line(e: Element, nth: str = "") -> str:
     return out[:MAX_LINE]
 
 
-def _numbered(scene: Scene) -> list[str]:
-    """Each element's line, with "1st of 3" added where lines would otherwise be the same."""
+def _numbered(scene: Scene) -> tuple[dict[int, str], set[int]]:
+    """Each element's line, told apart from the lines that would read the same (``_apart``); and the ids of those
+    that would (repeats are left out first when over the budget)."""
     things = scene.numbered()
     plain = {e.id: line(e) for e in things}
-    counts: dict[str, list[int]] = {}
+    same: dict[str, list[Element]] = {}
     for e in things:
-        counts.setdefault(plain[e.id].split(" ", 1)[1], []).append(e.id)
-    out = {}
-    for e in things:
-        same = counts[plain[e.id].split(" ", 1)[1]]
-        if len(same) > 1:
-            k = same.index(e.id) + 1
-            out[e.id] = line(e, f"{ORDINALS.get(k, f'{k}th')} of {len(same)}")
-        else:
-            out[e.id] = plain[e.id]
+        same.setdefault(plain[e.id].split(" ", 1)[1], []).append(e)
+    out, repeats = dict(plain), set()
+    for group in same.values():
+        if len(group) > 1:
+            for e, words in zip(group, _apart(group)):
+                out[e.id] = line(e, words)
+                repeats.add(e.id)
+    return out, repeats
+
+
+def _apart(group: list[Element]) -> list[str]:
+    """Words that tell lines reading the same apart. One picture (one dHash) several times: "1st of 3", in
+    reading order. Else by place: along their row ("leftmost", "middle", "2nd from left", "rightmost"), down their
+    column, or by row and then along it ("upper row, leftmost"). 12-13 (field test)."""
+    if all(e.dh and e.dh == group[0].dh for e in group):
+        return [f"{_ordinal(k)} of {len(group)}" for k in range(1, len(group) + 1)]
+    rows = _rows(group)
+    if len(rows) == 1:
+        return [_along(rows[0], e, "left", "right") for e in group]
+    if all(_overlap(a.box[0], a.box[2], b.box[0], b.box[2]) for a in group for b in group):
+        column = sorted(group, key=lambda e: e.box[1])
+        return [_along(column, e, "top", "bottom") for e in group]
+    out = []
+    for e in group:
+        k = next(i for i, r in enumerate(rows) if any(x is e for x in r))
+        row = _row_word(k, len(rows))
+        out.append(row if len(rows[k]) == 1 else f"{row}, {_along(rows[k], e, 'left', 'right')}")
     return out
+
+
+def _overlap(a0, aw, b0, bw) -> bool:
+    return min(a0 + aw, b0 + bw) > max(a0, b0)
+
+
+def _rows(group: list[Element]) -> list[list[Element]]:
+    rows: list[list[Element]] = []
+    for e in sorted(group, key=lambda e: e.box[1]):
+        row = next((r for r in rows if _overlap(r[0].box[1], r[0].box[3], e.box[1], e.box[3])), None)
+        (row.append(e) if row is not None else rows.append([e]))
+    return [sorted(r, key=lambda e: e.box[0]) for r in rows]
+
+
+def _along(line_: list[Element], e: Element, first: str, last: str) -> str:
+    ordered = sorted(line_, key=lambda x: x.box[0] if first == "left" else x.box[1])
+    k, n = next(i for i, x in enumerate(ordered) if x is e) + 1, len(ordered)
+    if k == 1:
+        return f"{first}most" if first == "left" else "topmost"
+    if k == n:
+        return f"{last}most" if last == "right" else "lowest"
+    if n == 3:
+        return "middle"
+    return f"{_ordinal(k)} from {first}"
+
+
+def _row_word(k: int, n: int) -> str:
+    if k == 0:
+        return "upper row"
+    if k == n - 1:
+        return "lower row"
+    return "middle row" if n == 3 else f"{_ordinal(k + 1)} row"
+
+
+def _behind(scene: Scene, room: int = MAX_BEHIND) -> str:
+    """12-13 (field test): one unnumbered line for what lies behind a dialog in front, so she knows where she is
+    and that it waits for the dialog: its windows, and the labelled things that fit."""
+    behind = [e for e in scene.elements if e.extra.get("behind")]
+    if not behind:
+        return ""
+    windows = [e for e in behind if e.kind == "window"]
+    things = [e for e in behind if e.kind not in HEADERS]
+    head = "behind the dialog (answer it first): " + (", ".join(f"window {_quote(w.text, 40)}" for w in windows)
+                                                       or "the rest of the screen")
+    said, shown = [], 0
+    for e in things:
+        if e.kind not in ("tab", "item", "button", "field", "toggle") or not e.text:
+            continue
+        piece = f"{e.kind} {_quote(e.text, 24)}"
+        if len(head) + sum(len(p) + 2 for p in said) + len(piece) + 20 > room:
+            break
+        said.append(piece)
+        shown += 1
+    rest = len(things) - shown
+    out = head + (" with " + ", ".join(said) if said else "")
+    return out + (f" and {rest} more" if rest and said else f" ({rest} things)" if rest else "")
 
 
 def _focus_area(scene: Scene):
@@ -130,13 +227,14 @@ def _drop_rank(e: Element, scene: Scene, area, repeats: set[int]) -> int:
 
 
 def render(scene: Scene, budget: int = BUDGET) -> str:
-    lines = _numbered(scene)
-    headers = [line(e) for e in scene.elements if e.kind in HEADERS]
+    lines, repeats = _numbered(scene)
+    headers = [line(e) for e in scene.elements if e.kind in HEADERS and not e.extra.get("behind")]
+    behind = _behind(scene)
     things = scene.numbered()
-    total = sum(len(t) + 1 for t in headers) + sum(len(lines[e.id]) + 1 for e in things)
+    total = (sum(len(t) + 1 for t in headers) + sum(len(lines[e.id]) + 1 for e in things)
+             + (len(behind) + 1 if behind else 0))
     shown = {e.id for e in things}
     if total > budget:
-        repeats = {e.id for e in things if "of" in lines[e.id].rsplit("(", 1)[-1]}
         area = _focus_area(scene)
         order = sorted(things, key=lambda e: (_drop_rank(e, scene, area, repeats), -e.id))
         for e in order:
@@ -147,10 +245,14 @@ def render(scene: Scene, budget: int = BUDGET) -> str:
     out = []
     hidden = len(things) - len(shown) + scene.more
     for e in scene.elements:
+        if e.extra.get("behind"):
+            continue
         if e.kind in HEADERS:
             out.append(line(e))
         elif e.id in shown:
             out.append(lines[e.id])
+    if behind:
+        out.append(behind)
     if hidden:
         out.append(f"(+{hidden} more not shown)")
     return "\n".join(out)

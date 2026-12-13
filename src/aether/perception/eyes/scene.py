@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from . import rules as R
 from .grid import Grid, cell_fill, find_grid
+from .order import reading_order
 from .rules import Box, box, centre, holds, inside, join, right
 
 KINDS = ("window", "menu", "item", "button", "field", "toggle", "tab", "icon", "text", "grid", "object", "region")
@@ -27,6 +28,7 @@ INTERACTIVE = ("item", "button", "field", "toggle", "tab", "icon", "object")
 HEADERS = ("window", "menu", "grid")   # shown, but not numbered: nothing to click
 MAX_ELEMENTS = 60
 MAX_TEXT = 100   # 12-13 (review): as M39's lines (vm/desktop.MAX_LINE), so a terminal's line is not cut shorter
+MAX_CELLS = 3    # a list row's other cells said with its item (12-13, field test)
 
 
 @dataclass
@@ -120,6 +122,7 @@ class _Builder:
         self.used: set[int] = set()     # id() of groups, boxes, blobs consumed
         self.windows: list[dict] = []
         self.panels: list[Box] = []     # open menus
+        self.menus: list[Element] = []  # their headers, in the order they were found (the topmost last)
         self.grid: Grid | None = None
         self.areas: list[Box] = []      # where the scene pass runs (scene_areas)
 
@@ -287,7 +290,10 @@ class _Builder:
                     ob = other["box"]
                     if abs(centre(ob)[1] - cy) <= 5 and ob[0] > right(g["box"]) + 8 and holds(panel, centre(ob)):
                         self.used.add(id(other))
-                        item.extra["shortcut"] = other["text"]
+                        # 12-13 (field test): kept, as typed ("Ctrl+S"): the prompt is keyboard-first
+                        keys = R.shortcut(other["text"])
+                        if keys:
+                            item.extra["shortcut"] = keys
                 for p in self.free_pool():
                     pb = box(p)
                     if (holds(row, centre(pb)) and pb[0] > panel[0] + 0.75 * panel[2] and pb[2] <= 14
@@ -295,6 +301,7 @@ class _Builder:
                         self.used.add(id(p))
                         item.state += ("submenu",)
         self.panels = [m["header"].box for m in menus]
+        self.menus = [m["header"] for m in menus]
         for e in self.elements:   # rows were cut before the panel grew
             if e.extra.get("family") and e.extra["family"][0] == "menu":
                 m = next(m for m in menus if id(m) == e.extra["family"][1])
@@ -550,6 +557,20 @@ class _Builder:
             x0, x1 = max(left) + 1, min(right_)
             h = e.box[3] + 9
             e.box = (x0, int(cy - h / 2), x1 - x0, h)
+            self.fold_cells(e)
+
+    def fold_cells(self, e: Element) -> None:
+        """12-13 (field test): a list row's other cells (a file's size, its time) are part of the row, said with
+        its item (``item "desk" (13:15)``), not things of their own numbered among the rows; they were read
+        before or after their own row as fixed bands fell."""
+        label = e.extra["label"]
+        cells = sorted((g for g in self.free_groups() if holds(e.box, centre(g["box"]))
+                        and g["box"][0] > right(label) + 8 and abs(centre(g["box"])[1] - centre(label)[1]) <= 8),
+                       key=lambda g: g["box"][0])
+        for g in cells[:MAX_CELLS]:
+            self.used.add(id(g))
+        if cells:
+            e.extra["cells"] = [g["text"] for g in cells[:MAX_CELLS]]
 
     # --- icons, text, objects ---
 
@@ -723,8 +744,8 @@ class _Builder:
     def finish(self) -> tuple[list[Element], Box | None]:
         dialogs = [w for w in self.windows if any(o is not w and R.area(o["box"]) > R.area(w["box"])
                                                   and R.meet(o["box"], w["box"]) for o in self.windows)]
-        top = self.panels[-1] if self.panels else (min(dialogs, key=lambda w: R.area(w["box"]))["box"] if dialogs
-                                                   else None)
+        dialog = min(dialogs, key=lambda w: R.area(w["box"]))["element"] if dialogs else None
+        top = self.panels[-1] if self.panels else (dialog.box if dialog is not None else None)
         for e in self.elements:
             holder = next((w["box"] for w in sorted(self.windows, key=lambda w: R.area(w["box"]))
                            if inside(e.box, w["box"], 2) and e.kind != "window"), self.screen)
@@ -751,29 +772,90 @@ class _Builder:
             if isinstance(icon, dict) and icon.get("dh") and self.vocab is not None and e.text:
                 self.vocab.saw_label(icon["dh"], icon.get("fp"), e.text, sd=icon.get("sd", 99))
 
-        def band(e: Element) -> tuple:
-            in_top = top is not None and holds(top, centre(e.box)) and e.kind != "window"
-            cx, cy = centre(e.box)
-            return (0 if in_top else 1, int(e.box[1] // 12) if e.kind != "item" else int(cy // 12), e.box[0])
-
-        headers = [e for e in self.elements if e.kind in HEADERS]
-        things = sorted((e for e in self.elements if e.kind not in HEADERS), key=band)
-        keep = [e for e in things if e.kind in INTERACTIVE]
-        rest = [e for e in things if e.kind not in INTERACTIVE]
+        behind = self.behind(dialog)
+        groups = self.reading_groups(behind)
+        sequence = [e for _, members in groups for e in members]
+        keep = [e for e in sequence if e.kind in INTERACTIVE]
+        rest = [e for e in sequence if e.kind not in INTERACTIVE]
         chosen = set(map(id, (keep + rest)[:MAX_ELEMENTS]))
-        things = [e for e in things if id(e) in chosen]
-        for n, e in enumerate(things, 1):
-            e.id = n
-        ordered = []
-        for h in sorted(headers, key=lambda h: (0 if top is not None and inside(h.box, top, 2) and h.kind == "menu"
-                                                 else 1, h.box[1])):
-            ordered.append(h)
-        ordered += things
+        n = 0
+        ordered: list[Element] = []
+        grid = next((e for e in self.elements if e.kind == "grid"), None)
+        for header, members in groups:
+            if header is not None:
+                ordered.append(header)
+            for e in members:
+                if id(e) not in chosen:
+                    continue
+                if grid is not None and all(h is not grid for h in ordered) and holds(grid.box, centre(e.box)):
+                    ordered.append(grid)   # a board's header right before what is on it
+                n += 1
+                e.id = n
+                ordered.append(e)
+        # the headers no thing brought in (an empty window, a board with nothing on it), then what is behind a
+        # dialog: kept for the change report and the summary line, never numbered
+        placed = set(map(id, ordered))
+        ordered += [h for h in self.elements if h.kind in HEADERS and id(h) not in behind and id(h) not in placed]
+        for e in self.elements:
+            if id(e) in behind:
+                e.extra["behind"] = True
+        ordered += [e for e in self.elements if id(e) in behind and e.kind in HEADERS]
+        ordered += self.reading(
+            [e for e in self.elements if id(e) in behind and e.kind not in HEADERS], self.screen)
         for e in ordered:   # each thing's header: the smallest window or menu holding it
             holders = [i for i, h in enumerate(ordered) if h.kind in HEADERS and h is not e and inside(e.box, h.box, 2)]
             e.parent = min(holders, key=lambda i: R.area(ordered[i].box)) + 1 if holders else 0
-        self.more = len(keep) + len(rest) - len(things)
+        self.more = len(keep) + len(rest) - n
         return ordered, top
+
+    def behind(self, dialog: Element | None) -> set[int]:
+        """12-13 (field test): with a dialog in front (the capture's focus, or no other window focused), what lies
+        outside it cannot be used until it is answered: 15 things behind the quit dialog were numbered as if
+        they could. Those are kept out of the numbers (render says them in one line); an open menu is never
+        behind."""
+        if dialog is None:
+            return set()
+        if "focused" not in dialog.state and any("focused" in w["element"].state for w in self.windows):
+            return set()
+        front = [dialog.box] + self.panels
+        out = set()
+        for e in self.elements:
+            if e is dialog or e.kind == "menu":
+                continue
+            if e.kind == "window":
+                if not inside(e.box, dialog.box, 2):
+                    out.add(id(e))
+            elif not any(holds(b, centre(e.box)) for b in front):
+                out.add(id(e))
+        return out
+
+    def reading_groups(self, behind: set[int]) -> list[tuple[Element | None, list[Element]]]:
+        """(header, its things in reading order) for: each open menu, the topmost first; then each window, a
+        dialog first, then the focused one, then by place; then what lies in no window. 12-13 (field test): a menu
+        bar's words landed among a menu's items; one container is read whole before the next."""
+        left = [e for e in self.elements if e.kind not in HEADERS and id(e) not in behind]
+        groups: list[tuple[Element | None, list[Element]]] = []
+        for m in reversed(self.menus):
+            mine = [e for e in left if holds(m.box, centre(e.box))]
+            left = [e for e in left if all(e is not x for x in mine)]
+            groups.append((m, self.reading(mine, m.box, rules=False)))
+        windows = [w["element"] for w in self.windows if id(w["element"]) not in behind]
+        dialogs = {id(w) for w in windows if any(o is not w and R.area(o.box) > R.area(w.box) and R.meet(o.box, w.box)
+                                                 for o in windows)}
+        windows.sort(key=lambda w: (0 if id(w) in dialogs else 1, 0 if "focused" in w.state else 1, w.box[1], w.box[0]))
+        home = {}
+        for e in left:   # each thing's window: the smallest holding its centre
+            c = centre(e.box)
+            home[id(e)] = min((w for w in windows if holds(w.box, c)), key=lambda w: R.area(w.box), default=None)
+        for w in windows:
+            groups.append((w, self.reading([e for e in left if home[id(e)] is w], w.box, away=self.areas)))
+        loose = [e for e in left if home[id(e)] is None]
+        groups.append((None, self.reading(loose, self.screen, away=[w.box for w in windows] + self.areas)))
+        return groups
+
+    def reading(self, things: list[Element], holder: Box, rules: bool = True, away=()) -> list[Element]:
+        """In reading order (order.py); a map's or a board's lines are no panes (``away``: the scene areas)."""
+        return reading_order(things, holder, (self.raw.get("rules") or []) if rules else [], self.grid, away)
 
 
 def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame=None) -> Scene:
