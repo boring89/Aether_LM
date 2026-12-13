@@ -12,7 +12,8 @@ import time
 import unittest
 from pathlib import Path
 
-from aether.perception.eyes.change import Blinkers, compare, crowded, filter_diff
+from aether.drives.desktop import done_line
+from aether.perception.eyes.change import Blinkers, compare, crowded, filter_diff, scroll_of
 from aether.perception.eyes.kit import VERSION
 from aether.perception.eyes.render import render
 from aether.perception.eyes.rules import centre, iou
@@ -21,7 +22,7 @@ from aether.perception.eyes.scene import Element, Scene, build_scene, clean
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
-DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S")
+DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2")
 
 
 def raw(name: str) -> dict:
@@ -40,9 +41,16 @@ def texts(s, kind=None):
     return [e.text for e in s.elements if kind is None or e.kind == kind]
 
 
-def change(a: str, b: str):
+# the window in front when each screen was captured (the capture's focus), for the change tests that need it
+FOCUS = {"mousepad": "/srv/world/desk/notes.txt - Mousepad", "mousepad-new-tab": "Untitled 1 - Mousepad",
+         "mousepad-save-as": "Save As", "mousepad-quit-dialog": "Save Changes"}
+
+
+def change(a: str, b: str, focus: bool = False):
     d = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())[f"{a}>{b}"]
-    return compare(scene(a), scene(b), filter_diff(d), d.get("shift"))
+    if focus:
+        return compare(build_scene(raw(a), FOCUS.get(a, "")), build_scene(raw(b), FOCUS.get(b, "")), filter_diff(d), d)
+    return compare(scene(a), scene(b), filter_diff(d), d)
 
 
 class RecordingTest(unittest.TestCase):
@@ -285,7 +293,7 @@ class ReviewDrawnTest(unittest.TestCase):
 class ChangeTest(unittest.TestCase):
     def test_a_menu_appears(self):
         c = change("mousepad", "mousepad-file-menu")
-        self.assertTrue(c.summary.startswith("menu appeared: New, New Window"), c.summary)
+        self.assertTrue(c.summary.startswith('new menu "File": New, New Window'), c.summary)
         self.assertGreaterEqual(len(c.appeared), 10)
         self.assertFalse(c.nothing)
 
@@ -322,7 +330,81 @@ class ChangeTest(unittest.TestCase):
 
     def test_a_dialog_appears(self):
         c = change("mousepad", "mousepad-quit-dialog")
-        self.assertTrue(c.summary.startswith('window "Save Changes" appeared'), c.summary)
+        self.assertTrue(c.summary.startswith('new window "Save Changes": buttons "Cancel", "Don\'t Save", "Save" '
+                                             '(focused); "Do you want'), c.summary)
+
+    # 12-13 (field test): every pair whose report was untrue, as recorded (and the way back)
+
+    def test_a_dialog_over_a_window_says_what_it_holds_and_nothing_false(self):
+        """Was: 'window "Save As" in front; window "Save As" appeared; window "Untitled 1 - Mousepad" gone;
+        scrolled down 34px': no scroll, the window under it covered (not gone), the dialog said once, with what
+        it holds, inside a done line's 120 characters."""
+        for focus in (False, True):
+            c = change("mousepad-new-tab", "mousepad-save-as", focus)
+            self.assertEqual(c.summary, 'new window "Save As": field "Name:" (focused, empty); '
+                                        'buttons "Cancel", "Save" (disabled)')
+            self.assertEqual((c.scroll, c.gone), (None, []))
+        line = done_line(f'CLICK "Save As..." -> ok: {c.summary}')
+        self.assertFalse(line.endswith("..."), line)
+
+    def test_a_dialog_that_closes_shows_the_window_under_it(self):
+        self.assertEqual(change("mousepad-save-as", "mousepad-new-tab", True).summary,
+                         'window "Save As" gone; window "Untitled 1 - Mousepad" in front')
+        self.assertEqual(change("mousepad-save-as", "mousepad-new-tab").summary,
+                         'window "Save As" gone; window "Untitled 1 - Mousepad" in view')
+
+    def test_a_recolour_is_no_scroll(self):
+        """Was 'scrolled left 302px' for G (light) -> G2 (dark)."""
+        c = change("G", "G2")
+        self.assertEqual((c.summary, c.scroll), ("colours changed", None))
+
+    def test_text_half_under_a_new_menu_is_covered_not_gone(self):
+        """Was 'gone: "lapple 12", "river 45", "saddle 78"': the Edit menu lies over half of each line; OCR reads
+        "apple", "river", "saddl" beside it."""
+        c = change("mousepad-search-menu", "mousepad-edit-menu")
+        self.assertEqual(c.summary, 'new menu "Edit": Undo, Redo, Cut (+12); menu "Search" closed')
+        self.assertEqual((c.gone, c.changed), ([], []))
+        back = change("mousepad-edit-menu", "mousepad")   # and uncovered again: no "appeared", no "now reads"
+        self.assertEqual(back.summary, 'menu "Edit" closed')
+
+    def test_the_menu_that_closed_is_named(self):
+        self.assertEqual(change("mousepad-file-menu", "mousepad-edit-menu").summary,
+                         'new menu "Edit": Undo, Redo, Cut (+12); menu "File" closed')
+
+    def test_each_window_is_said_once(self):
+        """Was 'window "Save Changes" in front; window "Save Changes" appeared; ...' and, for a new tab,
+        'window "Untitled 1 - Mousepad" in front; window now "Untitled 1 - Mousepad"'."""
+        d = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())
+        for pair in d:
+            for focus in (False, True):
+                c = change(*pair.split(">"), focus)
+                titles = re.findall(r'window (?:now )?"([^"]+)"', c.summary)
+                self.assertEqual(len(titles), len(set(titles)), c.summary)
+        c = change("mousepad", "mousepad-new-tab", True)
+        self.assertTrue(c.summary.startswith('window now "Untitled 1 - Mousepad"; gone: "lapple 12"'), c.summary)
+        self.assertNotIn("in front", c.summary)
+
+    def test_a_scroll_is_said_only_when_the_content_held(self):
+        """T -> T2: a list of colours scrolled by two rows. The helper's verified shift, the pane that moved;
+        what the pane carried does not "move"; what left it and what came into it are named."""
+        c = change("T", "T2")
+        self.assertEqual(c.scroll, [0, 48])
+        self.assertTrue(c.summary.startswith("scrolled down 48px"), c.summary)
+        self.assertIn('into view: "mint 11"', c.summary)
+        self.assertIn('"brick 1", "orange 2"', c.summary.split("out of view: ")[1])
+        self.assertEqual(c.moved, [])
+        self.assertNotIn("moved", c.summary)
+
+    def test_a_shift_the_helper_did_not_verify_is_no_scroll(self):
+        self.assertIsNone(scroll_of({"shift": [0, -34], "frac": 0.64}), "an older helper's bare registration")
+        self.assertIsNone(scroll_of({"shift": [0, 48], "held": 0.3, "pane": [0, 0, 9, 9]}))
+        self.assertEqual(scroll_of({"shift": [0, 48], "held": 0.8, "pane": [40, 60, 273, 236]}),
+                         ([0, 48], (40, 60, 273, 236)))
+        s = scene("mousepad")
+        c = compare(s, s, [(0, 0, 1024, 600)], {"shift": [0, -34], "frac": 0.64, "same": 0.01})
+        self.assertEqual(c.summary, "most of the screen changed")
+        c = compare(s, s, [(500, 370, 40, 20)], {"frac": 0.001, "same": 0.9})
+        self.assertEqual(c.summary, "colours changed at middle")
 
     def test_summaries_name_things_never_by_number(self):
         d = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())

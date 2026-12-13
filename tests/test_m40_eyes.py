@@ -19,7 +19,7 @@ from aether.perception.eyes.scene import build_scene
 FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
-DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S")
+DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2")
 
 
 def png_size(data: bytes) -> tuple[int, int]:
@@ -80,6 +80,25 @@ class HelperTest(unittest.TestCase):
         self.assertEqual((diff["boxes"], diff["frac"]), ([], 0))
         moved = self.kit.diff(fixture("A").read_bytes(), fixture("A2").read_bytes())["diff"]
         self.assertEqual(len(moved["boxes"]), 2)
+
+    def test_a_scroll_is_found_only_where_the_content_held(self):
+        """12-13 (field test): the helper's own verdicts, fresh: the drawn list scrolled by two rows is found with
+        its pane; a recolour, a dialog, a menu over text and a tab bar that pushed the text down are no scroll
+        (Vision's registration had said "302 px" and "34 px")."""
+        def diff(a, b):
+            return self.kit.diff(fixture(a).read_bytes(), fixture(b).read_bytes())["diff"]
+
+        d = diff("T", "T2")
+        self.assertEqual((d["shift"], d["pane"]), ([0, 48], [40, 60, 273, 236]))
+        self.assertGreaterEqual(d["held"], 0.7)
+        for a, b in (("G", "G2"), ("mousepad-new-tab", "mousepad-save-as"), ("mousepad-save-as", "mousepad-new-tab"),
+                     ("mousepad-search-menu", "mousepad-edit-menu"), ("mousepad-edit-menu", "mousepad"),
+                     ("mousepad-new-tab", "mousepad"), ("mousepad", "mousepad-new-tab")):
+            d = diff(a, b)
+            self.assertEqual((d["shift"], d["pane"]), (None, None), f"{a}>{b}")
+            self.assertLess(d["held"], 0.35, f"{a}>{b}")
+        self.assertGreaterEqual(diff("G", "G2")["same"], 0.9, "a recolour keeps its edges")
+        self.assertLess(diff("mousepad-new-tab", "mousepad-save-as")["same"], 0.1)
 
     def test_a_crop_is_128_on_its_long_side(self):
         crop = self.kit.crop(fixture("mousepad").read_bytes(), (784, 135, 12, 12))

@@ -274,13 +274,16 @@ def effect(change: dict, after) -> str | None:
     summary = change.get("summary") or ""
     if change.get("nothing"):
         return None
-    if '" gone' in summary and "window" in summary and "appeared" not in summary:
+    # 12-13 (field test): the grammar of change.compare: 'new window "T": ...', 'window now "T"', 'window "T" in
+    # front', 'window "T" gone', 'new menu "File": ...'
+    if re.search(r'window "[^"]*" gone', summary) and "new window" not in summary:
         return "close"
-    title = re.search(r'window (?:now )?"([^"]+)"(?: appeared| in front)?', summary)
-    if title and ("appeared" in summary or "in front" in summary or "now" in summary):
+    title = (re.search(r'new window "([^"]+)"', summary) or re.search(r'window now "([^"]+)"', summary)
+             or re.search(r'window "([^"]+)" in front', summary))
+    if title:
         words = re.sub(r"[^a-z0-9 -]", " ", title.group(1).lower()).split()
         return ("opens " + " ".join(words))[:24].strip() if words else None
-    if summary.startswith("menu appeared"):
+    if summary.startswith("new menu"):
         return "menu"
     if re.search(r"now (on|off)", summary):
         return "toggle"
@@ -465,7 +468,7 @@ class Desk:
             return now, None
         diff = self.last_scene.diff
         boxes = filter_diff(diff, self.blinkers.current())
-        change = compare(before_scene, self.last_scene, boxes, (diff or {}).get("shift"), note=crowded(diff))
+        change = compare(before_scene, self.last_scene, boxes, diff, note=crowded(diff))
         return now, change
 
     # --- acting ---

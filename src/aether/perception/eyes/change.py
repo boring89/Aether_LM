@@ -3,25 +3,37 @@
 ``filter_diff`` keeps the boxes of a frame difference that matter: not a 1-3 px sliver, not a text caret or a
 terminal's cursor block (solid, at most 8x16), not a learned blinker. ``compare`` matches the things of two scenes
 that lie in those boxes and says, in a line of words, what appeared, went, changed state or moved:
-``menu appeared: New, New Window, Open... (+11)``, ``window "Save Changes" appeared``, ``"Sound" now on``,
+``new menu "File": New, New Window, Open... (+11)``, ``new window "Save Changes": buttons ...``, ``"Sound" now on``,
 ``white triangle moved r5c4 -> r4c4``, or ``nothing changed`` - which is worth as much to her as a change: the
 action did nothing, try another way.
 
 12-13: the summary names things by their labels, never by ``#n``: those numbers belong to the scene in between,
 and the next view numbers afresh.
+
+12-13 (field test): every clause must be TRUE, since she acts on it. A scroll is said only when the helper found
+the moved content again (``held``); a recolour is "colours changed", a large change nothing explains "most of
+the screen changed"; what a new menu or window lies over is covered, never gone (text half under a menu too:
+"apple" is "lapple 12" cut short); each window is said once; a closed menu is named; and a new window's clause
+spends the line on what it holds (``new window "Save As": field "Name:" (focused, empty); buttons "Cancel",
+"Save" (disabled)``), since a done line keeps only its first 120 characters.
 """
 
 from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import rules as R
 from .rules import Box, centre, holds, iou, meet
 from .scene import HEADERS, Element, Scene
 
 MAX_SUMMARY = 160
+MAX_CONTENTS = 72     # a new window's clause: what it holds, in at most this many characters
+MAX_QUOTE = 40
+SHIFT_HELD = 0.5      # eyes.swift's SHIFT_HELD: a shift is a scroll only when this share of the changed edges held
+SAME_EDGES = 0.7      # this share of the changed area's edges where they were: the colours changed, not the things
+MOST = 0.25           # this share of the frame changed: "most of the screen" when nothing else explains it
 CROWDED = 64          # eyes.swift sends at most this many boxes of a difference, the largest first
 BLINKER_SIDE = 24
 BLINKER_LIFE = 600.0
@@ -124,6 +136,13 @@ def squash(text: str) -> str:
     return "".join(text.split()).casefold()
 
 
+def part_of(a: str, b: str) -> bool:
+    """One text is a piece (3 characters or more) of the other: the same text, partly covered or uncovered."""
+    a, b = squash(a), squash(b)
+    short, long = sorted((a, b), key=len)
+    return len(short) >= 3 and short != long and short in long
+
+
 def hamming(a: str, b: str) -> int:
     try:
         return bin(int(a, 16) ^ int(b, 16)).count("1")
@@ -157,6 +176,8 @@ def match(before: list[Element], after: list[Element]) -> list[tuple[Element, El
                 right.remove(a)
 
     take(lambda b, a: b.kind == a.kind and squash(a.text) and squash(b.text) == squash(a.text))
+    # 12-13 (field test): a text half under a menu reads short ("apple" for "lapple 12"): the same text, cut
+    take(lambda b, a: b.kind == a.kind not in HEADERS and part_of(a.text, b.text) and meet(a.box, b.box) > 0)
     # a window keeps its frame when its title changes (a new tab, a saved file); a menu is the same one only by
     # its title: File's panel where Edit's was is a new menu
     take(lambda b, a: b.kind == a.kind == "window" and iou(a.box, b.box) >= 0.8)
@@ -186,96 +207,207 @@ def _where(e: Element) -> str:
     return ""
 
 
+def _q(text: str, room: int = MAX_QUOTE) -> str:
+    """Screen text in her prompt: quoted, its own quotes made single, at most ``room`` characters, cut after a
+    whole word when one ends in the second half."""
+    text = " ".join(text.split()).replace('"', "'")
+    if len(text) > room:
+        head = text[:room - 3]
+        space = head.rfind(" ")
+        text = (head[:space] if space >= room // 2 else head).rstrip() + "..."
+    return f'"{text}"'
+
+
 def _label(e: Element) -> str:
     text = e.label()
-    return f'"{text}"' if e.text and e.kind not in ("object", "region") else text
+    return _q(text) if e.text and e.kind not in ("object", "region") else text
 
 
-def compare(before: Scene | None, after: Scene, boxes: list[Box], shift=None, note: str | None = None) -> Change:
-    """``note``: what ``crowded`` said of the difference, said too (its boxes do not hold all of the change)."""
+def _listed(things: list[Element], room: int = 3) -> str:
+    return ", ".join(_label(e) + _where(e) for e in things[:room]) + (f" (+{len(things) - room})"
+                                                                      if len(things) > room else "")
+
+
+def scroll_of(diff: dict | None) -> tuple[list[int], Box] | None:
+    """The view's move and the pane that moved, as the helper found it held (eyes.swift's ``bestShift``):
+    ``[dx, dy]`` with dy > 0 when content came up from below. 12-13 (field test): a difference with no ``held``
+    or ``pane`` (an older helper, whose registration was trusted blindly: "scrolled down 34px" for a dialog)
+    claims no scroll."""
+    d = diff or {}
+    shift, pane = d.get("shift"), d.get("pane")
+    if not shift or not any(shift) or not pane or float(d.get("held") or 0) < SHIFT_HELD:
+        return None
+    return [int(shift[0]), int(shift[1])], tuple(int(v) for v in pane)
+
+
+def _carried(e: Element, shift: list[int], pane: Box) -> Element:
+    """A thing of the frame before, where the scroll put it: so what the pane carried pairs with itself and does
+    not "move", and what left the pane is out of view."""
+    if not R.inside(e.box, pane, 2) or e.kind in HEADERS:
+        return e
+    x, y, w, h = e.box
+    return replace(e, box=(x - shift[0], y - shift[1], w, h))
+
+
+def _states(e: Element) -> str:
+    return f" ({', '.join(e.state)})" if e.state else ""
+
+
+def _field(e: Element) -> str:
+    value = e.extra.get("value")
+    return f"field {_q(e.text)}" + (f" holding {_q(value, 24)}" if value and value != e.text else "") + _states(e)
+
+
+def contents(window: Element, things: list[Element], room: int = MAX_CONTENTS) -> str:
+    """What a new window holds, in a few words: its fields (the focused one first), its buttons (the bottom row
+    first: a dialog's answers), its toggles, its message (the first text of three words or more, in the room
+    left), its items; each group once with its kind's word; what has no room is left to the next view. 12-13
+    (field test): "window "Save As" appeared" said nothing of what she could do there, and a done line keeps
+    120 characters: ``new window "Save As": field "Name:" (focused, empty); buttons "Cancel", "Save" (disabled)``
+    is 89."""
+    held = [e for e in things if e.kind not in HEADERS and holds(window.box, centre(e.box))]
+    fields = sorted((e for e in held if e.kind == "field"), key=lambda e: ("focused" not in e.state, e.box[1]))
+    buttons = sorted((e for e in held if e.kind == "button" and e.text),
+                     key=lambda e: (-((e.box[1] + e.box[3]) // 12), e.box[0]))
+    groups = [("", fields, _field), ("buttons ", buttons, lambda e: _q(e.text) + _states(e)),
+              ("toggles ", [e for e in held if e.kind == "toggle"], lambda e: _q(e.text) + _states(e)),
+              ("", [e for e in held if e.kind == "text" and len(e.text.split()) >= 3][:1], None),
+              ("items ", [e for e in held if e.kind in ("item", "tab")], lambda e: _q(e.text) + _states(e))]
+    said, used = [], 0
+    for head, group, say in groups:
+        words = []
+        for e in group:
+            bit = say(e) if say else _q(e.text, max(16, room - used - 6))
+            piece = (head if not words else "") + bit
+            if used + len(piece) + 2 > room:
+                continue
+            words.append(piece)
+            used += len(piece) + 2
+        if words:
+            said.append(", ".join(words))
+    return "; ".join(said)
+
+
+def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | None = None,
+            note: str | None = None) -> Change:
+    """``diff``: the helper's difference (its verified shift, ``same``, ``frac``); ``note``: what ``crowded``
+    said of it, said too (its boxes do not hold all of the change)."""
     change = Change()
     if before is None:
         change.nothing = False
         change.summary = "the screen is new"
         return change
+    scrolled = scroll_of(diff)
+    shift, pane = scrolled if scrolled else (None, None)
     if before.focus != after.focus and after.focus:
         change.window = after.focus
     if not boxes and change.window is None and not shift and not note:
         return change
     old = [e for e in before.elements if _touches(e, boxes)]
+    if shift:
+        old = [_carried(e, shift, pane) for e in old]
     new = [e for e in after.elements if _touches(e, boxes)]
     pairs = match(old, new)
     paired_old = {id(b) for b, _ in pairs}
     paired_new = {id(a) for _, a in pairs}
     appeared = [e for e in new if id(e) not in paired_new]
     gone = [e for e in old if id(e) not in paired_old]
+    new_heads = [e for e in appeared if e.kind in ("window", "menu")]
+    old_heads = [e for e in gone if e.kind in ("window", "menu")]
+    # a window wholly under a window or menu that closed is back in view; the other new ones lie over things
+    back = [w for w in new_heads if w.kind == "window" and any(R.inside(w.box, g.box, 8) for g in old_heads)]
+    over = [h for h in new_heads if all(h is not w for w in back)]
     parts: list[str] = []
-    # windows and menus first, with what they brought
-    new_windows = [e for e in appeared if e.kind == "window"]
-    new_menus = [e for e in appeared if e.kind == "menu"]
-    if change.window is not None:
-        parts.append(f'window "{change.window}" in front')
-    for w in sorted(new_windows, key=lambda e: R.area(e.box)):
-        parts.append(f'window "{w.text}" appeared')
-    for m in new_menus:
+    said: set[str] = set()   # windows already named: each once (12-13, field test)
+
+    def window_clause(w: Element, verb: str, new: bool = False) -> None:
+        said.add(squash(w.text))
+        parts.append(f"new window {_q(w.text, 60)}{verb}" if new else f"window {_q(w.text, 60)} {verb}")
+
+    # windows first (the topmost, smallest, first), then menus, each with what it holds
+    for w in sorted((e for e in appeared if e.kind == "window" and all(e is not x for x in back)),
+                    key=lambda e: R.area(e.box)):
+        inside = contents(w, appeared)
+        window_clause(w, f": {inside}" if inside else "", new=True)
+    for m in (e for e in appeared if e.kind == "menu"):
         items = [e for e in appeared if e.kind == "item" and holds(m.box, centre(e.box))]
-        names = ", ".join(e.text for e in items[:3])
-        more = f" (+{len(items) - 3})" if len(items) > 3 else ""
-        parts.append(f"menu appeared: {names}{more}" if items else "menu appeared")
-    held = {id(e) for e in appeared if any(holds(h.box, centre(e.box)) for h in new_windows + new_menus)}
-    if any(e.kind == "menu" for e in gone):
-        parts.append("menu closed")
-    for w in [e for e in gone if e.kind == "window"]:
-        parts.append(f'window "{w.text}" gone')
-    # what a closed menu or window held went with it; what a new one covers is hidden, not gone
-    gone_held = {id(e) for e in gone if any(holds(h.box, centre(e.box)) for h in gone + new_windows + new_menus
-                                            if h.kind in HEADERS)}
+        name = f"new menu {_q(m.text)}" if m.text else "new menu"
+        parts.append(f"{name}: {', '.join(_q(e.text, 30)[1:-1] for e in items[:3])}"
+                     + (f" (+{len(items) - 3})" if len(items) > 3 else "") if items else name)
+    for m in (e for e in gone if e.kind == "menu"):
+        parts.append(f"menu {_q(m.text)} closed" if m.text else "menu closed")
+    # a window a new one lies over is covered, not gone (12-13, field test: the window under Save As)
+    for w in (e for e in gone if e.kind == "window"):
+        if not any(meet(w.box, n.box) for n in over) and squash(w.text) not in said:
+            window_clause(w, "gone")
+    for w in back:
+        window_clause(w, "in front" if squash(w.text) == squash(after.focus or "") else "in view")
+    # what a closed menu or window held went with it; what a new one lies over, even in part, is covered
+    gone_held = {id(e) for e in gone if any(holds(h.box, centre(e.box)) for h in old_heads)}
+    covered = {id(e) for e in gone if any(meet(e.box, h.box) for h in over)}
+    held = {id(e) for e in appeared if any(holds(h.box, centre(e.box)) for h in new_heads)}
+    uncovered = {id(e) for e in appeared if any(meet(e.box, h.box) for h in old_heads)}
     # states and texts
     for b, a in pairs:
         if a.kind in HEADERS:
-            if a.kind == "window" and squash(a.text) != squash(b.text):
-                parts.append(f'window now "{a.text}"')
+            if a.kind == "window" and squash(a.text) != squash(b.text) and squash(a.text) not in said:
+                said.add(squash(a.text))
+                parts.append(f"window now {_q(a.text, 60)}")
             continue
         added = [s for s in a.state if s not in b.state]
         lost = [s for s in b.state if s not in a.state]
         if squash(a.text) != squash(b.text) and a.text and b.text:
+            if part_of(a.text, b.text) and (any(meet(a.box, h.box) for h in over)
+                                            or any(meet(b.box, h.box) for h in old_heads)):
+                continue   # partly covered by what opened, or uncovered by what closed: the same text
             change.changed.append(a.id)
-            parts.append(f'"{b.text}" now reads "{a.text}"')
+            parts.append(f"{_q(b.text)} now reads {_q(a.text)}")
         elif added or lost:
             change.changed.append(a.id)
             words = [f"now {', '.join(added)}"] if added else []
             words += [f"no longer {', '.join(lost)}"] if lost else []
             parts.append(f"{_label(a)} {' and '.join(words)}")
+        if shift and R.inside(a.box, pane, 2):
+            continue   # in the pane that scrolled: what moves there, the scroll moved
         if math.dist(centre(a.box), centre(b.box)) > 4 and a.kind not in ("item", "text"):
             change.moved.append(a.id)
             parts.append(f"{_label(a)} moved {_place(b)} -> {_place(a)}")
+    if change.window is not None and squash(change.window) not in said:
+        window_clause(Element("window", change.window), "in front")
     change.appeared = [e.id for e in appeared if e.id > 0]
-    change.gone = [e.label() for e in gone if e.kind not in HEADERS and id(e) not in gone_held]
-    uncovered = [h for h in gone if h.kind in ("menu", "window")]   # what a closed menu hid shows again
-    loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held
-                 and not any(holds(h.box, centre(e.box)) for h in uncovered)]
-    loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held]
-    if loose_gone:
-        parts.append("gone: " + ", ".join(_label(e) + _where(e) for e in loose_gone[:3])
-                     + (f" (+{len(loose_gone) - 3})" if len(loose_gone) > 3 else ""))
-    if loose_new:
-        parts.append("appeared: " + ", ".join(_label(e) + _where(e) for e in loose_new[:3])
-                     + (f" (+{len(loose_new) - 3})" if len(loose_new) > 3 else ""))
-    if shift and any(shift):
+    loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered]
+    loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered]
+    change.gone = [e.label() for e in loose_gone]
+    if shift:
         dx, dy = shift
         change.scroll = [dx, dy]
-        way = ("down" if dy < 0 else "up") if abs(dy) >= abs(dx) else ("right" if dx < 0 else "left")
-        parts.append(f"scrolled {way} {max(abs(dx), abs(dy))}px")
+        way = ("down" if dy > 0 else "up") if abs(dy) >= abs(dx) else ("right" if dx > 0 else "left")
+        at = "" if R.area(pane) >= 0.5 * after.w * after.h else f" at {R.zone(pane, (0, 0, after.w, after.h))}"
+        parts.append(f"scrolled {way} {max(abs(dx), abs(dy))}px{at}")
+        if loose_new:
+            parts.append("into view: " + _listed(loose_new))
+        if loose_gone:
+            parts.append("out of view: " + _listed(loose_gone))
+    else:
+        if loose_gone:
+            parts.append("gone: " + _listed(loose_gone))
+        if loose_new:
+            parts.append("appeared: " + _listed(loose_new))
     explained = [e.box for e in appeared + gone] + [a.box for b, a in pairs if a.id in change.changed + change.moved]
     for b in boxes:
         if not any(meet(b, e) for e in explained):
             word = R.zone(b, (0, 0, after.w, after.h))
             if word not in change.pixels:
                 change.pixels.append(word)
+    d = diff or {}
+    recolour = float(d.get("same") or 0) >= SAME_EDGES
+    if not shift and not new_heads and not old_heads and float(d.get("frac") or 0) > MOST:
+        parts.append("colours changed" if recolour else "most of the screen changed")
+    elif not parts and change.pixels:
+        parts.append(("colours changed at " if recolour else "something changed at ")
+                     + " and ".join(change.pixels[:2]))
     if note:
         parts.append(note)
-    if not parts and change.pixels:
-        parts.append("something changed at " + " and ".join(change.pixels[:2]))
     change.nothing = not parts
     change.summary = cut("; ".join(parts)) if parts else "nothing changed"
     return change

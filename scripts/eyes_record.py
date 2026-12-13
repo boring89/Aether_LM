@@ -27,7 +27,10 @@ from aether.perception.vision import VisionKit  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures"
 SIZES = {"A": (576, 576), "A2": (576, 576), "B": (800, 600), "B2": (800, 600), "C": (640, 160), "D": (480, 320)}
 PAIRS = (("mousepad", "mousepad-file-menu"), ("mousepad", "mousepad"), ("mousepad", "mousepad-quit-dialog"),
-         ("mousepad", "mousepad-new-tab"), ("mousepad-file-menu", "mousepad-edit-menu"), ("A", "A2"), ("B", "B2"))
+         ("mousepad", "mousepad-new-tab"), ("mousepad-file-menu", "mousepad-edit-menu"), ("A", "A2"), ("B", "B2"),
+         # 12-13 (field test): the pairs whose reports were untrue, their way back, and a drawn scroll
+         ("mousepad-new-tab", "mousepad-save-as"), ("mousepad-save-as", "mousepad-new-tab"), ("G", "G2"),
+         ("mousepad-search-menu", "mousepad-edit-menu"), ("mousepad-edit-menu", "mousepad"), ("T", "T2"))
 
 
 def frames() -> dict[str, Path]:

@@ -18,7 +18,8 @@
 //   their ink and each word's contrast against its own background;
 // - "cands": compact non-text blobs, each with a 64-bit dHash and (for at most --prints of them, skipping the
 //   dHashes listed in --skip) a Vision feature print as float16, base64;
-// - "diff" against --prev: changed pixels grouped into boxes, and a translation when much of it moved.
+// - "diff" against --prev: changed pixels grouped into boxes, a translation when much of it moved and the moved
+//   pixels bear it out ("held"), and how many of the changed area's edges stayed where they were ("same").
 //
 // Coordinates are pixels, origin top-left. Output is one JSON object on stdout; errors go to stderr, exit 1.
 // The pixel loops use raw pointers: with Swift arrays the edge map alone took 20 ms instead of ~1.5 ms.
@@ -626,7 +627,8 @@ func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
 // ---------------------------------------------------------------- frame difference
 
 func difference(_ a: Bitmap, _ b: Bitmap) -> [String: Any] {
-    if a.w != b.w || a.h != b.h { return ["resized": true, "frac": 1.0, "boxes": [], "shift": NSNull()] }
+    if a.w != b.w || a.h != b.h { return ["resized": true, "frac": 1.0, "boxes": [], "shift": NSNull(),
+                                                      "pane": NSNull(), "held": 0, "same": 0] }
     let w = a.w, h = a.h, cw = (w + 7) / 8, ch = (h + 7) / 8
     let n = cw * ch
     let cells = UnsafeMutablePointer<UInt8>.allocate(capacity: n); cells.initialize(repeating: 0, count: n)
@@ -670,20 +672,155 @@ func difference(_ a: Bitmap, _ b: Bitmap) -> [String: Any] {
         }
         boxes.append((box, count))
     }
-    cells.deallocate()
     boxes.sort { $0.1 > $1.1 }
     let frac = Double(changed) / Double(w * h)
-    var shift: Any = NSNull()
-    if frac > 0.25 {
-        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: b.image, options: [:])
-        let handler = VNImageRequestHandler(cgImage: a.image, options: [:])
-        if (try? handler.perform([request])) != nil,
-           let t = (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
-            shift = [Int(t.tx.rounded()), Int((-t.ty).rounded())]
+    // 12-13 (field test): Vision's registration always answers with some translation, also for a dialog that
+    // opened over a window ("scrolled down 34px") or a theme that changed colour ("scrolled left 302px"), and it
+    // answers 0 for a pane that scrolled inside a still window. So a shift is searched for and tested: the one
+    // under which at least half of the changed edges (sampled) are found again where they came from.
+    var shift: Any = NSNull(), pane: Any = NSNull()   // the box that moved
+    var held = 0.0
+    if let big = boxes.first?.0, big.w >= 48, big.h >= 48 {
+        var tried: [(Int, Int)] = []
+        if frac > 0.25 {
+            let request = VNTranslationalImageRegistrationRequest(targetedCGImage: b.image, options: [:])
+            let handler = VNImageRequestHandler(cgImage: a.image, options: [:])
+            if (try? handler.perform([request])) != nil,
+               let t = (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform {
+                let dx = Int(t.tx.rounded()), dy = Int((-t.ty).rounded())
+                tried += [(dx, dy), (-dx, -dy)]
+            }
+        }
+        let found = bestShift(a, b, big, tried, search: true)
+        held = found.2
+        if held >= SHIFT_HELD {
+            // the pane: the largest box and every other box of 48 px or more that the same move holds in (a list's
+            // second column, apart from the first by more than a cell)
+            var moved = big
+            for (other, _) in boxes.dropFirst().prefix(16) where other.w >= 48 || other.h >= 48 {
+                if bestShift(a, b, other, [(found.0, found.1)], search: false).2 >= SHIFT_HELD {
+                    moved.add(other.x0, other.y0); moved.add(other.x1, other.y1)
+                }
+            }
+            shift = [found.0, found.1]
+            pane = [moved.x0, moved.y0, moved.w, moved.h]
         }
     }
+    let same = sameEdges(a, b, cells, cw, ch)
+    cells.deallocate()
     return ["resized": false, "frac": (frac * 10000).rounded() / 10000,
-            "boxes": boxes.prefix(64).map { [$0.0.x0, $0.0.y0, $0.0.w, $0.0.h, $0.1] }, "shift": shift]
+            "boxes": boxes.prefix(64).map { [$0.0.x0, $0.0.y0, $0.0.w, $0.0.h, $0.1] }, "shift": shift, "pane": pane,
+            "held": (held * 1000).rounded() / 1000, "same": (same * 1000).rounded() / 1000]
+}
+
+let SHIFT_HELD = 0.5
+let SHIFT_SAMPLES = 1200
+let SHIFT_LEAST = 8   // 12-13: a border drawn twice 2 px apart "held" a 2 px move; no scroll moves less than half a line
+
+@inline(__always) func near(_ p: UnsafeMutablePointer<UInt8>, _ i: Int, _ q: UnsafeMutablePointer<UInt8>, _ j: Int) -> Bool {
+    abs(Int(p[i]) - Int(q[j])) + abs(Int(p[i + 1]) - Int(q[j + 1])) + abs(Int(p[i + 2]) - Int(q[j + 2])) <= 30
+}
+
+@inline(__always) func step(_ p: UnsafeMutablePointer<UInt8>, _ i: Int, _ j: Int) -> Bool {
+    max(abs(Int(p[i]) - Int(p[j])), abs(Int(p[i + 1]) - Int(p[j + 1])), abs(Int(p[i + 2]) - Int(p[j + 2]))) > 24
+}
+
+// The view's move (dx, dy) inside the largest changed box, so that b(x, y) = a(x + dx, y + dy): dy > 0 is
+// content come up from below (scrolled down). Tested on edges of b that changed, each as a pair of pixels across
+// its step (a flat colour that happens to match elsewhere proves nothing; a step of two colours rarely does by
+// chance), and only on edges across the move: a vertical move is tested on the steps between a pixel and the one
+// below it, a sideways one on those to the right (12-13: a vertical line moved along itself matches itself, and
+// a menu's sides "held" 48% of a 2 px move). The moves tried: the registration's answers (``extra``, on both
+// kinds of edge unless the move is straight), then, with ``search``, every vertical and horizontal move of 8 px
+// or more within the box. Returns the move under which the most samples are found again inside the box, as a
+// share of ALL the samples of that kind (row by row, below): a share of only those that stay inside let a pane's
+// border pushed down 37 px by a new tab bar (a few samples, all found) pass for a scroll; content that only came
+// into view counts against a scroll.
+func bestShift(_ a: Bitmap, _ b: Bitmap, _ box: Box, _ extra: [(Int, Int)], search: Bool) -> (Int, Int, Double) {
+    let w = a.w, p = a.px, q = b.px
+    var across: [[(Int, Int)]] = [[], []]   // [0]: steps to the right (for sideways moves), [1]: steps below
+    for y in box.y0..<min(box.y1, a.h - 1) {
+        for x in box.x0..<min(box.x1, w - 1) {
+            let i = (y * w + x) * 4
+            if near(p, i, q, i) { continue }
+            if step(q, i, i + 4) { across[0].append((x, y)) }
+            if step(q, i, i + w * 4) { across[1].append((x, y)) }
+        }
+    }
+    for k in 0..<2 where across[k].count > SHIFT_SAMPLES {
+        let every = Double(across[k].count) / Double(SHIFT_SAMPLES)
+        across[k] = (0..<SHIFT_SAMPLES).map { across[k][Int(Double($0) * every)] }
+    }
+    // each row (for a vertical move; each column for a sideways one) weighs the same, however many samples it
+    // has: 12-13, a long border that moved with a pane (a new tab bar pushed it down 37 px) is one row, not half
+    // the samples, and the text in the pane that did not move outweighs it
+    var weight: [[Double]] = [[], []]
+    var lines = [0.0, 0.0]
+    for k in 0..<2 {
+        var count = [Int: Int]()
+        for (x, y) in across[k] { count[k == 1 ? y : x, default: 0] += 1 }
+        weight[k] = across[k].map { 1.0 / Double(count[k == 1 ? $0.1 : $0.0]!) }
+        lines[k] = Double(count.count)
+    }
+    func share(_ dx: Int, _ dy: Int, _ k: Int) -> Double {
+        let samples = across[k], n = k == 0 ? 1 : w
+        if samples.count < 64 || lines[k] < 4 { return 0 }
+        var found = 0.0
+        for (s, (x, y)) in samples.enumerated() {
+            let sx = x + dx, sy = y + dy
+            if sx < box.x0 || sy < box.y0 || sx + (k == 0 ? 1 : 0) > box.x1 || sy + k > box.y1 { continue }
+            let i = (y * w + x) * 4, j = (sy * w + sx) * 4
+            if near(q, i, p, j) && near(q, i + n * 4, p, j + n * 4) { found += weight[k][s] }
+        }
+        return found / lines[k]
+    }
+    var best = (0, 0, 0.0)
+    func consider(_ dx: Int, _ dy: Int, _ held: Double) {
+        if held > best.2 { best = (dx, dy, held) }   // the first best: the registration's, then the nearest
+    }
+    for (dx, dy) in extra where abs(dx) + abs(dy) >= SHIFT_LEAST {
+        consider(dx, dy, dx == 0 ? share(0, dy, 1) : dy == 0 ? share(dx, 0, 0) : min(share(dx, dy, 0), share(dx, dy, 1)))
+    }
+    if !search { return best }
+    if box.h > SHIFT_LEAST + 8 {
+        for d in SHIFT_LEAST..<(box.h - 8) { consider(0, d, share(0, d, 1)); consider(0, -d, share(0, -d, 1)) }
+    }
+    if box.w > SHIFT_LEAST + 8 {
+        for d in SHIFT_LEAST..<(box.w - 8) { consider(d, 0, share(d, 0, 0)); consider(-d, 0, share(-d, 0, 0)) }
+    }
+    return best
+}
+
+// Over the changed 8x8 cells, the edge pixels (largest channel step to the right or below > 24) of a and of b:
+// the share of them that are edges in both. A recolour (a light theme turned dark, a row highlighted) keeps its
+// outlines and letters where they were (high); a new dialog or a scroll puts its edges elsewhere (low).
+func sameEdges(_ a: Bitmap, _ b: Bitmap, _ cells: UnsafeMutablePointer<UInt8>, _ cw: Int, _ ch: Int) -> Double {
+    let w = a.w, h = a.h
+    @inline(__always) func edge(_ p: UnsafeMutablePointer<UInt8>, _ x: Int, _ y: Int) -> Bool {
+        let i = (y * w + x) * 4
+        if x + 1 < w {
+            let j = i + 4
+            if max(abs(Int(p[i]) - Int(p[j])), abs(Int(p[i + 1]) - Int(p[j + 1])), abs(Int(p[i + 2]) - Int(p[j + 2]))) > 24 { return true }
+        }
+        if y + 1 < h {
+            let j = i + w * 4
+            if max(abs(Int(p[i]) - Int(p[j])), abs(Int(p[i + 1]) - Int(p[j + 1])), abs(Int(p[i + 2]) - Int(p[j + 2]))) > 24 { return true }
+        }
+        return false
+    }
+    var both = 0, either = 0
+    for cy in 0..<ch {
+        for cx in 0..<cw where cells[cy * cw + cx] == 1 {
+            for y in (cy * 8)..<min(h, cy * 8 + 8) {
+                for x in (cx * 8)..<min(w, cx * 8 + 8) {
+                    let ea = edge(a.px, x, y), eb = edge(b.px, x, y)
+                    if ea || eb { either += 1 }
+                    if ea && eb { both += 1 }
+                }
+            }
+        }
+    }
+    return either > 0 ? Double(both) / Double(either) : 0
 }
 
 // ---------------------------------------------------------------- verbs

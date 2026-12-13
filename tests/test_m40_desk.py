@@ -21,7 +21,7 @@ from aether.perception.eyes.render import render
 from aether.perception.eyes.scene import Element, Scene, build_scene
 from aether.perception.eyes.vocab import Vocabulary
 from aether.perception.vision import PerceptionError
-from aether.vm.desktop import DEPLOYED_OPS, Desk, Refused
+from aether.vm.desktop import DEPLOYED_OPS, Desk, Refused, effect
 from aether.vm.machine import VMError
 from test_m39_desktop import LINE_TASK, FakeDesk, FakeGuest
 
@@ -442,6 +442,20 @@ class RecordedKit:
 
     def close(self):
         pass
+
+
+class EffectTest(unittest.TestCase):
+    def test_a_clicks_effect_is_read_from_the_summarys_grammar(self):
+        """12-13 (field test): the words of change.compare as they are now: each window said once."""
+        said = lambda summary: effect({"summary": summary, "nothing": False}, None)  # noqa: E731
+        self.assertEqual(said('window "Save As" gone; window "Untitled 1 - Mousepad" in front'), "close")
+        self.assertEqual(said('new window "Save As": field "Name:" (focused, empty)'), "opens save as")
+        self.assertEqual(said('window now "Untitled 1"; gone: "lapple 12"'), "opens untitled 1")
+        self.assertEqual(said('window "Notes" in front'), "opens notes")
+        self.assertEqual(said('new menu "File": New, Open (+3)'), "menu")
+        self.assertEqual(said('"Sound" now on'), "toggle")
+        self.assertIsNone(said('gone: "lapple 12"; appeared: "notes.txt"'))
+        self.assertIsNone(effect({"summary": "nothing changed", "nothing": True}, None))
 
 
 class EyesTest(unittest.TestCase):
