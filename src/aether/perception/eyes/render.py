@@ -1,9 +1,9 @@
 """A scene as the few lines of text the model reads (M40, 12-13).
 
-One thing per line, numbered: ``#4 field "Name:" (focused, empty)``, ``#6 item "Save" (Ctrl+S, disabled)``,
-``#3 object white triangle (r5c4)``; a line is at most 80 characters, but a text's or a field's holds its whole
-text (up to 100, as M39's lines). Headers (a window, an open menu, a grid) are shown unnumbered right above what
-they hold. No pixel value is ever written: she acts by number and the host keeps the points.
+One thing per line, numbered: ``#1 field "Name:" (focused: typing goes here, empty)``, ``#6 item "Save" (Ctrl+S,
+disabled)``, ``#3 object white triangle (r5c4)``; a line is at most 80 characters, but a text's or a field's holds
+its whole text (up to 100, as M39's lines). Headers (a window, an open menu, a grid) are shown unnumbered right
+above what they hold. No pixel value is ever written: she acts by number and the host keeps the points.
 
 12-13 (field test): lines that would read the same are told apart by place ("leftmost", "upper row, middle"),
 and by "1st of 3" only when their pictures are the same (one dHash): "1st of 3" said three copies of one thing
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 
-from .scene import HEADERS, MAX_TEXT, Element, Scene, drop_order, focus_area
+from .scene import HEADERS, MAX_TEXT, Element, Scene, drop_order, focus_area, typing_goes
 
 BUDGET = 2400
 MAX_LINE = 80
@@ -108,12 +108,15 @@ def _where(e: Element) -> str:
 
 # 12-13 (field test): states said in words where the bare word would puzzle
 SAID = {"menu": "opens a menu", "open": "menu open"}
+TYPING = "focused: typing goes here"   # a focused field's state (12-14, live trial)
 
 
 def _notes(e: Element) -> list[str]:
     """A thing's notes before its place: list cells, a shortcut, its states; a scrollbar's place, a text area's
     caret."""
     notes = [SAID.get(s, s) for s in e.state]
+    if typing_goes(e):   # 12-14 (live trial): where TYPE goes, said as plainly as a text area's caret is
+        notes = [TYPING if s == "focused" else s for s in notes]
     if "open" in e.state:
         notes = [n for n in notes if n != SAID["menu"]]
     if e.extra.get("shortcut"):   # 12-13 (field test): kept, first: the prompt is keyboard-first

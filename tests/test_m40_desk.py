@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 
 from aether.core import Result
-from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, GRID_NOTE, MAP_NOTE, Action, DesktopMixin,
-                                   desk_prompt, done_line, parse_actions)
+from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, GRID_NOTE, M39_WORDS, MAP_NOTE, Action, DesktopMixin,
+                                   Task, desk_prompt, done_line, parse_actions)
 from aether.perception.eyes.eyes import Eyes
 from aether.perception.eyes.kit import VERSION, EyesKit
 from aether.perception.eyes.render import render
@@ -737,6 +737,25 @@ class GrammarTest(unittest.TestCase):
         self.assertEqual(with_eyes.split("For example:\n")[1], DESK_PROMPT.split("For example:\n")[1])
         self.assertLess(with_eyes.index("NAME #<n>"), with_eyes.index("For example:"))
 
+    def test_the_eyes_prompt_says_numbers_are_things_and_typing_goes_to_the_focus(self):
+        """12-14 (live trial): the prompt said both "CLICK #<n> clicks screen line n" and "clicks thing n", and that
+        only a text area takes typing; in the Save As dialog she wrote CLICK "4" for the focused name field, then
+        clicked her way into a search box. M39's prompt is unchanged; with the eyes its line sentences are said of
+        the list, and TYPE goes to the focused field. No app is named in what the eyes add."""
+        self.assertEqual(desk_prompt({"lines": []}), DESK_PROMPT)
+        with_eyes = desk_prompt({"scene": 1, "elements": []})
+        for m39, eyes in M39_WORDS:
+            self.assertIn(m39, DESK_PROMPT, "a sentence the eyes replace is M39's own")
+            self.assertNotIn(m39, with_eyes)
+            self.assertIn(eyes, with_eyes)
+        self.assertNotIn("line n", with_eyes)
+        self.assertEqual(with_eyes.count("CLICK #<n>"), 1)
+        self.assertIn('TYPE goes where the list says "typing goes here": the focused field', EYES_NOTE)
+        self.assertIn("In a dialog,\ntype into its focused field and press Enter", EYES_NOTE)
+        added = EYES_NOTE + "".join(eyes for _, eyes in M39_WORDS)
+        for app in ("Mousepad", "mousepad", "xterm", "GTK", "Xfce", "Firefox"):
+            self.assertNotIn(app, added)
+
     def test_a_cell_is_clicked_by_name_only_on_a_board(self):
         actions, error = parse_actions("THINK: move\nCLICK #3\nCLICK r4c4")
         self.assertIsNone(error)
@@ -850,3 +869,232 @@ class FlagTest(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", code, *values], capture_output=True, text=True, env=env,
                               timeout=60)
         self.assertEqual(done.stdout.split(), ["False"] * 5 + ["True"] * 3 + ["True"], done.stderr)
+
+
+# --------------------------------------------------------------------------- the live trial, replayed
+
+class ReplayGuest:
+    """The G16 guest of the live trial (12-14), replayed: its captures are the recorded live frames (a frame named
+    by its png's bytes, its focus the capture's), its keys and typing move from frame to frame as they did there,
+    and a pretend editor keeps the file's text, so the drive's checks read what was typed."""
+
+    def __init__(self, frame: str, flow: dict, buffer: str = ""):
+        from test_m40_scene import FOCUS as LIVE_FOCUS
+        self.focus_of = LIVE_FOCUS
+        self.frame, self.flow = frame, flow
+        self.files: dict[str, str] = {}
+        self.doc: str | None = None
+        self.buffer, self.selected, self.dialog, self.name = buffer, False, False, ""
+        self.ops: list[tuple[str, dict]] = []
+
+    def move(self, op: str, key: str | None = None) -> None:
+        self.frame = self.flow.get((self.frame, op, key), self.frame)
+
+    def call(self, op, **params):
+        self.ops.append((op, params))
+        if op == "display.capture":
+            return {"width": 1024, "height": 768, "frame": len(self.ops), "focus": self.focus_of[self.frame],
+                    "pointer": [0, 0], "png": base64.b64encode(self.frame.encode()).decode()}
+        if op == "fs.write":
+            self.files[params["path"]] = base64.b64decode(params["data"]).decode()
+        elif op == "fs.read":
+            if params["path"] not in self.files:
+                raise VMError("NOT_FOUND", params["path"])
+            return {"data": base64.b64encode(self.files[params["path"]].encode()).decode()}
+        elif op == "app.launch":
+            self.doc = params.get("file")
+            if self.doc:
+                self.buffer = self.files.get(self.doc, "")
+        elif op == "hid.type":
+            if self.dialog:
+                self.name += params["text"]
+            else:
+                self.buffer = params["text"] if self.selected else self.buffer + params["text"]
+                self.selected = False
+            self.move("type")
+        elif op == "hid.key":
+            key = params["key"]
+            if key == "Ctrl+A":
+                self.selected = True
+            elif key == "Ctrl+S" and self.doc:
+                self.files[self.doc] = self.buffer
+            elif key == "Ctrl+S":
+                self.dialog = True
+            elif key == "Enter" and self.dialog:
+                self.doc, self.dialog = self.name.removeprefix("/srv/world/"), False
+                self.files[self.doc] = self.buffer
+            elif key == "Enter":
+                self.buffer += "\n"
+            self.move("key", key)
+        elif op == "hid.click":
+            self.move("click")
+        return {}
+
+
+class LiveDesk(FakeDesk):
+    """VM.Desktop as the component serves it: a real Desk with the real eyes over the recorded parses."""
+
+    def __init__(self, guest: ReplayGuest):
+        from test_m40_vocab import SessionKit
+        super().__init__()
+        self.guest = guest
+        self.desk = Desk(reader, sleep=lambda s: None, eyes=Eyes(SessionKit(), Vocabulary(None)))
+
+    def on_request(self, name, params):
+        self.requests.append(dict(params))
+        value = self.desk.serve(self.guest, params["action"], {k: v for k, v in params.items() if k != "action"})
+        return Result.completed(source=self.name, value={**(value or {}), "boots": self.boots})
+
+
+class TrialReplayTest(unittest.TestCase):
+    """12-14 (live trial): levels 3 and 4 of the 9B's live trial on the G16, replayed through the drive, the desk
+    and the eyes over the frames recorded there. In the trial she saw `#10 text "|hazel"`, typed the bars into the
+    file and then invented five fruits; in the Save As dialog she saw `field "Name:" (focused, empty)` among 24
+    things, clicked a `toggle "srv"`, folders and a sidebar place, and typed the name into a search box. The view
+    she gets now is checked at each step, as she would read it."""
+
+    WORDS = "hazel\ntimber\nnoble\nnectar\nyogurt\n"
+    SORTED = "hazel\nnectar\nnoble\ntimber\nyogurt"
+    # what the trial's tasks said (drives/desktop.py make_task)
+    SORT = Task(3, "sort", "mousepad", "desk/words-577.txt", {"desk/words-577.txt": WORDS}, "desk/words-577.txt",
+                "Mousepad is open on desk/words-577.txt, which holds 5 words, one per line. Replace its text with the "
+                "same words in alphabetical order, one per line, then save it with Ctrl+S.", "把字照字母排好",
+                SORTED)
+    # from the trial's third step: the new document typed (the frames start there), the save as still to do
+    SAVE_AS = Task(4, "save-as", "mousepad", None, {}, "desk/eagle-328.txt",
+                   "Mousepad is open on the empty file desk/scratch-221.txt. Make a new document with Ctrl+N and type "
+                   "these two lines into it:\ntimber walrus ivory\nkoala plume eagle\nThen save it with Ctrl+S: in the "
+                   "save dialog, type the full name /srv/world/desk/eagle-328.txt and press Enter.",
+                   "開新文件並另存成新檔", "timber walrus ivory\nkoala plume eagle")
+
+    def session(self, task, guest, replies):
+        import random
+        from unittest import mock
+
+        from aether.app.application import Application
+        from aether.drives import desktop as desktop_module
+        from aether.security import Budgets
+        from test_m22 import Clock
+        from test_m39_desktop import Typist
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "ws").mkdir()
+        model = Typist()
+        model.replies = list(replies)
+        app = Application(model, workspace=tmp / "ws", data_dir=tmp / "data", body=None, vectors=False,
+                          budgets=Budgets(()), perception=False, library=False)
+        desk = LiveDesk(guest)
+        app.core.register(desk)
+        clock = Clock()
+        drives = app.drives
+        drives.tick_interval = 3600
+        drives.clock = clock
+        drives.rng = random.Random(5)
+        drives.desktop_on = True
+        drives.inner.update(last_user=clock.t, curiosity_at=clock.t, integrity_at=clock.t, awake_since=clock.t)
+        drives.should_sleep = lambda away: False
+        with mock.patch.object(desktop_module, "make_task", lambda rng, level: task):
+            app.start()
+            try:
+                result = drives.use_the_computer()
+            finally:
+                app.stop()
+        return result, [(p[0]["content"], p[1]["content"]) for p in model.prompts]
+
+    @staticmethod
+    def view(user: str) -> list[str]:
+        return user.split("What is on the screen:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+
+    @staticmethod
+    def done(user: str) -> list[str]:
+        if "What you did so far:" not in user:
+            return []
+        return [d[2:] for d in user.split("What you did so far:\n", 1)[1].split("\n\n", 1)[0].splitlines()]
+
+    def common(self, system: str, user: str) -> None:
+        """What every step must give her: the keyboard-first prompt, no bars, no false facts of the trial."""
+        self.assertIn("type into its focused field and press Enter", system)
+        self.assertNotIn("clicks screen line n", system)
+        self.assertNotIn("line by line, numbered", system)
+        view = "\n".join(self.view(user))
+        for wrong in ("|", "toggle", '"minimize"', '"gallery"', "region", "outside any window", "menu \"Name\""):
+            self.assertNotIn(wrong, view)
+        self.assertNotIn("Window title:", user, "the view's header names the window in front")
+        self.assertTrue(self.view(user)[0].startswith("window ") and self.view(user)[0].endswith("(focused)"))
+
+    def test_level_3_sort_five_words(self):
+        flow = {("live-words", "key", "Ctrl+A"): "live-words-selected",
+                ("live-words-selected", "type", None): "live-words-typed",
+                ("live-words-typed", "key", "Ctrl+S"): "live-words-saved"}
+        guest = ReplayGuest("live-words", flow)
+        result, prompts = self.session(self.SORT, guest, [
+            "THINK: select all to replace it\nKEY Ctrl+A",
+            "THINK: type them sorted\nTYPE hazel\\nnectar\\nnoble\\ntimber\\nyogurt",
+            "THINK: save\nKEY Ctrl+S"])
+        self.assertTrue(result["good"], result)
+        self.assertEqual(len(prompts), 3)
+        for system, user in prompts:
+            self.common(system, user)
+        first, selected, typed = (self.view(user) for _, user in prompts)
+        # the file's text, exact and in order, right after the text area that holds it
+        self.assertEqual(first[0], 'window "/srv/world/desk/words-577.txt - Mousepad" (focused)')
+        self.assertEqual([line.split(" ", 1)[1] for line in first[-6:]],
+                         ["text area (caret not seen)"] + [f'text "{w}"' for w in self.WORDS.split()])
+        self.assertIn("text area (all selected: typing replaces it)", "\n".join(selected))
+        self.assertEqual(self.done(prompts[1][1]), ["KEY Ctrl+A -> ok: all text selected"])
+        self.assertEqual([line.split(" ", 1)[1] for line in typed[-6:]],
+                         [f'text "{w}"' for w in self.SORTED.split()[:4]]
+                         + ['text area (typing goes here: last line, after "yogurt")', 'text "yogurt"'])
+        said = self.done(prompts[2][1])[-1]
+        self.assertTrue(said.startswith("TYPE 'hazel\\nnectar\\nnoble\\ntimber\\nyogurt' -> ok: text now: "
+                                        '"hazel / nectar / noble / timber / yogurt"'), said)
+        self.assertEqual(guest.files["desk/words-577.txt"], self.SORTED)
+        # M39's text is all there: every word OCR read is in the view (but the window buttons, read "00x")
+        self.every_word_is_shown(prompts, ("live-words", "live-words-selected", "live-words-typed"))
+
+    def test_level_4_save_as(self):
+        flow = {("live-new-typed", "key", "Ctrl+S"): "live-saveas",
+                ("live-saveas", "type", None): "live-saveas-typed"}
+        guest = ReplayGuest("live-new-typed", flow, buffer="timber walrus ivory\nkoala plume eagle")
+        result, prompts = self.session(self.SAVE_AS, guest, [
+            "THINK: save it\nKEY Ctrl+S",
+            "THINK: the name field has the focus\nTYPE /srv/world/desk/eagle-328.txt",
+            "THINK: done typing\nKEY Enter"])
+        self.assertTrue(result["good"], result)
+        self.assertEqual(len(prompts), 3)
+        for system, user in prompts:
+            self.common(system, user)
+        editor, dialog, typed = (self.view(user) for _, user in prompts)
+        self.assertIn('text area (typing goes here: last line, after "koala plume eagle")', "\n".join(editor))
+        self.assertIn('text "timber walrus ivory"', "\n".join(editor))
+        # the dialog opens with where her typing goes, first and said plainly
+        self.assertEqual(dialog[:2], ['window "Save As" (focused)',
+                                      '#1 field "Name:" (focused: typing goes here, empty)'])
+        self.assertEqual(sum("typing goes here" in line for line in dialog), 1, "one place only")
+        self.assertEqual(self.done(prompts[1][1]),
+                         ['KEY Ctrl+S -> ok: new window "Save As": field "Name:" (focused, empty); buttons "Cancel", '
+                          '"Save" (disabled)'])
+        self.assertEqual(typed[1],
+                         '#1 field "Name:" holding "/srv/world/desk/eagle-328.txt" (focused: typing goes here)')
+        self.assertIn('#24 button "Save"', typed)
+        said = self.done(prompts[2][1])[-1]   # a done line keeps 120 characters: where it went and what it holds fit
+        self.assertTrue(said.startswith("TYPE '/srv/world/desk/eagle-328.txt' -> ok: typed into field \"Name:\", now "
+                                        '"/srv/world/desk/eagle-328.txt"; "Save" no'), said)
+        self.assertEqual(guest.files["desk/eagle-328.txt"], "timber walrus ivory\nkoala plume eagle")
+        self.every_word_is_shown(prompts, ("live-new-typed", "live-saveas", "live-saveas-typed"))
+
+    def every_word_is_shown(self, prompts, frames) -> None:
+        """M39's lines lose nothing she needs: each word of them (what M39 showed her) is in the view, but for the
+        window buttons OCR reads as "00x" and the title OCR misread (the view's header has the capture's)."""
+        from aether.perception.eyes.change import _holds_typed
+        from test_m40_scene import FOCUS as LIVE_FOCUS
+        from test_m40_scene import raw
+
+        alnum = lambda t: "".join(ch for ch in t.casefold() if ch.isalnum())  # noqa: E731
+        for (_, user), name in zip(prompts, frames):
+            shown = alnum("\n".join(self.view(user)))
+            words = [w for text, *_ in build_scene(raw(name), LIVE_FOCUS[name]).lines for w in text.split()]
+            lost = [w for w in words if alnum(w) and alnum(w) not in shown and alnum(w) not in ("00x", "0x")
+                    and not _holds_typed(LIVE_FOCUS[name], alnum(w))]
+            self.assertEqual(lost, [], name)

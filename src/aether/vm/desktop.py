@@ -431,13 +431,14 @@ class Desk:
     def settle(self, vm, before: dict | None, wait_for_change: bool) -> dict:
         return self.settle_change(vm, before, wait_for_change)[0]
 
-    def settle_change(self, vm, before: dict | None, wait_for_change: bool):
+    def settle_change(self, vm, before: dict | None, wait_for_change: bool, typed: str | None = None):
         """The screen after an action, and (with the eyes) what changed. M40: the eyes compare pixels first
-        (the cheap ``diff``), poll while nothing changed, then read the last frame once."""
+        (the cheap ``diff``), poll while nothing changed, then read the last frame once. ``typed``: a TYPE's text,
+        so the change says which field it went into (12-14, live trial)."""
         before_png, before_scene = self.last_png, self.last_scene
         if self.eyes_on() and before_png is not None and before_scene is not None:
             try:
-                return self._settle_eyes(vm, before, before_png, before_scene, wait_for_change)
+                return self._settle_eyes(vm, before, before_png, before_scene, wait_for_change, typed)
             except VMError:
                 raise   # 12-13 (review): the guest's (or the reader's) failure, not the eyes': on_request's, as in M39
             except Exception as exc:  # noqa: BLE001 - the M39 way below
@@ -456,7 +457,8 @@ class Desk:
         png = base64.b64decode(raw["png"])
         return raw, png, self.eyes.diff(before_png, png)
 
-    def _settle_eyes(self, vm, before, before_png: bytes, before_scene, wait_for_change: bool):
+    def _settle_eyes(self, vm, before, before_png: bytes, before_scene, wait_for_change: bool,
+                     typed: str | None = None):
         """Poll the cheap diff while nothing changed. 12-13 (review): a change made only of small boxes (at most
         24x24) is polled once more before it counts: if it changed back, with the window the same, it blinks (a
         cursor, a spinner) and is learned, not reported, and the wait goes on; one that held over two polls is a
@@ -482,7 +484,7 @@ class Desk:
             return now, None
         diff = self.last_scene.diff
         boxes = filter_diff(diff, self.blinkers.current())
-        change = compare(before_scene, self.last_scene, boxes, diff, note=crowded(diff), known=known)
+        change = compare(before_scene, self.last_scene, boxes, diff, note=crowded(diff), known=known, typed=typed)
         return now, change
 
     # --- acting ---
@@ -496,8 +498,8 @@ class Desk:
             result["eyes"] = self.eyes_status()   # M40: the drive keeps it for the outlook (12-13)
         return result
 
-    def _acted(self, vm, before: dict | None, wait: bool) -> dict:
-        now, change = self.settle_change(vm, before, wait)
+    def _acted(self, vm, before: dict | None, wait: bool, typed: str | None = None) -> dict:
+        now, change = self.settle_change(vm, before, wait, typed)
         out = {"screen": now}
         if change is not None:
             out["change"] = change.as_dict()
@@ -611,7 +613,7 @@ class Desk:
                 vm.call("hid.key", key="Enter")
         if self.xterm:
             self.pending = (self.pending + text).split("\n")[-1]
-        return self._acted(vm, before, "\n" in text)
+        return self._acted(vm, before, "\n" in text, typed=text)
 
     def _fresh_lines(self, vm) -> tuple[dict, list]:
         """The screen to find a text click's place on. 12-13 (review): with the eyes, one capture and the cheap diff

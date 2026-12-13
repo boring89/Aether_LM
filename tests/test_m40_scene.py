@@ -27,10 +27,13 @@ DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "
          "P4", "P1",
          # 12-14 (review): overlapping windows, a dialog swapped for another, rows that are no menu bar, a checkbox
          # before a slider, a map with no message line, a divider, things in no window, carets, a dense terminal
-         "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD")
+         "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD",
+         # 12-14 (live trial): a dialog's focused field and a search entry led by a magnifier
+         "FD")
 # 12-14 (live trial): the G16 frames of the 9B's live trial, levels 3 (sort five words) and 4 (a new document saved as)
 LIVE = ("live-words", "live-words-selected", "live-words-typed", "live-words-saved", "live-new-typed", "live-saveas",
-        "live-saveas-typed")
+        "live-saveas-typed",
+        "live-saveas-list")   # live-saveas with its list's last row drawn three times more below it (rows of a list)
 
 
 def raw(name: str) -> dict:
@@ -56,7 +59,8 @@ FOCUS = {"mousepad": "/srv/world/desk/notes.txt - Mousepad", "mousepad-new-tab":
          "live-words-selected": "/srv/world/desk/words-577.txt - Mousepad",
          "live-words-typed": "*/srv/world/desk/words-577.txt - Mousepad",
          "live-words-saved": "/srv/world/desk/words-577.txt - Mousepad",
-         "live-new-typed": "*Untitled 1 - Mousepad", "live-saveas": "Save As", "live-saveas-typed": "Save As"}
+         "live-new-typed": "*Untitled 1 - Mousepad", "live-saveas": "Save As", "live-saveas-typed": "Save As",
+         "live-saveas-list": "Save As"}
 
 
 def change(a: str, b: str, focus: bool = False):
@@ -586,7 +590,9 @@ class RenderTest(unittest.TestCase):
         view = render(scene("mousepad-save-as"))
         lines = view.splitlines()
         self.assertEqual(lines[0], 'window "Save As"')
-        for expected in ('field "Name:" (focused, empty)', 'item "Home"', 'button "world" (selected)',
+        # 12-14 (live trial): the field typing goes to, first, and said so
+        self.assertEqual(lines[1], '#1 field "Name:" (focused: typing goes here, empty)')
+        for expected in ('item "Home"', 'button "world" (selected)',
                          'button "Default (UTF-8)" (dropdown)', 'button "Text Files" (dropdown)',
                          'button "Cancel"', 'button "Save" (disabled)', "icon ? x-mark (top right)",
                          'item "desk" (13:15)'):
@@ -1468,3 +1474,105 @@ class LiveTrialTest(unittest.TestCase):
                            ("P3", ["report.pdf", "photo.png"]), ("SL", ["Mute"]),
                            ("mousepad-search-menu", ["Incremental Search", "Highlight All"])):
             self.assertEqual(texts(scene(name), "toggle"), want, name)
+
+
+class TypingGoesHereTest(unittest.TestCase):
+    """12-14 (live trial, keyboard first in dialogs): told to type the full name and press Enter, with the Save As
+    name field focused, she clicked the path bar, folders and "Other Locations", and typed the name into a search
+    box. The field read only `field "Name:" (focused, empty)`, fourth among 24 things; the search box was a
+    `button "Q srv/world/..." (focused)`; a file list under its "Name" header was an open menu, `new menu "Name":
+    root`; and the report of her TYPE said only what appeared and went. No rule names an app."""
+
+    def test_a_focused_field_is_first_and_says_typing_goes_here(self):
+        for name, value in (("live-saveas", ""), ("live-saveas-typed", "/srv/world/desk/eagle-328.txt"),
+                            ("mousepad-save-as", "")):
+            s = build_scene(raw(name), FOCUS[name])
+            first = s.numbered()[0]
+            self.assertEqual((first.kind, first.text, first.extra["value"]), ("field", "Name:", value), name)
+            line = render(s).splitlines()[1]
+            self.assertTrue(line.startswith('#1 field "Name:" ') and "(focused: typing goes here" in line, line)
+            self.assertEqual(render(s).count("typing goes here"), 1, name)
+        s = build_scene(raw("FD"), "Save File")   # drawn: a focused field below the title bar's close button
+        self.assertEqual(render(s).splitlines()[1], '#1 field "Name:" holding "report.txt" (focused: typing goes here)')
+        # an editor's text area keeps its place at its caret; a field with no focus is read where it is
+        self.assertNotIn("focused: typing", render(live("live-new-typed")))
+        s = build_scene(raw("G"), "Preferences")
+        field = kinds(s, "field")[0]
+        self.assertEqual((field.text, field.state, field.id), ("Name:", (), len(s.numbered())))
+        self.assertNotIn("typing goes here", render(s))
+
+    def test_a_focused_field_is_kept_last_over_the_budget(self):
+        s = live("live-saveas")
+        view = render(s, budget=300)
+        self.assertIn('#1 field "Name:" (focused: typing goes here, empty)', view)
+        self.assertIn("more not shown", view)
+
+    def test_a_field_led_by_a_picture_is_a_field(self):
+        """A search entry: a magnifier at its left end, its text after it. Was `button "notes"`; and when OCR reads
+        the magnifier as a letter, the letter is no part of the text."""
+        s = build_scene(raw("FD"), "Save File")
+        search = next(e for e in s.elements if e.kind == "field" and e.extra.get("value") == "notes")
+        self.assertIn("icon", search.extra)
+        self.assertFalse([e for e in s.elements if e.kind in ("button", "icon") and holds(search.box, centre(e.box))])
+        self.assertEqual([e.text for e in kinds(s, "button")], ["Cancel", "Save"])
+        data = json.loads(json.dumps(raw("FD")))   # OCR keeps the magnifier as a letter "Q", as in the trial
+        q = next(w for line in data["lines"] for w in line["words"] if w["t"] == "Q")
+        q["w"] = 8   # no longer an outline's box: a letter OCR is sure of, kept in the words
+        s = build_scene(data, "Save File")
+        self.assertEqual([e.extra.get("value") for e in kinds(s, "field")], ["report.txt", "notes"])
+        from aether.perception.eyes.scene import _Builder
+        glued = {"words": [{"t": "Q/srv/world", "box": (49, 138, 60, 14)}]}
+        self.assertEqual(_Builder.past_picture(glued, (49, 138, 16, 16)), "/srv/world")
+        apart = {"words": [{"t": "notes", "box": (73, 137, 35, 10)}]}
+        self.assertEqual(_Builder.past_picture(apart, (49, 138, 16, 16)), "notes")
+        # a field's leading picture must be alone, small and at its left end, with the text after it
+        lead = _Builder.lead_picture
+        ring = {"x": 49, "y": 138, "w": 16, "h": 16}
+        self.assertIsNotNone(lead((40, 130, 300, 30), [ring], [{"box": (73, 137, 35, 10)}]))
+        self.assertIsNone(lead((40, 130, 300, 30), [ring, dict(ring, x=300)], []))
+        self.assertIsNone(lead((40, 130, 300, 30), [dict(ring, x=120)], []), "in the middle: a button's picture")
+        self.assertIsNone(lead((40, 130, 300, 30), [ring], [{"box": (20, 137, 30, 10)}]), "text before it")
+
+    def test_a_column_header_opens_no_menu(self):
+        """Five rows of a file list under the "Name" header (live-saveas with its last row drawn three times more)
+        were an open menu "Name"; a menu bar's word over a drawn menu panel still opens it."""
+        s = live("live-saveas-list")
+        self.assertFalse(kinds(s, "menu"))
+        self.assertEqual([e.text for e in kinds(s, "item") if e.extra.get("row") and e.box[0] > 150],
+                         ["desk"] + ["games"] * 4)
+        self.assertEqual([e.text for e in s.elements if e.extra.get("header")], ["Name", "Size", "Type", "Modified"])
+        for name, title in (("mousepad-file-menu", "File"), ("mousepad-edit-menu", "Edit"),
+                            ("mousepad-search-menu", "Search")):
+            self.assertEqual(texts(scene(name), "menu"), [title], name)
+
+    def test_a_type_says_which_field_it_went_into(self):
+        self.assertEqual(change("live-saveas", "live-saveas-typed", focus=True).summary,
+                         'field "Name:" now holds "/srv/world/desk/eagle-328.txt"; "Save" no longer disabled',
+                         "a labelled field's value, said (was '\"Name:\" no longer empty')")
+        d = json.loads((FIXTURES / "eyes" / "diffs.json").read_text())["live-saveas>live-saveas-typed"]
+        c = compare(live("live-saveas"), live("live-saveas-typed"), filter_diff(d), d,
+                    typed="/srv/world/desk/eagle-328.txt")
+        self.assertEqual(c.summary, 'typed into field "Name:", now "/srv/world/desk/eagle-328.txt"; '
+                                    '"Save" no longer disabled')
+        self.assertEqual(c.changed, [1, 24], "the field (read first) and Save")
+
+        def dialog(*fields):
+            things = [Element("window", "Save As", ("focused",), (0, 0, 600, 400))]
+            for k, (label, value, state, box) in enumerate(fields):
+                things.append(Element("field", label or value, state, box, extra={"value": value}))
+            for k, e in enumerate(things):
+                e.id = k
+            return Scene(1, "Save As", 600, 400, things, [])
+
+        name = ("Name:", "", ("focused", "empty"), (80, 20, 400, 30))
+        before = dialog(name)
+        # the trial: a click had opened a search box, which took her typing (OCR read "/srv" as "/sv")
+        after = dialog(("Name:", "", ("empty",), (80, 20, 400, 30)),
+                       ("", "/sv/world/desk/eagle-328.txt", ("focused",), (80, 60, 300, 30)))
+        said = compare(before, after, [(80, 60, 300, 30)], typed="/srv/world/desk/eagle-328.txt").summary
+        self.assertTrue(said.startswith('typed into a new field, now "/sv/world/desk/eagle-328.txt"'), said)
+        self.assertNotIn("appeared", said)
+        # typing that shows nowhere claims nothing; a field that held it before was not typed into now
+        self.assertNotIn("typed", compare(before, dialog(name), [(80, 20, 400, 30)], typed="abc").summary)
+        held = dialog(("Name:", "notes.txt", ("focused",), (80, 20, 400, 30)))
+        self.assertNotIn("typed", compare(held, held, [(80, 20, 400, 30)], typed="notes.txt").summary)

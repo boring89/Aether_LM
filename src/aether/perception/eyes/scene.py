@@ -142,6 +142,13 @@ def focus_area(elements: list[Element], top: Box | None, w: int, h: int) -> Box:
     return windows[-1].box if len(windows) == 1 else (0, 0, w, h)
 
 
+def typing_goes(e: Element) -> bool:
+    """12-14 (live trial): a focused field (not a text area, which says its caret's place): where TYPE goes. In the
+    trial a dialog's name field read only "(focused, empty)", and she clicked the path bar, folders and a sidebar
+    place, and typed the name into a search box that took the focus."""
+    return e.kind == "field" and "focused" in e.state and not e.extra.get("textarea")
+
+
 def drop_rank(e: Element, top: Box | None, area: Box, repeat: bool = False) -> int:
     """Lower is left out first (render's budget, and MAX_ELEMENTS): regions, unnamed icons (repeated ones outside
     the topmost panel first), text outside the focused area, the rest outside it, the focused area's other things,
@@ -156,7 +163,8 @@ def drop_rank(e: Element, top: Box | None, area: Box, repeat: bool = False) -> i
         return 2
     if not holds(area, centre(e.box)):
         return 3 if e.kind == "text" else 4
-    if e.extra.get("textarea"):   # 12-14 (review): where typing goes outlasts the text it holds
+    # 12-14 (review): where typing goes outlasts the text it holds; 12-14 (live trial): so does a focused field
+    if e.extra.get("textarea") or typing_goes(e):
         return 7
     return 5 if e.kind != "text" else 6
 
@@ -488,6 +496,9 @@ class _Builder:
         column with no opener is left alone (a table's column of times, a list): its rows are text, or items when
         an icon leads them."""
         menus: list[dict] = []
+        # 12-14 (live trial): a column header is no opener of rows drawn on no panel: a file list of five rows
+        # under "Name" was read as an open menu `new menu "Name": root`, and the list's folders as its items
+        heads = {id(g) for _, row, _ in self.header_rows() for g in row}
         runs = sorted(R.stacks(self.free_groups()), key=lambda r: (r[0]["box"][0] // 8, r[0]["box"][1]))
         for run in runs:
             run = [g for g in run if id(g) not in self.used]   # a shortcut column, already taken by its rows
@@ -500,7 +511,9 @@ class _Builder:
             menu = next((m for m in menus if abs(m["x"] - run[0]["box"][0]) <= 4
                          and 0 < centre(run[0]["box"])[1] - m["last"] <= 3 * m["pitch"]), None)
             if menu is None:
-                opener = R.opener(panel, self.free_groups(), run)
+                # a menu is drawn on a panel of its own; a column on none, under a column header, is a list
+                drawn = R.drawn_panel(run, self.boxes, self.W) is not None
+                opener = R.opener(panel, [g for g in self.free_groups() if drawn or id(g) not in heads], run)
                 title = opener["text"] if opener is not None else self.submenu_of(panel, run, pitch)
                 if opener is not None:
                     self.openers.append(opener["box"])
@@ -760,7 +773,14 @@ class _Builder:
         arrow = next((p for p in marks if p["w"] <= 14 and p["h"] <= 10 and p["w"] >= 1.6 * p["h"]
                       and centre(box(p))[0] > bb[0] + 0.7 * bb[2] and (groups or len(marks) > 1)), None)
         icons = [p for p in marks if p is not arrow]
-        entry = b["framed"] and bb[2] >= 4 * bb[3] and self.entry(b) and arrow is None and not icons and slot is None
+        shaped = b["framed"] and bb[2] >= 4 * bb[3] and self.entry(b) and arrow is None and slot is None
+        entry = shaped and not icons
+        # 12-14 (live trial): a field led by a picture (a search entry's magnifier), its text after it: was
+        # `button "Q srv/world/desk/eagle-328.txt" (focused)`, so she never knew her typing had gone there
+        lead = self.lead_picture(bb, icons, groups) if shaped and bb[2] >= 8 * bb[3] and len(groups) <= 1 else None
+        if lead is not None:
+            self.field(b, groups, lead=lead)
+            return
         # 12-13 (review): a field by its shape, whatever it holds: its text starts at its left edge (a button's
         # label is centred), so "my notes.txt" or four tags in an entry are its value, not a button or nothing
         if entry and len(groups) <= 1 and (not groups or groups[0]["box"][0] - bb[0] <= 12):
@@ -793,7 +813,32 @@ class _Builder:
         if slot is not None:
             el.extra["slot"] = slot
 
-    def field(self, b: dict, inside_groups: list[dict]) -> None:
+    @staticmethod
+    def lead_picture(bb: Box, icons: list[dict], groups: list[dict]) -> dict | None:
+        """12-14 (live trial): the one small picture at a box's left end (within 16 px of it), with any text
+        after it: a field's leading picture. None when there is another picture, or the text lies before it."""
+        if len(icons) != 1:
+            return None
+        p = icons[0]
+        pb = box(p)
+        if pb[0] - bb[0] > 16 or pb[2] > 24 or pb[3] > 24 or pb[3] > bb[3]:
+            return None
+        if groups and right(groups[0]["box"]) <= right(pb) + 8:
+            return None
+        return p
+
+    @staticmethod
+    def past_picture(group: dict, pb: Box) -> str:
+        """A field's text without what OCR read off its leading picture: a word of one character that begins on the
+        picture is the picture ("Q srv/..."), and a longer one that does has its first character taken off
+        ("Q/srv/..." is "/srv/...")."""
+        words = [w["t"] for w in group["words"]]
+        first = group["words"][0]
+        if first["box"][0] < right(pb) - 2:
+            words = words[1:] if len(first["t"]) == 1 else [first["t"][1:]] + words[1:]
+        return clean(" ".join(words))
+
+    def field(self, b: dict, inside_groups: list[dict], lead: dict | None = None) -> None:
         bb = b["box"]
         self.used.add(id(b))
         cy = centre(bb)[1]
@@ -803,19 +848,25 @@ class _Builder:
         if label is not None:
             self.used.add(id(label))
         value = inside_groups[0]["text"] if inside_groups else ""
+        if lead is not None:   # its picture is part of it, not an icon of its own, nor a letter of its text
+            self.used.add(id(lead))
+            if inside_groups:
+                value = self.past_picture(inside_groups[0], box(lead))
         for g in inside_groups:
             self.used.add(id(g))
         state = ("empty",) if not value else ()
         if b["border"] is not None and R.saturated(b["border"]):
             state = ("focused",) + state
-        self.add("field", label["text"] if label else value, state, bb, value=value, family=("field", 0))
+        el = self.add("field", label["text"] if label else value, state, bb, value=value, family=("field", 0))
+        if lead is not None:
+            el.extra["icon"] = box(lead)
 
     # --- table headers and list rows ---
 
-    def find_headers(self) -> None:
-        """A row of two or more labels just above a large box (within 30 px of its top, across its width) is the
-        box's column headers: each one's cell runs from just before its label to the next cell. 12-13: the file
-        chooser's Name / Size / Type / Modified; a column's sort arrow is part of its header."""
+    def header_rows(self):
+        """Each row of column headers, as (the table's box, its header groups left to right, the pad before the
+        first): a row of two or more labels just above a large box (within 30 px of its top, across its width),
+        whose cells are drawn. Lazily, so ``find_headers`` takes each row's labels before the next table is tried."""
         tables = [b for b in [box(f) for f in self.flats] + self.rects if b[2] >= 200 and b[3] >= 100]
         for t in sorted(set(tables), key=lambda b: b[1]):
             heads = sorted((g for g in self.free_groups() if 4 <= t[1] - centre(g["box"])[1] <= 30
@@ -830,6 +881,13 @@ class _Builder:
             hrules = [r for r in self.raw.get("rules") or [] if r["o"] == "h" and t[1] - 3 <= r["y"] <= t[1] + 1]
             if not any(abs(r["x"] - (g["box"][0] - pad)) <= 4 for r in hrules for g in heads[1:]):
                 continue
+            yield t, heads, pad
+
+    def find_headers(self) -> None:
+        """A row of column headers (``header_rows``): each one's cell runs from just before its label to the next
+        cell. 12-13: the file chooser's Name / Size / Type / Modified; a column's sort arrow is part of its
+        header."""
+        for t, heads, pad in self.header_rows():
             cy = statistics.median(centre(g["box"])[1] for g in heads)
             half = t[1] - cy
             for i, g in enumerate(heads):
@@ -1634,7 +1692,11 @@ class _Builder:
             c = spot(e)
             home[id(e)] = min((w for w in windows if holds(w.box, c)), key=lambda w: R.area(w.box), default=None)
         for w in windows:
-            groups.append((w, self.reading([e for e in left if home[id(e)] is w], w.box, away=self.areas)))
+            mine = self.reading([e for e in left if home[id(e)] is w], w.box, away=self.areas)
+            # 12-14 (live trial): the field typing goes to is read first in its window, so a dialog's view opens
+            # with where her keys go, not with its title bar's pictures and a path bar to click
+            first = [e for e in mine if typing_goes(e)]
+            groups.append((w, first + [e for e in mine if all(e is not f for f in first)]))
         loose = [e for e in left if home[id(e)] is None]
         groups.append((None, self.reading(loose, self.screen, away=[w.box for w in windows] + self.areas)))
         return groups

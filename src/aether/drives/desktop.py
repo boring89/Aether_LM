@@ -53,10 +53,22 @@ EYES_NOTE = """With the eyes on, the screen is a numbered list of things (window
 CLICK #<n>        clicks thing n of the numbered list (not a line)
 NAME #<n> <word>  remembers your own word for icon or object n (1-3 plain words), so next time it shows by name
 "disabled" means it cannot be used now; "icon ?" means not named yet (the words after it say how it is drawn,
-e.g. "icon ? x-mark"); icon "close" is your word for it, "close"? a guess. "text area (typing goes here: ...)" is where TYPE goes; "opens a menu"
-is a menu bar word; a slider or a bar says its level; a scrollbar says what is out of view, and clicking it shows more.
+e.g. "icon ? x-mark"); icon "close" is your word for it, "close"? a guess. "opens a menu" is a menu bar word; a
+slider or a bar says its level; a scrollbar says what is out of view, and clicking it shows more.
+TYPE goes where the list says "typing goes here": the focused field, or the text area at its caret. In a dialog,
+type into its focused field and press Enter; click only what typing and keys cannot do, since a click elsewhere
+moves the focus, and your typing, away from that field.
 每個結果會說畫面變了什麼；nothing changed 表示動作沒有效果，換個方法。
 """
+# 12-14 (live trial): M39's sentences that are untrue of a numbered list, and what the eyes say instead: the 9B,
+# told both that #n is "screen line n" and "thing n", wrote CLICK "4" for the dialog's name field
+M39_WORDS = (("You see the screen as the text read off it (by OCR, so it may be a little wrong), line by line, "
+              "numbered.",
+              "You see the screen as a numbered list of the things on it, read off it (by OCR, so a word may be a "
+              "little wrong)."),
+             ("CLICK #<n>        clicks screen line n\n", ""),
+             ("Keyboard first: type and use keys, and click only on text you can see.",
+              "Keyboard first: type and use keys, and click only what keys cannot do."))
 # 12-13 (review): added to EYES_NOTE only when the screen holds a board (a grid line in the view)
 GRID_NOTE = """CLICK r<row>c<col> clicks that cell of the board, an empty one too (r1c1 is the top left)
 """
@@ -273,10 +285,13 @@ def parse_actions(text: str) -> tuple[list[Action], str | None]:
 
 
 def desk_prompt(screen: dict) -> str:
-    """The system prompt: DESK_PROMPT, with EYES_NOTE before its example when the screen comes numbered."""
+    """The system prompt: DESK_PROMPT, with EYES_NOTE before its example when the screen comes numbered, and M39's
+    words about numbered lines said of the numbered list instead (``M39_WORDS``)."""
     if "scene" not in (screen or {}):
         return DESK_PROMPT
     head, example = DESK_PROMPT.split("For example:", 1)
+    for m39, eyes in M39_WORDS:
+        head = head.replace(m39, eyes)
     notes = EYES_NOTE + (GRID_NOTE if screen.get("grid") else "") + (MAP_NOTE if screen.get("places") else "")
     return f"{head}{notes}For example:{example}"
 

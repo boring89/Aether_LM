@@ -1,0 +1,23 @@
+# 640x280: a dialog with a focused name field and a search entry led by a magnifier, in a light theme (M40 live trial)
+@bg #2b2b2b
+@rect 19 19 602 242 #303030
+@rect 20 20 600 240 #ececec
+@rect 20 20 600 28 #3c6eb4
+@text 32 26 15 #ffffff Save File
+@line 596 28 608 40 2 #ffffff
+@line 608 28 596 40 2 #ffffff
+@text 40 78 14 #202020 Name:
+@rect 100 72 400 30 #3c6eb4
+@rect 101 73 398 28 #ffffff
+@text 108 78 14 #202020 report.txt
+@rect 40 130 300 30 #a0a0a0
+@rect 41 131 298 28 #ffffff
+@ring 55 144 5 2 #505050
+@line 59 148 64 153 2 #505050
+@text 72 136 14 #202020 notes
+@rect 380 214 100 30 #a0a0a0
+@rect 381 215 98 28 #f8f8f8
+@text 405 220 14 #202020 Cancel
+@rect 490 214 100 30 #a0a0a0
+@rect 491 215 98 28 #f8f8f8
+@text 525 220 14 #202020 Save

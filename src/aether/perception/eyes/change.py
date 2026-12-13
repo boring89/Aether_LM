@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 
 from . import rules as R
 from .order import band
@@ -417,11 +418,66 @@ def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str]
     return clauses, spoken, areas, numbers
 
 
+def _typed_key(typed: str | None) -> str:
+    """The last line of typed text with a letter or digit in it, as letters and digits: what to look for."""
+    lines = [line for line in (typed or "").split("\n") if _alnum(line)]
+    return _alnum(lines[-1]) if lines else ""
+
+
+def _holds_typed(text: str, key: str) -> bool:
+    """Does a field's text hold what was typed? OCR may misread a letter or two ("/sv/world" for "/srv/world"):
+    a key of five or more characters counts when 85% of it is found in order."""
+    have = _alnum(text)
+    if len(key) < 2 or not have:
+        return False
+    if key in have:
+        return True
+    found = sum(m.size for m in SequenceMatcher(None, key, have, autojunk=False).get_matching_blocks())
+    return len(key) >= 5 and found >= 0.85 * len(key)
+
+
+def _value(e: Element) -> str:
+    return e.extra.get("value") or ""
+
+
+def _labelled(e: Element) -> bool:
+    """A field with a label beside it (its text is the label, its value apart), not a text area."""
+    return e.kind == "field" and not e.extra.get("textarea") and bool(e.text) and e.text != _value(e)
+
+
+def typed_into(pairs: list[tuple[Element, Element]], appeared: list[Element], typed: str | None) -> Element | None:
+    """12-14 (live trial): the one field a TYPE went into: it holds the typed text's last line now and did not
+    before (a changed field, or a new one: a search box that opens on the first key). In the trial her path went
+    into a search box she had opened by a click, and the report said only `gone: ...; appeared: ...`. A text
+    area's own clause (``text_edits``) says what typing did there; none found, nothing is claimed."""
+    key = _typed_key(typed)
+    if len(key) < 2:
+        return None
+    was = {id(a): b for b, a in pairs}
+    found = []
+    for a in [a for _, a in pairs] + appeared:
+        if a.kind != "field" or a.extra.get("textarea") or a.extra.get("behind") or not _holds_typed(_value(a), key):
+            continue
+        b = was.get(id(a))
+        if b is not None and _holds_typed(_value(b), key):
+            continue
+        found.append(a)
+    return found[0] if len(found) == 1 else None
+
+
+def _typed_clause(e: Element, new: bool) -> str:
+    """``typed into field "Name:", now "/srv/world/desk/eagle-328.txt"``: short, since a done line keeps 120
+    characters and the TYPE itself is said before it."""
+    where = f"field {_q(e.text)}" if _labelled(e) else ("a new field" if new else "a field")
+    return f"typed into {where}, now {_q(_value(e), MAX_EDIT)}"
+
+
 def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | None = None,
-            note: str | None = None, known=None) -> Change:
+            note: str | None = None, known=None, typed: str | None = None) -> Change:
     """``diff``: the helper's difference (its verified shift, ``same``, ``frac``); ``note``: what ``crowded``
     said of it, said too (its boxes do not hold all of the change); ``known``: the window titles (squashed) that
-    were in front before this action, so a window that comes into view where one closed is told from a new one."""
+    were in front before this action, so a window that comes into view where one closed is told from a new one;
+    ``typed``: the text a TYPE typed, so the report says which field it went into (12-14, live trial)."""
     change = Change()
     if before is None:
         change.nothing = False
@@ -452,6 +508,9 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     over = [h for h in new_heads if all(h is not w for w in back)]
     parts: list[str] = []
     said: set[str] = set()   # windows already named: each once (12-13, field test)
+    target = typed_into(pairs, appeared, typed)
+    if target is not None:   # first: where her keys went is what she needs to know of a TYPE
+        parts.append(_typed_clause(target, id(target) not in paired_new))
 
     def window_clause(w: Element, verb: str, new: bool = False) -> None:
         said.add(squash(w.text))
@@ -492,7 +551,7 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     told: set[int] = set()
     moved: set[int] = set()
     for b, a in pairs:
-        if id(a) in spoken or id(b) in spoken:
+        if id(a) in spoken or id(b) in spoken or a is target:
             continue
         if a.kind in HEADERS:
             if a.kind == "window" and squash(a.text) != squash(b.text) and squash(a.text) not in said:
@@ -503,7 +562,15 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
         added = [s for s in a.state if s not in b.state and s != "open"]
         lost = [s for s in b.state if s not in a.state and s != "open"]
         level = _level(b, a)
-        if squash(a.text) != squash(b.text) and a.text and b.text:
+        if _labelled(a) and _labelled(b) and squash(a.text) == squash(b.text) and _value(a) != _value(b):
+            # 12-14 (live trial): a labelled field's new value, said ("Name:" no longer empty told nothing of it)
+            told.add(id(a))
+            added, lost = [s for s in added if s != "empty"], [s for s in lost if s != "empty"]
+            words = [f"now holds {_q(_value(a), MAX_EDIT)}" if _value(a) else "now empty"]
+            words += [f"now {', '.join(added)}"] if added else []
+            words += [f"no longer {', '.join(lost)}"] if lost else []
+            parts.append(f"field {_q(a.text)} {' and '.join(words)}")
+        elif squash(a.text) != squash(b.text) and a.text and b.text:
             if part_of(a.text, b.text) and (any(meet(a.box, h.box) for h in over)
                                             or any(meet(b.box, h.box) for h in old_heads)):
                 continue   # partly covered by what opened, or uncovered by what closed: the same text
@@ -530,7 +597,7 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
         window_clause(Element("window", change.window), "in front")
     # 12-13 (field test): by number only what is numbered (a thing behind a dialog has none); by identity inside
     change.appeared = [e.id for e in appeared if e.id > 0 and not e.extra.get("textarea")]
-    change.changed = [a.id for _, a in pairs if id(a) in told and a.id > 0] + edited_ids
+    change.changed = [a.id for _, a in pairs if (id(a) in told or a is target) and a.id > 0] + edited_ids
     change.moved = [a.id for _, a in pairs if id(a) in moved and a.id > 0]
     # 12-13 (field test): a text area is seen by its caret, which blinks: it is never said to come or go.
     # 12-14 (field test): only what she was shown comes or goes: a thing numbered in the view it was in (a window's
@@ -538,7 +605,7 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
     loose_gone = [e for e in gone if e.kind not in HEADERS and id(e) not in gone_held | covered | spoken
                   and not e.extra.get("textarea") and e.id > 0]
     loose_new = [e for e in appeared if e.kind not in HEADERS and id(e) not in held | uncovered | spoken
-                 and not e.extra.get("textarea") and e.id > 0]
+                 and not e.extra.get("textarea") and e.id > 0 and e is not target]
     change.gone = [e.label() for e in loose_gone]
     if shift:
         dx, dy = shift
@@ -555,7 +622,8 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
             parts.append("gone: " + _listed(loose_gone))
         if loose_new:
             parts.append("appeared: " + _listed(loose_new))
-    explained = [e.box for e in appeared + gone] + [a.box for b, a in pairs if id(a) in told | moved] + edited
+    explained = ([e.box for e in appeared + gone] + [a.box for b, a in pairs if id(a) in told | moved] + edited
+                 + ([target.box] if target is not None else []))
     for b in boxes:
         if not any(meet(b, e) for e in explained):
             word = R.zone(b, (0, 0, after.w, after.h))

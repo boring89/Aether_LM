@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import tempfile
 import unittest
@@ -491,8 +492,18 @@ class DidTest(unittest.TestCase):
         self.eyes = Eyes(SessionKit(), self.vocab)
         self.desk = Desk(reader, sleep=lambda s: None, eyes=self.eyes)
 
+    @staticmethod
+    def close_number(view: str) -> int:
+        """The window's close picture's number: 12-14 (live trial), #4 in the Save As dialog, whose focused field
+        is read first, #3 in the editor."""
+        line = next(line for line in view.splitlines()
+                    if re.fullmatch(r'#\d+ icon (\? x-mark|"close"\? x-mark|"close") \(top right\)', line))
+        return int(line[1:].split(" ", 1)[0])
+
     def close_line(self, view: str) -> str:
-        return next(line for line in view.splitlines() if line.startswith("#3 "))
+        """Its line, without the number."""
+        number = self.close_number(view)
+        return next(line for line in view.splitlines() if line.startswith(f"#{number} ")).split(" ", 1)[1]
 
     def click_close(self) -> dict:
         # 12-14 (review): the editor was in front before its Save As opened, as it is in a session: so it comes back
@@ -500,7 +511,7 @@ class DidTest(unittest.TestCase):
         self.desk.look(SessionVM("mousepad-new-tab", "mousepad-new-tab"))
         vm = SessionVM("mousepad-save-as", "mousepad-new-tab")
         shown, _ = self.desk.look(vm)
-        out = self.desk.serve(vm, "click", {"element": 3, "scene": shown["scene"]})
+        out = self.desk.serve(vm, "click", {"element": self.close_number(shown["view"]), "scene": shown["scene"]})
         self.assertEqual(len(vm.clicks), 1)
         self.assertEqual(vm.clicks[0], (1013, 10), "the dialog's x-mark")
         self.assertTrue(out["change"]["summary"].startswith('window "Save As" gone'), out["change"])
@@ -508,16 +519,16 @@ class DidTest(unittest.TestCase):
 
     def test_a_click_that_closed_a_window_names_the_icon_close(self):
         shown = self.click_close()
-        self.assertEqual(self.close_line(shown["view"]), "#3 icon ? x-mark (top right)")
+        self.assertEqual(self.close_line(shown["view"]), "icon ? x-mark (top right)")
         self.assertEqual(self.vocab.stats()["tentative"], 1)
         self.assertEqual(self.vocab.stats()["known"], 2, "the sidebar's home and desktop")
         again = self.click_close()
-        self.assertEqual(self.close_line(again["view"]), '#3 icon "close"? x-mark (top right)', "tentative: a guess")
+        self.assertEqual(self.close_line(again["view"]), 'icon "close"? x-mark (top right)', "tentative: a guess")
         self.assertEqual(self.vocab.stats()["known"], 3, "the same effect twice: sure")
         shown, _ = self.desk.look(SessionVM("mousepad-save-as", "mousepad-save-as"))
-        self.assertEqual(self.close_line(shown["view"]), '#3 icon "close" (top right)')
+        self.assertEqual(self.close_line(shown["view"]), 'icon "close" (top right)')
         shown, _ = self.desk.look(SessionVM("mousepad", "mousepad"))
-        self.assertEqual(self.close_line(shown["view"]), '#3 icon "close" (top right)', "the same picture elsewhere")
+        self.assertEqual(self.close_line(shown["view"]), 'icon "close" (top right)', "the same picture elsewhere")
         word = next(w for w in self.vocab.words if w["name"] == "close")
         self.assertEqual((word["source"], word["spots"]), ("did", [["r", 17, 4, 1]]), "1st from the right")
 

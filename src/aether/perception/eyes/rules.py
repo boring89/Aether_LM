@@ -339,8 +339,18 @@ def stacks(groups: list[dict]) -> list[list[dict]]:
 
 
 def panel_of(run: list[dict], boxes: list[dict], pitch: float, width: int = 1024) -> Box:
-    """The panel a column of rows is drawn on: the boxes holding its rows that share one left edge and width
-    (a menu's sections), joined; else the rows themselves padded by half a pitch."""
+    """The panel a column of rows is drawn on (``drawn_panel``), else the rows themselves padded by half a pitch."""
+    drawn = drawn_panel(run, boxes, width)
+    if drawn is not None:
+        return drawn
+    rows = join(g["box"] for g in run)
+    return (rows[0] - 4, int(rows[1] - pitch / 2), rows[2] + 8, int(rows[3] + pitch))
+
+
+def drawn_panel(run: list[dict], boxes: list[dict], width: int = 1024) -> Box | None:
+    """The boxes holding a column's rows that share one left edge and width (a menu's sections), joined: the panel
+    it is drawn on, as a drop-down menu is; None when the rows lie on no such box (a list's rows, in a list wider
+    than a menu)."""
     holders = []
     for g in run:
         gb = g["box"]
@@ -357,8 +367,7 @@ def panel_of(run: list[dict], boxes: list[dict], pitch: float, width: int = 1024
         same = [h for h in holders if (h[0] // 4, h[2] // 4) == key]
         if len(same) * 2 >= len(run):
             return join(same)
-    rows = join(g["box"] for g in run)
-    return (rows[0] - 4, int(rows[1] - pitch / 2), rows[2] + 8, int(rows[3] + pitch))
+    return None
 
 
 def opener(panel: Box, groups: list[dict], run: list[dict]) -> dict | None:
