@@ -22,13 +22,14 @@ IMAGES = {
         "raw": "disk.raw",
         "sha512": "c016c1dffe34dd56d5f37244008e3ac03efb17fc1663cfe67af1d65d8a7d0875557f161b9249483f694838da227afb3b4624677e63fd691ed20586ffb64f3dd2",
     },
-    # 12-13: PLACEHOLDER for the G16 (step 6 of docs/vm-g16-plan.md). Not downloaded yet. At download time
-    # pin the dated build by its serial (not the rolling "latest" name, whose hash changes with each
-    # build), check it against that build's SHA512SUMS, and put both here.
+    # the G16's image (step 6 of docs/vm-g16-plan.md): the dated build 20261209-2687, downloaded 12-13 over
+    # HTTPS from cloud.debian.org to the G16 (~/aether-vm-download/20261209-2687). It matched that build's
+    # SHA512SUMS there, and a second copy of SHA512SUMS fetched separately on the Mac. Debian publishes
+    # no signature for the cloud images' SHA512SUMS.
     "x86_64": {
-        "file": "debian-13-nocloud-amd64-<serial>.tar.xz",  # TO BE PINNED at download time
+        "file": "debian-13-nocloud-amd64-20261209-2687.tar.xz",
         "raw": "disk.raw",
-        "sha512": None,  # TO BE PINNED at download time
+        "sha512": "71349d9bbd543bbe61857c0b3776f4be33c8d8b57210757234b2641ed00c7e07f8d9e7f0f84a8fe268f7441ff8d8e3bffb7626d78ed849b62164ea93148e71b9",
     },
 }
 

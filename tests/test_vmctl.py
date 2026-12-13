@@ -294,16 +294,19 @@ class ImageTest(unittest.TestCase):
             with self.assertRaises(VMError):
                 verify_image(Path(tmp) / "missing", right)
 
-    def test_the_amd64_image_is_still_to_be_pinned(self):
-        self.assertIsNone(IMAGES["x86_64"]["sha512"])
-        self.assertEqual(len(IMAGES["arm64"]["sha512"]), 128)
+    def test_both_images_are_pinned_to_one_dated_build(self):
+        # 12-13 step 6: the amd64 image is a dated build (never the rolling "latest"), its hash pinned
+        for arch in ("arm64", "x86_64"):
+            self.assertRegex(IMAGES[arch]["sha512"], r"^[0-9a-f]{128}$")
+        self.assertRegex(IMAGES["x86_64"]["file"], r"^debian-13-nocloud-amd64-\d{8}-\d+\.tar\.xz$")
 
     def test_provision_checks_the_archive_and_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stdout", io.StringIO()) as said:
             image = Path(tmp) / "disk.raw"
             provision.check_image(image, "arm64")  # the Mac's image without its archive: only a warning
             self.assertEqual(said.getvalue().count("warning"), 1)
-            with self.assertRaises(VMError) as caught:  # 12-13 (review): no pinned hash is no image
+            with mock.patch.dict(IMAGES, {"x86_64": {**IMAGES["x86_64"], "sha512": None}}), \
+                    self.assertRaises(VMError) as caught:  # 12-13 (review): no pinned hash is no image
                 provision.check_image(image, "x86_64")
             self.assertEqual(caught.exception.code, "BAD_IMAGE")
             with mock.patch.dict(IMAGES, {"x86_64": {**IMAGES["x86_64"], "sha512": "0" * 128}}):

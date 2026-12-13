@@ -61,7 +61,8 @@ The user asked whether the VM can move to the G16 step by step, with a higher sp
   - Refused: any other command (`BAD_COMMAND`, injection included), a pty or shell, port forwarding (`administratively prohibited`), and the user's own key as `aethervm`.
   - No new listener on the G16 (TCP 22, 8080 and the system ones; no vsock), and no qemu running.
   - The package enabled `qemu-kvm.service`, a one-shot that prepares the module, KSM and hugepages; it runs no VM.
-- **Next:** step 6, the Debian amd64 image (~300 MB, needs the user's yes), and the G16 provisioning path before step 7.
+- **12-13 12:59, step 6 done (the user's yes).** The dated build `debian-13-nocloud-amd64-20261209-2687.tar.xz` (304 MB, holding one 3 GB `disk.raw`) and its SHA512SUMS are on the G16 in `~ych/aether-vm-download/20261209-2687/`, read-only. Both were fetched over HTTPS with a generic User-Agent. The file matched SHA512SUMS on the G16 and a second copy of SHA512SUMS fetched separately from the Mac. The hash is pinned in `vm/images.py`. Debian publishes no signature for the cloud images' SHA512SUMS (`.sign` and `.asc` return 404), so HTTPS plus two matching copies is the check.
+- **Next:** write the G16 provisioning path (the qemu side of `provision.py`, run as ych, output a qcow2 golden plus a manifest), then step 7 (its one networked boot fetches the guest packages, 100–300 MB, needs the user's yes; the result goes into `images/` with one sudo `install`).
 
 ## When to switch: after the long run (12-22)
 
