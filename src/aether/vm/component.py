@@ -249,8 +249,32 @@ class VMComponent(AbstractComponent):
     def _publish(self) -> None:
         self.push(STATUS, self.status())
 
+    SYNC_PROGRAM = ".aether-sync.py"
+
+    def _sync_guest(self) -> None:
+        """Have the guest write what it holds in memory to its disk before a snapshot.
+
+        12-13 (step 8 on the G16; the Mac's clones too): a snapshot copies the disk as it is, and files the guest
+        wrote in the last half minute were still only in its page cache, so a restore lost them (measured: a
+        file written just before the snapshot was missing after the restore, and present with a sync first).
+        Images provisioned before 12-13 have no ``fs.sync``: a two-line program does the same there."""
+        try:
+            self.vm.call("fs.sync")
+            return
+        except VMError as exc:
+            if exc.code != "UNKNOWN_OP":
+                self.log.warning("could not sync the VM's disk before a snapshot: %s", exc)
+                return
+        try:
+            program = base64.b64encode(b"import os\nos.sync()\n").decode()
+            self.vm.call("fs.write", path=self.SYNC_PROGRAM, data=program)
+            self.vm.call("py.run", path=self.SYNC_PROGRAM, timeout=20)
+        except VMError as exc:
+            self.log.warning("could not sync the VM's disk before a snapshot: %s", exc)
+
     def _checkpoint(self, task_id: int) -> Result:
         name = f"task-{task_id}"
+        self._sync_guest()
         self.vm.snapshot(name)
         ours = sorted((n for n in self.vm.snapshots() if n.startswith("task-") and n[5:].isdigit()),
                       key=lambda n: int(n[5:]))
@@ -304,6 +328,7 @@ class VMComponent(AbstractComponent):
         if name == "VM.Snapshots":
             return Result.completed(source=self.name, value=self.vm.snapshots())
         if name == "VM.Snapshot":
+            self._sync_guest()
             self.vm.snapshot(params["name"])
             return Result.completed(source=self.name, message=f"saved snapshot {params['name']}")
         if name == "VM.Run":
