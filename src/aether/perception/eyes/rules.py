@@ -105,6 +105,28 @@ def colour_word(rgb) -> str:
     return "red"
 
 
+def place(b: Box, frame: Box) -> str:
+    """12-14 (field test): where a thing is on a map, in tenths of it, "x1 y1" the top left and "x10 y10" the bottom
+    right: nine words could not tell two things in one corner apart, nor say which way one moved."""
+    cx, cy = centre(b)
+    col = min(10, max(1, int((cx - frame[0]) / max(1, frame[2]) * 10) + 1))
+    row = min(10, max(1, int((cy - frame[1]) / max(1, frame[3]) * 10) + 1))
+    return f"x{col} y{row}"
+
+
+def gap(a: Box, b: Box) -> int:
+    """How far apart two boxes are: 0 when they touch or overlap."""
+    return max(0, max(a[0] - right(b), b[0] - right(a)), max(a[1] - bottom(b), b[1] - bottom(a)))
+
+
+def side_of(a: Box, b: Box) -> str:
+    """Where ``a`` is from ``b``: "left of", "right of", "above" or "below", by the larger offset of their centres."""
+    (ax, ay), (bx, by) = centre(a), centre(b)
+    if abs(ax - bx) >= abs(ay - by):
+        return "left of" if ax < bx else "right of"
+    return "above" if ay < by else "below"
+
+
 def zone(b: Box, frame: Box) -> str:
     """Where a box is within a frame (a window, or the whole screen), in nine plain words."""
     cx, cy = centre(b)
@@ -436,3 +458,37 @@ def shape(flat: dict) -> str:
     if 0.68 <= fr <= 0.86 and min(rows[1], cols[1]) >= 0.9 and min(rows[0], rows[2], cols[0], cols[2]) >= 0.6:
         return "disc"
     return "blob"
+
+
+def heading(measure: dict) -> str | None:
+    """12-14 (field test): which way a pointed shape points, from its width at 25, 50 and 75% of its height (and
+    its height across): a shape that widens steadily downwards points up; one that narrows to the right points
+    right. None when it widens both ways (a diagonal) or neither."""
+    rows, cols = measure.get("pr") or [1, 1, 1], measure.get("pc") or [1, 1, 1]
+
+    def trend(p) -> int:
+        if p[0] + 0.3 <= p[2] and p[0] <= p[1] + 0.05 and p[1] <= p[2] + 0.05:
+            return 1
+        if p[2] + 0.3 <= p[0] and p[2] <= p[1] + 0.05 and p[1] <= p[0] + 0.05:
+            return -1
+        return 0
+
+    down, across = trend(rows), trend(cols)
+    if down and across:
+        return None
+    return {1: "up", -1: "down"}.get(down) or {1: "left", -1: "right"}.get(across)
+
+
+def halves(b: Box, measure: dict) -> list[tuple[Box, dict]] | None:
+    """12-14 (field test): two things touching side by side, as one outline with a waist (its middle much thinner
+    than the middles of its two halves): the two halves, each measured as the whole (its fill; across it, the
+    fuller of the two halves' middles, and the whole's sides), or None."""
+    rows, cols = measure.get("pr") or [1, 1, 1], measure.get("pc") or [1, 1, 1]
+    x, y, w, h = b
+    if min(cols[0], cols[2]) >= 0.6 and cols[1] <= 0.5 * min(cols[0], cols[2]) and w >= 1.4 * h:
+        across = {**measure, "pc": [rows[0], max(cols[0], cols[2]), rows[2]]}
+        return [((x, y, w // 2, h), {**across, "w": w // 2}), ((x + w // 2, y, w - w // 2, h), {**across, "w": w - w // 2})]
+    if min(rows[0], rows[2]) >= 0.6 and rows[1] <= 0.5 * min(rows[0], rows[2]) and h >= 1.4 * w:
+        down = {**measure, "pr": [cols[0], max(rows[0], rows[2]), cols[2]]}
+        return [((x, y, w, h // 2), {**down, "h": h // 2}), ((x, y + h // 2, w, h - h // 2), {**down, "h": h - h // 2})]
+    return None

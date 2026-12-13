@@ -25,6 +25,7 @@
 // The pixel loops use raw pointers: with Swift arrays the edge map alone took 20 ms instead of ~1.5 ms.
 
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import Vision
@@ -635,15 +636,26 @@ func inkMask(_ bm: Bitmap, _ box: Box) -> [String: Any] {
 struct Word { var text: String; var box: Box; var ink = 0 }
 struct Line { var text: String; var confidence: Double; var frac: [Double]; var words: [Word] }
 
-func recognise(_ image: CGImage, _ languages: [String], _ w: Int, _ h: Int) -> [Line] {
+// 12-14 (field test, terminals): `at` reads only that part of the frame (a monospaced region's second reading, with
+// en-US only and no language correction); boxes and fractions stay the whole frame's
+func recognise(_ image: CGImage, _ languages: [String], _ w: Int, _ h: Int, correct: Bool = true,
+               at: CGRect? = nil) -> [Line] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = true
+    request.usesLanguageCorrection = correct
     request.recognitionLanguages = languages
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    var source = image
+    if let rect = at {
+        guard let crop = image.cropping(to: rect) else { return [] }
+        source = crop
+    }
+    let ox = Double(at?.minX ?? 0), oy = Double(at?.minY ?? 0)
+    let cw = Double(source.width), chh = Double(source.height)
+    let handler = VNImageRequestHandler(cgImage: source, options: [:])
     // 12-13 (review): a failed OCR is a failed parse, as in vision.swift, so the desk falls back to M39's reader
     // and counts it; an empty list would pass for a screen with no text on it
-    do { try handler.perform([request]) } catch { fail("ocr failed: \(error)") }
+    // (a second reading that fails only leaves the region with its first)
+    do { try handler.perform([request]) } catch { if at != nil { return [] }; fail("ocr failed: \(error)") }
     var out: [Line] = []
     for observation in request.results ?? [] {
         guard let best = observation.topCandidates(1).first else { continue }
@@ -658,15 +670,17 @@ func recognise(_ image: CGImage, _ languages: [String], _ w: Int, _ h: Int) -> [
             while end < text.endIndex && !text[end].isWhitespace { end = text.index(after: end) }
             if let wb = try? best.boundingBox(for: start..<end)?.boundingBox {
                 var box = Box()
-                box.add(Int((wb.minX * Double(w)).rounded(.down)), Int(((1 - wb.maxY) * Double(h)).rounded(.down)))
-                box.add(Int((wb.maxX * Double(w)).rounded(.up)) - 1, Int(((1 - wb.minY) * Double(h)).rounded(.up)) - 1)
+                box.add(Int((ox + wb.minX * cw).rounded(.down)), Int((oy + (1 - wb.maxY) * chh).rounded(.down)))
+                box.add(Int((ox + wb.maxX * cw).rounded(.up)) - 1, Int((oy + (1 - wb.minY) * chh).rounded(.up)) - 1)
                 box.x0 = max(0, box.x0); box.y0 = max(0, box.y0); box.x1 = min(w - 1, box.x1); box.y1 = min(h - 1, box.y1)
                 if box.x1 >= box.x0 && box.y1 >= box.y0 { words.append(Word(text: String(text[start..<end]), box: box)) }
             }
             start = end
         }
-        out.append(Line(text: text, confidence: Double(best.confidence),
-                        frac: [Double(b.minX), Double(1 - b.maxY), Double(b.width), Double(b.height)], words: words))
+        let frac = at == nil ? [Double(b.minX), Double(1 - b.maxY), Double(b.width), Double(b.height)]
+            : [(ox + b.minX * cw) / Double(w), (oy + (1 - b.maxY) * chh) / Double(h), b.width * cw / Double(w),
+               b.height * chh / Double(h)]
+        out.append(Line(text: text, confidence: Double(best.confidence), frac: frac, words: words))
     }
     return out
 }
@@ -958,6 +972,422 @@ func sameEdges(_ a: Bitmap, _ b: Bitmap, _ cells: UnsafeMutablePointer<UInt8>, _
 
 // ---------------------------------------------------------------- verbs
 
+// ---------------------------------------------------------------- monospaced text (12-14, field test: terminals)
+
+// A terminal, or a game drawn in characters, puts every character in a cell of one width (the pitch) on rows of
+// one height, and one character is always the same picture there. OCR reads such text as prose: its language
+// correction made "ls -la" "1s -la" and "notes.txt" "notes,txt", read "|" as "1" and "@" as "e", and dropped whole
+// rows of a map ("|........|"). So the lines whose ink stands on a lattice of one pitch (checked on the pixels:
+// the cells' edges fall in the gaps between letters, where a proportional font's do not) make a region; it is
+// read a second time with en-US only and no language correction; and it is cut into its cells. Each cell's ink
+// is a glyph: one class per picture, with a guess from the shapes of the monospaced fonts macOS ships. Python
+// (eyes/mono.py) votes each class's character from every reading of every cell it stands in, so a letter OCR
+// misread once is read right from the other places it stands, and a row OCR dropped is read from its cells.
+
+struct InkModel { let bg: (Int, Int, Int); let cut: Int }
+
+// the background (commonest colour) of a box and the cut-off for ink: 45% of the strong contrast found, at least 40
+func inkModel(_ bm: Bitmap, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> InkModel {
+    var counts = [Int: Int]()
+    let step = max(1, (x1 - x0 + 1) * (y1 - y0 + 1) / 40000)
+    var i = 0
+    for y in y0...y1 {
+        for x in x0...x1 {
+            i += 1
+            if i % step != 0 { continue }
+            let (r, g, b) = bm.rgb(y * bm.w + x)
+            counts[(r >> 3) << 10 | (g >> 3) << 5 | (b >> 3), default: 0] += 1
+        }
+    }
+    let mode = counts.max(by: { $0.value < $1.value })?.key ?? 0
+    let bg = ((mode >> 10 & 31) * 8 + 4, (mode >> 5 & 31) * 8 + 4, (mode & 31) * 8 + 4)
+    var far = [Int](repeating: 0, count: 256)
+    for y in y0...y1 {
+        for x in x0...x1 {
+            let d = colourDiff(bm.rgb(y * bm.w + x), [bg.0, bg.1, bg.2])
+            if d > 24 { far[min(255, d)] += 1 }
+        }
+    }
+    let total = far.reduce(0, +)
+    var seen = 0, strong = 0
+    for d in stride(from: 255, through: 0, by: -1) {   // the 90th percentile of the ink's contrast
+        seen += far[d]
+        if seen * 10 >= total { strong = d; break }
+    }
+    return InkModel(bg: bg, cut: max(40, strong * 45 / 100))
+}
+
+@inline(__always) func isInk(_ bm: Bitmap, _ m: InkModel, _ x: Int, _ y: Int) -> Bool {
+    let (r, g, b) = bm.rgb(y * bm.w + x)
+    return max(abs(r - m.bg.0), abs(g - m.bg.1), abs(b - m.bg.2)) > m.cut
+}
+
+// columns of a box: how many ink pixels each holds
+func columnInk(_ bm: Bitmap, _ m: InkModel, _ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> [Int] {
+    var hist = [Int](repeating: 0, count: x1 - x0 + 1)
+    for y in y0...y1 { for x in x0...x1 where isInk(bm, m, x, y) { hist[x - x0] += 1 } }
+    return hist
+}
+
+// the lattice (pitch, the x of one cell edge) whose edges cross the least ink, as a share of the mean column's:
+// ~0-0.3 for monospaced text, which leaves a gap between cells; 0.6-1 for a proportional font
+// (rows: `spread` adds a quarter of the ink just above and below, so the edges keep to the middle of the blank rows
+// between lines; a pitch 2% short also finds blank rows, for a while, and drifts into the text over 20 rows)
+func fitLattice(_ raw: [Int], _ start: Int, _ lo: Double, _ hi: Double, _ step: Double,
+                spread: Bool = false, room: Bool = true, prior: Bool = false) -> (Double, Double, Double) {
+    let n = raw.count
+    let hist = !spread ? raw : (0..<n).map { raw[$0] * 4 + ($0 > 0 ? raw[$0 - 1] : 0) + ($0 + 1 < n ? raw[$0 + 1] : 0) }
+    let mean = Double(hist.reduce(0, +)) / Double(max(1, n))
+    if mean <= 0 || hi < lo { return (0, 0, 9) }
+    // `room`: each phase is judged with its neighbours within half a pixel: the true pitch keeps to the gaps with
+    // room to spare, a pitch a little off only at one lucky phase (the gaps narrow as it drifts). A line alone is
+    // judged without (a bitmap font's gap is one pixel wide)
+    var best = (0.0, 0.0, 9.0)
+    var p = lo
+    while p <= hi + 1e-9 {
+        var rs: [Double] = []
+        var phase = 0.0
+        while phase < p {
+            var sum = 0, k = 0
+            var x = phase
+            while x < Double(n) {
+                sum += hist[Int(x)]; k += 1
+                x += p
+            }
+            rs.append(k >= 2 ? Double(sum) / Double(k) / mean : 9)
+            phase += 0.25
+        }
+        for i in rs.indices {
+            var r = 0.0
+            let w = room ? 2 : 0
+            for d in -w...w { r += rs[(i + d + rs.count) % rs.count] }
+            r /= Double(2 * w + 1)
+            // `prior`: the middle of the range was measured (the span of the rows): ties go to it
+            let cost = r + (prior ? 2 * abs(p - (lo + hi) / 2) / ((lo + hi) / 2) : 0)
+            if cost < best.2 + (prior ? 2 * abs(best.0 - (lo + hi) / 2) / ((lo + hi) / 2) : 0) {
+                best = (p, Double(start) + Double(i) * 0.25, r)
+            }
+        }
+        p += step
+    }
+    return best
+}
+
+let MONO_CELLS = 24
+struct MonoLine { var box: Box; var p: Double; var edge: Double; var r: Double; var model: InkModel; var chars: Int }
+
+// a line of OCR as monospaced text: its words' widths per character give the pitch to try (a word of n characters
+// is n cells less the bearings at its two ends), and the lattice must fit its ink
+func monoLine(_ bm: Bitmap, _ line: Line) -> MonoLine? {
+    let words = line.words.filter { $0.text.count >= 2 }
+    let chars = words.reduce(0) { $0 + $1.text.count }
+    if words.isEmpty || chars < 5 { return nil }
+    var b = Box()
+    for wd in line.words { b.add(wd.box.x0, wd.box.y0); b.add(wd.box.x1, wd.box.y1) }
+    if b.h < 6 || b.w < 20 { return nil }
+    let each = words.filter { $0.text.count >= 3 }.map { Double($0.box.w) / (Double($0.text.count) - 0.4) }
+    guard !each.isEmpty else { return nil }
+    let est = each.sorted()[each.count / 2]
+    if est < 3.5 || est > 40 { return nil }
+    let model = inkModel(bm, b.x0, b.y0, b.x1, b.y1)
+    let hist = columnInk(bm, model, b.x0, b.y0, b.x1, b.y1)
+    let fit = fitLattice(hist, b.x0, est * 0.85, est * 1.15, 0.02, room: false)
+    if fit.2 > 0.3 { return nil }
+    let (share, cells) = centred(hist, b.x0, fit.0, fit.1)
+    if share < 0.85 { return nil }
+    return MonoLine(box: b, p: fit.0, edge: fit.1, r: fit.2, model: model, chars: cells)
+}
+
+// the share of a line's inked cells whose ink is one piece in the middle of the cell: a monospaced font centres
+// every glyph in its cell (an "i" too); a proportional line that happens to leave the lattice's edges blank puts
+// two narrow letters in one cell, or one off to a side (12-14: a menu's shortcuts "Shift+Ctrl+N" fitted a lattice)
+func centred(_ hist: [Int], _ start: Int, _ p: Double, _ edge: Double) -> (Double, Int) {
+    var good = 0, inked = 0
+    var x = edge + 0.5 - ceil((edge + 0.5 - Double(start)) / p) * p
+    while x < Double(start + hist.count) {
+        let a = max(0, Int(x.rounded()) - start), b = min(hist.count, Int((x + p).rounded()) - start)
+        x += p
+        if a >= b { continue }
+        let cols = (a..<b).filter { hist[$0] > 0 }
+        guard let first = cols.first, let last = cols.last else { continue }
+        inked += 1
+        let middle = Double(first + last + 1) / 2 - Double(a + b) / 2
+        if abs(middle) <= 0.2 * p && cols.count == last - first + 1 { good += 1 }
+    }
+    return (inked >= 5 ? Double(good) / Double(inked) : 0, inked)
+}
+
+struct Glyph { var mask: [UInt8]; var ink: Int; var n: Int; var box: Box }
+
+// the reference glyphs: printable ASCII in monospaced fonts macOS ships, drawn large; each as its shape over its
+// own ink box (5x7 shares) and where that box lies against the baseline (in cap heights) and the cell (in pitches)
+struct RefGlyph { let ch: Character; let shape: [Double]; let top: Double; let bottom: Double; let width: Double }
+
+let REF_FONTS = ["Menlo-Regular", "Monaco", "CourierNewPSMT", "AndaleMono", "PTMono-Regular"]
+let GX = 5, GY = 7
+
+func shapeOf(_ w: Int, _ h: Int, _ box: Box, _ on: (Int, Int) -> Bool) -> [Double] {
+    var out = [Double](repeating: 0, count: GX * GY)
+    for gy in 0..<GY {
+        for gx in 0..<GX {
+            var hit = 0
+            for sy in 0..<3 {
+                for sx in 0..<3 {
+                    let x = box.x0 + Int((Double(gx) + (Double(sx) + 0.5) / 3) * Double(box.w) / Double(GX))
+                    let y = box.y0 + Int((Double(gy) + (Double(sy) + 0.5) / 3) * Double(box.h) / Double(GY))
+                    if on(min(box.x1, x), min(box.y1, y)) { hit += 1 }
+                }
+            }
+            out[gy * GX + gx] = Double(hit) / 9
+        }
+    }
+    return out
+}
+
+func referenceGlyphs() -> [RefGlyph] {
+    var out: [RefGlyph] = []
+    let side = 96, size: CGFloat = 48, base = 28
+    let space = CGColorSpaceCreateDeviceGray()
+    for name in REF_FONTS {
+        let font = CTFontCreateWithName(name as CFString, size, nil)
+        if (CTFontCopyPostScriptName(font) as String) != name { continue }   // not on this Mac
+        let cap = Double(CTFontGetCapHeight(font))
+        var advance = CGSize.zero
+        var mGlyph: CGGlyph = 0
+        var m: UniChar = 77
+        CTFontGetGlyphsForCharacters(font, &m, &mGlyph, 1)
+        CTFontGetAdvancesForGlyphs(font, .horizontal, &mGlyph, &advance, 1)
+        for code in 33...126 {
+            let ch = Character(UnicodeScalar(UInt8(code)))
+            guard let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue) else { continue }
+            ctx.setFillColor(gray: 0, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            ctx.setFillColor(gray: 1, alpha: 1)
+            let text = NSAttributedString(string: String(ch), attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true])
+            let line = CTLineCreateWithAttributedString(text)
+            ctx.textPosition = CGPoint(x: 16, y: base)
+            CTLineDraw(line, ctx)
+            guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { continue }
+            // rows of the context's memory run top-down: the baseline is at row side - base
+            var b = Box()
+            for y in 0..<side { for x in 0..<side where data[y * side + x] > 127 { b.add(x, y) } }
+            if b.x1 < 0 { continue }
+            let bl = Double(side - base)
+            out.append(RefGlyph(ch: ch, shape: shapeOf(side, side, b) { data[$1 * side + $0] > 127 },
+                                top: (bl - Double(b.y0)) / cap, bottom: (bl - Double(b.y1 + 1)) / cap,
+                                width: Double(b.w) / Double(advance.width)))
+        }
+    }
+    return out
+}
+
+// the best references for a glyph: [[character, similarity]], the best first, one per character
+func guesses(_ g: Glyph, _ cw: Int, _ base: Double, _ cap: Double, _ pitch: Double, _ refs: [RefGlyph]) -> [[Any]] {
+    let shape = shapeOf(cw, 0, g.box) { g.mask[$1 * cw + $0] != 0 }
+    let top = (base - Double(g.box.y0)) / cap, bottom = (base - Double(g.box.y1 + 1)) / cap
+    let width = Double(g.box.w) / pitch
+    var best = [Character: Double]()
+    for r in refs {
+        var d = 0.0
+        for k in 0..<(GX * GY) { d += abs(shape[k] - r.shape[k]) }
+        let sim = 1 - d / Double(GX * GY) - 0.35 * (abs(top - r.top) + abs(bottom - r.bottom)) - 0.25 * abs(width - r.width)
+        if sim > best[r.ch] ?? -9 { best[r.ch] = sim }
+    }
+    return best.sorted { $0.value > $1.value }.prefix(5).map { [String($0.key), ($0.value * 1000).rounded() / 1000] }
+}
+
+// one region of monospaced lines: its lattice refitted on all its ink, its rows, its cells as glyph classes
+func monoRegion(_ bm: Bitmap, _ group: [MonoLine], _ refs: () -> [RefGlyph]) -> [String: Any]? {
+    var b = Box()
+    for l in group { b.add(l.box.x0, l.box.y0); b.add(l.box.x1, l.box.y1) }
+    let model = group.max(by: { $0.chars < $1.chars })!.model
+    let pitch0 = group.max(by: { $0.chars < $1.chars })!.p
+    let hist = columnInk(bm, model, b.x0, b.y0, b.x1, b.y1)
+    var fit = fitLattice(hist, b.x0, pitch0 * 0.98, pitch0 * 1.02, 0.005)
+    if fit.2 > 0.5 { return nil }
+    if abs(fit.0 - fit.0.rounded()) <= 0.03 {   // a terminal's cells are whole pixels: 5.99 drifts half a cell in 80
+        fit = fitLattice(hist, b.x0, fit.0.rounded(), fit.0.rounded(), 1)
+    }
+    let p = fit.0
+    // the edge found is the blank column between two cells: a cell starts just after it (a block cursor, a bold
+    // letter's extra column, fill the cell up to the next blank), so half a pixel on, rounded
+    var x0 = fit.1 + 0.5
+    x0 -= ceil((x0 - Double(b.x0) - 0.5) / p) * p   // the first cell holds the leftmost ink
+    let cols = Int(ceil((Double(b.x1 + 1) - x0) / p))
+    // rows: the line pitch from where the bands of ink between blank rows start (a whole number of rows apart),
+    // else from the lines' centres; its phase where the rows' edges cross the least ink
+    var rowInk = [Int](repeating: 0, count: b.h)
+    for y in b.y0...b.y1 { for x in b.x0...b.x1 where isInk(bm, model, x, y) { rowInk[y - b.y0] += 1 } }
+    let tall = Double(group.map { $0.box.h }.sorted()[group.count / 2])
+    var lh = tall * 1.3
+    var starts: [Int] = []
+    var y = 0
+    while y < rowInk.count {
+        if rowInk[y] > 0 {
+            starts.append(y)
+            while y < rowInk.count && rowInk[y] > 0 { y += 1 }
+        } else { y += 1 }
+    }
+    var marks = starts.map(Double.init)
+    if marks.count < 3 {   // lines that touch: their centres
+        marks = group.filter { Double($0.box.h) <= 1.5 * tall }.map { Double($0.box.y0 + $0.box.y1 + 1) / 2 }.sorted()
+    }
+    var steps: [Double] = []
+    for k in 1..<max(1, marks.count) where marks[k] - marks[k - 1] > 0.6 * tall { steps.append(marks[k] - marks[k - 1]) }
+    if !steps.isEmpty {   // most lines follow the one before: the median step is one row; the whole span refines it
+        let one = steps.sorted()[steps.count / 2]
+        let span = marks.last! - marks.first!
+        lh = span / max(1, (span / one).rounded())
+    }
+    var rfit = fitLattice(rowInk, b.y0, lh * 0.98, lh * 1.02, 0.01, spread: true, prior: true)
+    if rfit.0 > 0 && abs(rfit.0 - rfit.0.rounded()) <= 0.1 {   // whole pixels, as the columns
+        rfit = fitLattice(rowInk, b.y0, rfit.0.rounded(), rfit.0.rounded(), 1, spread: true)
+    }
+    let L = rfit.0 > 0 ? rfit.0 : lh
+    var y0 = rfit.0 > 0 ? rfit.1 + 0.5 : Double(b.y0) - 1
+    y0 -= ceil((y0 - Double(b.y0) - 0.5) / L) * L
+    let rows = Int(ceil((Double(b.y1 + 1) - y0) / L))
+    if cols < 1 || rows < 1 || cols * rows > 8000 { return nil }
+    let cw = Int(ceil(p)) + 1, ch = Int(ceil(L)) + 1
+    var classes: [Glyph] = []
+    var exact = [[UInt8]: Int]()
+    var grid: [[Int]] = []
+    var rowsOut: [[String: Any]] = []
+    for j in 0..<rows {
+        let ya = max(0, Int((y0 + Double(j) * L).rounded())), yb = min(bm.h, Int((y0 + Double(j + 1) * L).rounded()))
+        var line: [Int] = []
+        var any = false
+        for k in 0..<cols {
+            let xa = max(0, Int((x0 + Double(k) * p).rounded())), xb = min(bm.w, Int((x0 + Double(k + 1) * p).rounded()))
+            var mask = [UInt8](repeating: 0, count: cw * ch)
+            var ink = 0
+            var gb = Box()
+            if ya < yb && xa < xb {
+                for y in ya..<yb { for x in xa..<xb where isInk(bm, model, x, y) {
+                    mask[(y - ya) * cw + (x - xa)] = 1; ink += 1; gb.add(x - xa, y - ya)
+                } }
+            }
+            // blank: no ink, or only a sliver down one side (a neighbour's edge on a lattice of fractional pitch)
+            if ink < 2 || (gb.w == 1 && (gb.x0 == 0 || gb.x1 == xb - xa - 1) && Double(ink) * 2 <= L) {
+                line.append(0); continue
+            }
+            any = true
+            if let id = exact[mask] { classes[id - 1].n += 1; line.append(id); continue }
+            var found = 0
+            for (i, c) in classes.enumerated() where abs(c.ink - ink) * 4 <= max(c.ink, ink) {
+                var least = Int.max
+                for dy in -1...1 { for dx in -1...1 {
+                    var d = 0
+                    for y in 0..<ch { for x in 0..<cw {
+                        let sx = x + dx, sy = y + dy
+                        let other: UInt8 = sx >= 0 && sy >= 0 && sx < cw && sy < ch ? c.mask[sy * cw + sx] : 0
+                        if mask[y * cw + x] != other { d += 1 }
+                    } }
+                    least = min(least, d)
+                } }
+                if least <= max(1, max(c.ink, ink) / 10) { found = i + 1; break }
+            }
+            if found == 0 {
+                if classes.count >= 160 { return nil }   // not text: a picture that happened to fit
+                classes.append(Glyph(mask: mask, ink: ink, n: 0, box: gb))
+                found = classes.count
+            }
+            classes[found - 1].n += 1
+            exact[mask] = found
+            line.append(found)
+        }
+        grid.append(line)
+        if any { rowsOut.append(["r": j, "y": ya, "h": yb - ya, "c": line]) }
+    }
+    if classes.isEmpty { return nil }
+    // the baseline: the commonest bottom of the glyphs' ink; the cap height: from it to the highest tops of the
+    // glyphs standing on it
+    var bottoms = [Int: Int]()
+    for c in classes { bottoms[c.box.y1 + 1, default: 0] += c.n }
+    let base = Double(bottoms.max(by: { $0.value < $1.value })!.key)
+    let tops = classes.filter { Double($0.box.y1 + 1) == base }.flatMap { c in [Int](repeating: c.box.y0, count: min(c.n, 50)) }.sorted()
+    let cap = max(3, base - Double(tops.isEmpty ? 0 : tops[tops.count / 10]))
+    let all = refs()
+    var glyphs: [[String: Any]] = []
+    for (i, c) in classes.enumerated() {
+        let solid = c.ink * 10 >= Int(p * L) * 7   // a block cursor, or a character drawn inverted
+        glyphs.append(["id": i + 1, "n": c.n, "b": [c.box.x0, c.box.y0, c.box.w, c.box.h], "solid": solid,
+                       "t": solid ? [] : guesses(c, cw, base, cap, p, all)])
+    }
+    return ["x": b.x0, "y": b.y0, "w": b.w, "h": b.h, "p": (p * 1000).rounded() / 1000, "lh": (L * 1000).rounded() / 1000,
+            "x0": (x0 * 100).rounded() / 100, "y0": (y0 * 100).rounded() / 100, "cols": cols, "rows": rowsOut,
+            "base": base, "cap": cap, "bg": [model.bg.0, model.bg.1, model.bg.2], "glyphs": glyphs]
+}
+
+// the monospaced regions of a frame: its lines that fit a lattice, joined when they share its pitch and its cell
+// edges, their background and their columns (one terminal; two side by side stay two)
+func monoRegions(_ bm: Bitmap, _ lines: [Line]) -> [[MonoLine]] {
+    let found = lines.compactMap { monoLine(bm, $0) }
+    var parent = Array(found.indices)
+    func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
+    for i in found.indices {
+        for j in found.indices where j > i {
+            let a = found[i], b = found[j]
+            let d = (a.edge - b.edge) / b.p
+            let gap = max(a.box.y0, b.box.y0) - min(a.box.y1, b.box.y1)
+            if abs(a.p - b.p) <= 0.03 * b.p && colourDiff(a.model.bg, [b.model.bg.0, b.model.bg.1, b.model.bg.2]) <= 40
+                && abs(d - d.rounded()) <= 0.25 && min(a.box.x1, b.box.x1) > max(a.box.x0, b.box.x0)
+                && Double(gap) <= 30 * Double(max(a.box.h, b.box.h)) {
+                parent[root(j)] = root(i)
+            }
+        }
+    }
+    var groups = [Int: [MonoLine]]()
+    for i in found.indices { groups[root(i), default: []].append(found[i]) }
+    // a few short words fit a lattice by chance ("stone 10", "rose 12" in a proportional font; "+ Other
+    // Locations"): a region needs 24 inked cells (a prompt alone in an empty terminal has 28)
+    return groups.values.filter { $0.reduce(0) { $0 + $1.chars } >= MONO_CELLS }.sorted { $0[0].box.y0 < $1[0].box.y0 }
+}
+
+func linesJSON(_ lines: [Line]) -> [[String: Any]] {
+    lines.map { line in
+        ["t": line.text, "c": (line.confidence * 1000).rounded() / 1000, "f": line.frac,
+         "words": line.words.map { wd in
+             ["t": wd.text, "x": wd.box.x0, "y": wd.box.y0, "w": wd.box.w, "h": wd.box.h, "ink": wd.ink] as [String: Any] }]
+    }
+}
+
+// every monospaced region (at most 4): the second reading of each runs on its own queue while its cells are cut
+func monospaced(_ bm: Bitmap, _ lines: [Line], _ bs: [Blob]) -> [[String: Any]] {
+    let groups = Array(monoRegions(bm, lines).prefix(4))
+    if groups.isEmpty { return [] }
+    var second = [[Line]](repeating: [], count: groups.count)
+    let reading = DispatchGroup(), lock = NSLock()
+    for (k, g) in groups.enumerated() {
+        var b = Box()
+        for l in g { b.add(l.box.x0, l.box.y0); b.add(l.box.x1, l.box.y1) }
+        let rect = padded(bm, b, 6)
+        reading.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let read = recognise(bm.image, ["en-US"], bm.w, bm.h, correct: false, at: rect)
+            lock.lock(); second[k] = read; lock.unlock()
+            reading.leave()
+        }
+    }
+    var refs: [RefGlyph]? = nil
+    let regions = groups.map { g in monoRegion(bm, g) {
+        if refs == nil { refs = referenceGlyphs() }   // ~20 ms, only for a frame that has such a region
+        return refs!
+    } }
+    reading.wait()
+    var out: [[String: Any]] = []
+    for (k, region) in regions.enumerated() {
+        guard var r = region else { continue }
+        var read = second[k]
+        for i in read.indices { for j in read[i].words.indices { tighten(&read[i].words[j], bm, bs) } }
+        r["lines"] = linesJSON(read)
+        out.append(r)
+    }
+    return out
+}
+
 func option(_ args: [String], _ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
     return args[i + 1]
@@ -1056,18 +1486,16 @@ func parse(_ args: [String]) {
     let tJoin = msNow()
 
     // words tightened to their ink; edge blobs that are a multi-character word's glyphs are not listed
-    var lineOut: [[String: Any]] = []
     var wordBoxes: [(Box, Int)] = []
-    for var line in lines {
-        var wordsOut: [[String: Any]] = []
-        for k in line.words.indices {
-            tighten(&line.words[k], bm, bs)
-            let wd = line.words[k]
-            wordsOut.append(["t": wd.text, "x": wd.box.x0, "y": wd.box.y0, "w": wd.box.w, "h": wd.box.h, "ink": wd.ink])
-            if wd.text.count > 1 { wordBoxes.append((wd.box, wd.box.h)) }
-        }
-        lineOut.append(["t": line.text, "c": (line.confidence * 1000).rounded() / 1000, "f": line.frac, "words": wordsOut])
+    for k in lines.indices {
+        for j in lines[k].words.indices { tighten(&lines[k].words[j], bm, bs) }
+        for wd in lines[k].words where wd.text.count > 1 { wordBoxes.append((wd.box, wd.box.h)) }
     }
+    let lineOut = linesJSON(lines)
+    // 12-14 (field test, terminals): monospaced regions, read a second time and cut into cells
+    let tMono = msNow()
+    let monoOut = option(args, "--mono") == "0" ? [] : monospaced(bm, lines, bs)
+    let msMono = msNow() - tMono
     var edgeOut: [[String: Any]] = []
     for k in bs.indices.sorted(by: { bs[$0].box.w * bs[$0].box.h > bs[$1].box.w * bs[$1].box.h }) {
         let b = bs[k]
@@ -1112,6 +1540,7 @@ func parse(_ args: [String]) {
         "v": VERSION, "w": bm.w, "h": bm.h, "edge": threshold,
         "lines": lineOut, "edges": Array(edgeOut.prefix(MAX_EDGES)), "flats": flatOut,
         "rules": Array(ruleOut), "rects": closed.prefix(MAX_RECTS).map { $0.json() }, "cands": candOut, "strokes": thin,
+        "mono": monoOut,
         "cut": edgeOut.count > MAX_EDGES || rs.filter({ $0.area >= 24 }).count > MAX_FLATS
             || ruleList.count > MAX_RULES || cands.count >= MAX_CANDS,
     ]
@@ -1122,7 +1551,8 @@ func parse(_ args: [String]) {
     tDiff = msNow() - tDiff
     let total = msNow() - t0
     out["ms"] = ["decode": Int(tDecode - t0), "pixels": Int(tPixels - tDecode), "prints": Int(tPrints - tPixels),
-                 "ocr": Int(tOCR), "wait": Int(tJoin - tPrints), "diff": Int(tDiff), "total": Int(total)]
+                 "ocr": Int(tOCR), "wait": Int(tJoin - tPrints), "mono": Int(msMono), "diff": Int(tDiff),
+                 "total": Int(total)]
     emit(out)
 }
 

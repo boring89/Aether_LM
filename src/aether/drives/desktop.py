@@ -59,6 +59,11 @@ is a menu bar word; a slider or a bar says its level; a scrollbar says what is o
 # 12-13 (review): added to EYES_NOTE only when the screen holds a board (a grid line in the view)
 GRID_NOTE = """CLICK r<row>c<col> clicks that cell of the board, an empty one too (r1c1 is the top left)
 """
+# 12-14 (field test): added only when the view places things on a map ("x4 y7 of 10") or reads a map drawn in
+# characters ("@ col 16")
+MAP_NOTE = """On a map, "x4 y7 of 10" is where a thing is (x1 y1 top left, x10 y10 bottom right). In a map drawn in
+characters, "row 5" counts lines down and "@ col 16" is the column of @ in its row: same col, same column.
+"""
 
 WORDS = ("apple", "river", "stone", "cloud", "tiger", "maple", "bread", "chair", "lemon", "ocean", "piano",
          "robot", "sugar", "train", "wheat", "zebra", "eagle", "flame", "grape", "honey", "ivory", "jelly",
@@ -271,7 +276,8 @@ def desk_prompt(screen: dict) -> str:
     if "scene" not in (screen or {}):
         return DESK_PROMPT
     head, example = DESK_PROMPT.split("For example:", 1)
-    return f"{head}{EYES_NOTE}{GRID_NOTE if screen.get('grid') else ''}For example:{example}"
+    notes = EYES_NOTE + (GRID_NOTE if screen.get("grid") else "") + (MAP_NOTE if screen.get("places") else "")
+    return f"{head}{notes}For example:{example}"
 
 
 def said_as(action: Action, screen: dict) -> str:

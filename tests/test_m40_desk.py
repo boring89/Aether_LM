@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 
 from aether.core import Result
-from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, GRID_NOTE, Action, DesktopMixin, desk_prompt,
-                                   done_line, parse_actions)
+from aether.drives.desktop import (DESK_PROMPT, EYES_NOTE, GRID_NOTE, MAP_NOTE, Action, DesktopMixin,
+                                   desk_prompt, done_line, parse_actions)
 from aether.perception.eyes.eyes import Eyes
 from aether.perception.eyes.kit import VERSION, EyesKit
 from aether.perception.eyes.render import render
@@ -405,6 +405,15 @@ class DeskTest(unittest.TestCase):
         eyes.calls.clear()
         desk.serve(self.vm, "click", {"text": "Edit"})
         self.assertEqual(eyes.calls[:2], ["diff", "see"], "changed: read again, from the same capture")
+
+    def test_a_map_says_its_places_and_the_prompt_explains_them(self):
+        """12-14 (field test): a view with places on a map ("x4 y7 of 10") or a map drawn in characters ("@ col
+        16") is flagged, and only then does the prompt say how to read them."""
+        for name, places in (("P4", True), ("P1", True), ("mousepad", False), ("xterm", False)):
+            desk = Desk(reader, sleep=lambda s: None, eyes=Eyes(RecordedKit(name), Vocabulary(None)))
+            shown = desk.look(self.vm)[0]
+            self.assertEqual(bool(shown.get("places")), places, name)
+            self.assertEqual(MAP_NOTE in desk_prompt(shown), places, name)
 
     def test_a_board_cell_is_clicked_by_name(self):
         desk = Desk(reader, sleep=lambda s: None, eyes=Eyes(RecordedKit("A"), Vocabulary(None)))

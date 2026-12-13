@@ -198,6 +198,18 @@ def _place(e: Element) -> str:
     return e.at or "somewhere"
 
 
+def _direction(was: Box, now: Box) -> str:
+    """Which way a thing moved: "right", "up", "down and left" (a way counts when it is at least half the other)."""
+    (x0, y0), (x1, y1) = centre(was), centre(now)
+    dx, dy = x1 - x0, y1 - y0
+    ways = []
+    if abs(dy) >= 0.5 * abs(dx):
+        ways.append("down" if dy > 0 else "up")
+    if abs(dx) >= 0.5 * abs(dy):
+        ways.append("right" if dx > 0 else "left")
+    return " and ".join(ways)
+
+
 def _where(e: Element) -> str:
     """Where a thing known only by its look is, for "gone:" and "appeared:". 12-13 (review): an object's text is
     its look ("yellow disc"), so a test of empty text alone never gave one its place, and "gone: yellow disc" did
@@ -391,7 +403,10 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
         if (math.dist(centre(a.box), centre(b.box)) > 4 and a.kind not in ("item", "text")
                 and not a.extra.get("textarea")):
             moved.add(id(a))
-            parts.append(f"{_label(a)} moved {_place(b)} -> {_place(a)}")
+            if _place(b) == _place(a):   # 12-14: a step within one tenth of a map still has a direction
+                parts.append(f"{_label(a)} moved {_direction(b.box, a.box)} within {_place(a)}")
+            else:
+                parts.append(f"{_label(a)} moved {_place(b)} -> {_place(a)}")
     if change.window is not None and squash(change.window) not in said:
         window_clause(Element("window", change.window), "in front")
     # 12-13 (field test): by number only what is numbered (a thing behind a dialog has none); by identity inside

@@ -1,0 +1,14 @@
+# 640x360@14.5592: a game drawn in characters on a terminal (M40, 12-14, field test): a monospaced map, 9 px cells
+You see here a scroll labeled ELBIB YLOH.
+ 
+            ----------
+            |........|
+            |..@..d..+
+            |......$.|
+            ----------
+ 
+ 
+ 
+ 
+Aether the Stripling  St:16 Dx:14 Co:18 In:9 Wi:10 Ch:8
+Dlvl:1 $:0 HP:14(14) Pw:2(2) AC:6 Xp:1/0 T:12

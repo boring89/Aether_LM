@@ -17,6 +17,7 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass, field
 
+from . import mono
 from . import rules as R
 from .grid import Grid, cell_fill, find_grid
 from .look import look
@@ -161,24 +162,31 @@ class _Builder:
 
         self.carets = self.find_carets()
         for index, line in enumerate(l for l in self.raw["lines"] if l["c"] >= 0.3):
-            words = [{"t": self.uncaret(w["t"], box(w)), "box": box(w), "ink": w.get("ink", 0), "line": index,
-                      "c": line["c"]} for w in line["words"]]
+            cells = line.get("grid")   # 12-14: a row of a monospaced region, read from its cells (mono.py)
+            words = [{"t": w["t"] if cells else self.uncaret(w["t"], box(w)), "box": box(w), "ink": w.get("ink", 0),
+                      "line": index, "c": line["c"]} for w in line["words"]]
             words = [w for w in words if w["t"]]
             self.words += [(w["t"], w["box"]) for w in words]
-            words = [w for w in words if not self.button_row(w)]
-            height = R.line_height(words)
-            keep = []
-            for w in words:
-                g = R.is_glyph(w, self.edges, height, alone=len(words) == 1)
-                if g is not None:
-                    self.glyphs.append({"x": g["x"], "y": g["y"], "w": g["w"], "h": g["h"], "ch": g.get("ch", 0),
-                                        "text": False, "glyph": w["t"]})
-                else:
-                    keep.append(w)
-            for part in R.text_groups(keep, height, container):
+            if cells:   # each cell is a character read as one: no glyph-words, and a row is one thing
+                parts = [words] if words else []
+                height = R.line_height(words) if words else 10.0
+            else:
+                words = [w for w in words if not self.button_row(w)]
+                height = R.line_height(words)
+                keep = []
+                for w in words:
+                    g = R.is_glyph(w, self.edges, height, alone=len(words) == 1)
+                    if g is not None:
+                        self.glyphs.append({"x": g["x"], "y": g["y"], "w": g["w"], "h": g["h"], "ch": g.get("ch", 0),
+                                            "text": False, "glyph": w["t"]})
+                    else:
+                        keep.append(w)
+                parts = R.text_groups(keep, height, container)
+            for part in parts:
                 self.groups.append({"text": clean(" ".join(w["t"] for w in part)), "box": join(w["box"] for w in part),
                                     "words": part, "ink": statistics.median(w["ink"] for w in part),
-                                    "h": statistics.median(w["box"][3] for w in part), "line": index})
+                                    "h": statistics.median(w["box"][3] for w in part), "line": index,
+                                    "grid": cells})
         # the icon pool: compact non-text outlines, glyph-words, small bordered fills (a window's buttons whose
         # outline joined the frame's)
         # 12-13 (review): a lone digit is text too ("Lives: 3", a calendar's days); a lone letter is not, since OCR
@@ -912,6 +920,8 @@ class _Builder:
             self.used.add(id(g))
             el = self.add("text", g["text"], (), gb, label=gb)
             el.ink = g["ink"]
+            if g.get("grid"):   # 12-14: its row and columns in a monospaced region (a map's glyphs by column)
+                el.extra["grid"] = g["grid"]
 
     def find_scene(self) -> None:
         """A board, a map, a drawing (``scene_areas``): the grid if there is one, objects on it or on the regions,
@@ -941,12 +951,19 @@ class _Builder:
                 fill = max(colours, key=lambda c: R.cdiff(c, under)) if under is not None else p["cc"]
                 body = {"fr": p["fr"], "pr": p["pr"], "pc": p["pc"], "w": p["w"], "h": p["h"], "fill": fill}
             hollow = under is not None and R.cdiff(body["fill"], under) <= 30
-            look = f"{R.colour_word(body['fill'])} {'ring' if hollow else R.shape(body)}"
+            outline = p if "fr" in p and p is not body else None
             self.used.add(id(p))
-            el = self.add("object", "", (), pb, look=look)
-            el.text = look
-            self.picture(el, pb)
-            objects += 1
+            # 12-14 (field test): two things that touch side by side (P4's two red discs) are one outline with a
+            # waist: each half is said as its own thing, the halves measured as the whole
+            split = R.halves(pb, body)
+            for part, measure in split or [(pb, body)]:
+                colour = R.colour_word(body["fill"])
+                words = self.shape_words(part, measure, None if split else outline)
+                look = f"{colour} ring" if hollow else f"{colour} {words}"
+                el = self.add("object", look, (), part, look=look, area=area)
+                if part == pb:
+                    self.picture(el, pb)
+                objects += 1
         if not objects and self.grid is None:
             return
         regions: dict[str, list[dict]] = {}
@@ -963,6 +980,31 @@ class _Builder:
             big = max(parts, key=lambda f: f["area"])
             el = self.add("region", word, (), whole, part=box(big))
             el.extra["area"] = sum(f["area"] for f in parts)
+
+    @staticmethod
+    def shape_words(part: Box, measure: dict, outline: dict | None) -> str:
+        """An object's shape word and, for a pointed one, where it points (12-14, field test). A small thing's
+        inside loses its rim to the edge, so a coin of 12 px read as a blob where one of 18 px was a disc: there the
+        outline's own row fill says it, so one drawing gets one word at any size."""
+        word = R.shape(measure)
+        if word == "blob" and outline is not None and min(part[2], part[3]) <= 24 and R.shape(outline) != "blob":
+            word = R.shape(outline)
+        if word in ("triangle", "blob"):
+            heading = R.heading(measure) or (R.heading(outline) if outline is not None else None)
+            if heading:
+                return f"{word} pointing {heading}"
+        return word
+
+    def neighbours(self) -> None:
+        """12-14 (field test): an object right beside another is said with it ("left of red disc"): which one is
+        next to which is what a map is read for, and nine coarse places could not tell."""
+        objects = [e for e in self.elements if e.kind == "object"]
+        for e in objects:
+            close = [(R.gap(e.box, o.box), o) for o in objects if o is not e]
+            close = [(g, o) for g, o in close if g <= 0.5 * min(max(e.box[2:]), max(o.box[2:]))]
+            if close:
+                e.extra["near"] = f"{R.side_of(e.box, min(close, key=lambda c: c[0])[1].box)} " \
+                                  f"{min(close, key=lambda c: c[0])[1].text}"
 
     # --- states that need siblings ---
 
@@ -1024,6 +1066,8 @@ class _Builder:
             # 12-13 (review): anything on the board is placed by its cell (a minesweeper's digits are text)
             if self.grid is not None and e.kind not in HEADERS and self.grid.cell(centre(e.box)):
                 e.at = self.grid.cell(centre(e.box))
+            elif e.kind == "object" and e.extra.get("area"):   # 12-14: on a map, a tenth of it ("x4 y7")
+                e.at = R.place(e.box, e.extra["area"])
             elif e.kind not in HEADERS:
                 e.at = R.zone(e.box, holder)
             label = e.extra.get("label")
@@ -1139,6 +1183,7 @@ class _Builder:
 
 def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame=None) -> Scene:
     """One parse of the helper as a scene (see the module's docstring)."""
+    raw = mono.apply(raw)   # 12-14 (field test, terminals): monospaced regions read from their cells
     b = _Builder(raw, focus, vocab)
     b.read()
     b.find_windows()
@@ -1157,6 +1202,7 @@ def build_scene(raw: dict, focus: str = "", vocab=None, scene_id: int = 0, frame
     b.find_text_areas()
     if b.areas:
         b.find_scene()
+        b.neighbours()
     b.sibling_states()
     elements, top = b.finish()
     return Scene(scene_id, focus, b.W, b.H, elements, reader_lines(raw), b.words, b.grid, top,

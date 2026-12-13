@@ -41,11 +41,13 @@ def frames() -> dict[str, Path]:
     return found
 
 
-def size_of(source: Path) -> tuple[int, int]:
-    """A drawn scene's size from its first line, ``# 660x680: ...``."""
+def size_of(source: Path) -> tuple[int, int, float]:
+    """A drawn scene's size from its first line, ``# 660x680: ...``, and the size of its plain lines' monospaced
+    font (12-14: ``# 640x360@14.5592: ...`` draws 9 px cells, whole pixels as a terminal's)."""
     head = source.read_text().split("\n", 1)[0]
-    w, h = head.lstrip("# ").split(":", 1)[0].split("x")
-    return int(w), int(h)
+    size, _, font = head.lstrip("# ").split(":", 1)[0].partition("@")
+    w, h = size.split("x")
+    return int(w), int(h), float(font or 14)
 
 
 def render(again: bool) -> None:
@@ -55,9 +57,9 @@ def render(again: bool) -> None:
         if out.exists() and not again:
             continue
         lines = [line for line in source.read_text().splitlines() if line and not line.startswith("#")]
-        w, h = SIZES.get(source.stem) or size_of(source)
+        w, h, font = (*SIZES[source.stem], 14) if source.stem in SIZES else size_of(source)
         with tempfile.TemporaryDirectory() as tmp:
-            drawn = kit.render("\n".join(lines), Path(tmp) / "scene.png", w, h)
+            drawn = kit.render("\n".join(lines), Path(tmp) / "scene.png", w, h, font)
             out.write_bytes(drawn.read_bytes())
         print(f"drew {out.relative_to(ROOT)}")
 

@@ -23,7 +23,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SCREENS = ("mousepad", "mousepad-file-menu", "mousepad-edit-menu", "mousepad-search-menu", "mousepad-new-tab",
            "mousepad-save-as", "mousepad-quit-dialog", "xterm")
 DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "S", "T", "T2", "P3", "P3b",
-         "P4")
+         "P4", "P1")
 
 
 def raw(name: str) -> dict:
@@ -203,7 +203,7 @@ class DrawnTest(unittest.TestCase):
         s = scene("A")
         self.assertEqual((s.grid.cols, s.grid.rows), (8, 8))
         self.assertEqual(sorted((e.at, e.text) for e in kinds(s, "object")),
-                         [("r1c5", "black disc"), ("r3c6", "black square"), ("r5c4", "white triangle"),
+                         [("r1c5", "black disc"), ("r3c6", "black square"), ("r5c4", "white triangle pointing up"),
                           ("r7c2", "red disc"), ("r8c5", "white disc")])
         self.assertIn("grid 8x8 (cells r1c1 top-left to r8c8)", render(s))
 
@@ -249,8 +249,8 @@ class ReviewDrawnTest(unittest.TestCase):
         s = scene("BW")
         self.assertEqual([e.text for e in kinds(s, "window")], ["Freeciv"])
         self.assertLessEqual({"green", "blue"}, set(texts(s, "region")))
-        self.assertEqual(sorted(texts(s, "object")), ["green blob", "purple disc", "red square", "white triangle",
-                                                       "yellow disc", "yellow disc"])
+        self.assertEqual(sorted(texts(s, "object")), ["green blob", "purple disc", "red square",
+                                                       "white triangle pointing right", "yellow disc", "yellow disc"])
         self.assertIn("Rome", texts(s, "text"))
         self.assertEqual(len(kinds(s, "icon")), 1, "the close cross only")
 
@@ -432,14 +432,15 @@ class ChangeTest(unittest.TestCase):
 
     def test_a_piece_moves_on_the_board(self):
         c = change("A", "A2")
-        self.assertEqual(c.summary, "white triangle moved r5c4 -> r4c4")
+        self.assertEqual(c.summary, "white triangle pointing up moved r5c4 -> r4c4")
 
     def test_a_map_has_a_move_a_loss_and_a_find(self):
         c = change("B", "B2")
-        self.assertIn("purple disc moved", c.summary)
+        # 12-14 (field test): places in tenths of the map; a step inside one tenth by its direction
+        self.assertIn("purple disc moved right within x4 y5", c.summary)
         # 12-13 (review): which coin went and where the new one is
-        self.assertIn("gone: yellow disc (middle)", c.summary)
-        self.assertIn("appeared: yellow disc (top)", c.summary)
+        self.assertIn("gone: yellow disc (x7 y4)", c.summary)
+        self.assertIn("appeared: yellow disc (x4 y3)", c.summary)
 
     def test_a_difference_its_boxes_cannot_hold_is_said(self):
         """12-13 (review): a resized frame, or the helper's 64 boxes all used, is not "nothing changed"."""
@@ -601,6 +602,8 @@ class RenderTest(unittest.TestCase):
                 rest = re.sub(r"\(\+\d+ more not shown\)", "", rest)
                 rest = re.sub(r"^grid \d+x\d+", "", rest)
                 rest = re.sub(r"\b\d+%", "", rest)                # a slider's or a bar's level
+                rest = re.sub(r"\bx\d+ y\d+( of 10)?", "", rest)   # 12-14: a place on a map, in tenths
+                rest = re.sub(r"\brow \d+, cols \d+-\d+|\bcol \d+", "", rest)   # 12-14: a map drawn in characters
                 self.assertFalse(re.search(r"\d", rest), f"{name}: {line}")
 
     def test_over_the_budget_things_are_left_out_and_counted(self):
@@ -726,7 +729,7 @@ class KindsTest(unittest.TestCase):
         bars = kinds(s, "bar")
         self.assertEqual([(b.text, b.extra["level"]) for b in bars], [("HP 12/20", 60)])
         self.assertIn("Gold 37", texts(s, "text"))
-        self.assertIn("white triangle", texts(s, "object"))
+        self.assertIn("white triangle pointing up", texts(s, "object"))
 
     def test_a_text_area_says_where_typing_goes(self):
         expected = {"mousepad": 'first line, before "apple 12"',
@@ -793,3 +796,179 @@ class KindsTest(unittest.TestCase):
     def test_a_label_off_the_left_edge_of_a_short_box_is_a_button(self):
         self.assertEqual(texts(scene("P3"), "button"), ["Close"])
         self.assertEqual(texts(scene("F"), "field"), ["File name:", "Search:", "Tags:", "Name:"], "fields stay")
+
+
+class TerminalTest(unittest.TestCase):
+    """12-14 (field test, terminals and games drawn in characters): monospaced regions read from their cells."""
+
+    def test_xterm_reads_as_typed(self):
+        """Was: "1s -la", "druxr-xr-x", "notes,txt" (twice), the second "root" and ".." dropped."""
+        s = scene("xterm")
+        lines = [t for t, *_ in s.lines]
+        self.assertIn("aether@localhost:/srv/world$ ls -la", lines)
+        self.assertIn("drwxr-xr-x 3 root   root   4096 Dec 13 05:34 ..", lines, "spacing kept, as on the screen")
+        self.assertIn("aether@localhost:/srv/world$ cat desk/notes.txt | sort", lines)
+        self.assertIn("cat: desk/notes.txt: No such file or directory", lines)
+        listing = [t for t in lines if t.startswith("drw")]
+        self.assertEqual(len(listing), 4)
+        self.assertTrue(all(t.startswith("drwxr-xr-x ") for t in listing), listing)
+        self.assertEqual([t.split()[-1] for t in listing], [".", "..", "desk", "games"], "bold names too")
+        view = render(s)
+        for wrong in ("1s -la", "druxr", "notes,txt", "Х"):
+            self.assertNotIn(wrong, view)
+        self.assertIn('#7 text "drwxr-xr-x 3 root root 4096 Dec 13 05:34 .."', view)
+        self.assertNotIn("col ", view, "a listing is text, not a map")
+
+    def test_a_map_drawn_in_characters_has_columns(self):
+        """P1 (drawn, 9 px cells): OCR alone read the map's "@" as "e" (or "c"), its "|" as "1", "I" or "l", and
+        dropped the rows of walls and floor; the status line's "Dlvl" as "D1v1"."""
+        s = scene("P1")
+        view = render(s)
+        for row in ('#2 text "----------" (row 3, cols 13-22)', '#3 text "|........|" (row 4, cols 13-22)',
+                    '#4 text "|..@..d..+" (row 5, cols 13-22; @ col 16; d col 19; + col 22)',
+                    '#5 text "|......$.|" (row 6, cols 13-22; $ col 20)'):
+            self.assertIn(row, view)
+        self.assertIn('text "You see here a scroll labeled ELBIB YLOH."', view)
+        self.assertIn('text "Aether the Stripling St:16 Dx:14 Co:18 In:9 Wi:10 Ch:8"', view, "a status line has no cols")
+        self.assertIn('text "Dlvl:1 $:0 HP:14(14) Pw:2(2) AC:6 Xp:1/0 T:12"', view)
+        self.assertFalse(kinds(s, "object"), "the map's glyphs are text, not things")
+
+    def test_only_monospaced_regions_are_read_by_cells(self):
+        """Proportional text that happens to fit a lattice ("stone 10", "+ Other Locations", a menu's shortcuts)
+        is no region; a frame with none pays ~2 ms."""
+        for name in SCREENS + DRAWN:
+            regions = raw(name).get("mono")
+            self.assertEqual(bool(regions), name in ("xterm", "P1"), name)
+        self.assertEqual(raw("xterm")["mono"][0]["p"], 6)
+        self.assertEqual(raw("P1")["mono"][0]["p"], 9)
+
+    def test_the_second_reading_is_en_us_without_correction(self):
+        second = " ".join(l["t"] for l in raw("P1")["mono"][0]["lines"])
+        first = " ".join(l["t"] for l in raw("P1")["lines"])
+        self.assertNotEqual(first, second, "two readings, each wrong in its own places")
+        self.assertFalse(re.search(r"[^\x00-\x7f]", second), "en-US only: no Cyrillic X")
+
+
+def _region(rows, glyphs, lines=()):
+    """A monospaced region as the helper gives it: 10 px cells on rows of 20 from (0, 0)."""
+    return {"x": 0, "y": 0, "w": 400, "h": 20 * len(rows), "p": 10, "lh": 20, "x0": 0, "y0": 0, "cols": 40,
+            "base": 15, "cap": 10, "rows": [{"r": j, "y": 20 * j, "h": 20, "c": c} for j, c in enumerate(rows)],
+            "glyphs": glyphs, "lines": list(lines), "W": 400, "H": 400}
+
+
+def _glyph(i, shapes, b=(2, 5, 6, 10), solid=False, n=1):
+    return {"id": i, "n": n, "b": list(b), "solid": solid, "t": [[c, v] for c, v in shapes]}
+
+
+def _word(text, col, row=0, width=None):
+    """An OCR word over ``col``.. in row ``row``, its box tight to the ink (1 px in from the cells)."""
+    n = width or len(text)
+    return {"t": text, "x": col * 10 + 2, "y": row * 20 + 5, "w": n * 10 - 4, "h": 10}
+
+
+class MonoTest(unittest.TestCase):
+    """12-14: a class's character from votes and shapes (mono.py), with no helper."""
+
+    def test_votes_mend_a_letter_misread_once(self):
+        from aether.perception.eyes import mono
+        el, s = _glyph(1, [("l", 0.9), ("1", 0.88)]), _glyph(2, [("s", 0.8)])
+        region = _region([[1, 2, 0, 1, 1, 1]], [el, s])
+        first = [{"words": [_word("1s", 0), _word("lll", 3)]}]
+        self.assertEqual(mono.characters(region, first)[1], "l", "three readings of l against one of 1")
+
+    def test_a_picture_another_class_holds_takes_its_shape(self):
+        """The "@" OCR read as "e" beside the real "e": the picture does not look like an e."""
+        from aether.perception.eyes import mono
+        e, at = _glyph(1, [("e", 0.8), ("o", 0.7)]), _glyph(2, [("@", 0.75), ("0", 0.7)])
+        region = _region([[1, 1, 1, 0, 2]], [e, at])
+        first = [{"words": [_word("eee", 0), _word("e", 4)]}]
+        self.assertEqual(mono.characters(region, first), {1: "e", 2: "@"})
+
+    def test_a_bold_letter_keeps_its_reading(self):
+        """A listing's bold "desk": another picture of the same letters, which looks like them."""
+        from aether.perception.eyes import mono
+        k, bold = _glyph(1, [("k", 0.8)]), _glyph(2, [("k", 0.75), ("h", 0.7)])
+        region = _region([[1, 1, 0, 2]], [k, bold])
+        first = [{"words": [_word("kk", 0), _word("k", 3)]}]
+        self.assertEqual(mono.characters(region, first)[2], "k")
+
+    def test_a_comma_reaches_below_the_baseline(self):
+        from aether.perception.eyes import mono
+        dot = _glyph(1, [(".", 0.7), (",", 0.6)], b=(4, 13, 2, 2))      # bottom 15: on the baseline
+        tail = _glyph(2, [(",", 0.7), (".", 0.6)], b=(4, 13, 2, 5))     # bottom 18: below it
+        region = _region([[1, 0, 2]], [dot, tail])
+        first = [{"words": [_word(",", 0), _word(".", 2)]}]
+        self.assertEqual(mono.characters(region, first), {1: ".", 2: ","})
+
+    def test_unread_glyphs_take_a_shape_that_fits_or_stay_unknown(self):
+        from aether.perception.eyes import mono
+        wall, smudge = _glyph(1, [("|", 0.95)]), _glyph(2, [("%", 0.4)])
+        self.assertEqual(mono.characters(_region([[1, 2]], [wall, smudge]), []), {1: "|", 2: "?"})
+
+    def test_homoglyphs_and_a_padded_word(self):
+        """A Cyrillic X is an X; a word box that takes in the end of the word before it ("6 desk") is aligned by
+        its run of cells."""
+        from aether.perception.eyes import mono
+        x, d = _glyph(1, [("X", 0.8)]), _glyph(2, [("d", 0.8)])
+        region = _region([[2, 0, 1, 1]], [x, d])
+        first = [{"words": [_word("ХX", 2), {**_word("XX", 2), "x": 0, "w": 40}]}]
+        self.assertEqual(mono.characters(region, first)[1], "X")
+
+    def test_a_block_cursor_and_its_edge_are_blank(self):
+        from aether.perception.eyes import mono
+        a, block, edge = _glyph(1, [("a", 0.9)]), _glyph(2, [], b=(1, 0, 9, 20), solid=True), \
+            _glyph(3, [("|", 0.9)], b=(0, 0, 1, 20))
+        region = _region([[1, 0, 2, 3]], [a, block, edge])
+        made = mono.rows(region, [{"words": [_word("a", 0)]}])
+        self.assertEqual(made[0]["t"], "a")
+
+    def test_map_rows_get_columns_for_their_rarer_glyphs(self):
+        from aether.perception.eyes import mono
+        wall, floor, me = _glyph(1, [("|", 0.95)]), _glyph(2, [(".", 0.9)], b=(4, 13, 2, 2)), _glyph(3, [("@", 0.9)])
+        region = _region([[1, 2, 2, 2, 1], [1, 2, 3, 2, 1]], [wall, floor, me])
+        made = mono.rows(region, [])
+        self.assertEqual([m["t"] for m in made], ["|...|", "|.@.|"])
+        self.assertEqual(made[1]["grid"]["marks"], [("@", 3)])
+        self.assertEqual(made[0]["grid"]["marks"], [], "walls and floor are no things")
+
+
+class PlacesTest(unittest.TestCase):
+    """12-14 (field test): objects on a map, finer places, which way a pointed one points, touching ones apart."""
+
+    def test_two_touching_discs_are_two_discs(self):
+        s = scene("P4")
+        reds = [e for e in kinds(s, "object") if e.text == "red disc"]
+        self.assertEqual(len(reds), 2, "was one red blob")
+        self.assertEqual(sorted(e.extra["near"] for e in reds), ["left of red disc", "right of red disc"])
+        self.assertLess(reds[0].box[0] + reds[0].box[2], reds[1].box[0] + 2)
+
+    def test_one_drawing_one_word_at_any_size(self):
+        """A 12 px coin (P4) was a blob where an 18 px one (B) was a disc."""
+        self.assertEqual([e.text for e in kinds(scene("P4"), "object") if "yellow" in e.text], ["yellow disc"] * 2)
+        self.assertEqual([e.text for e in kinds(scene("B"), "object") if "yellow" in e.text], ["yellow disc"] * 2)
+
+    def test_pointed_shapes_say_where_they_point(self):
+        from aether.perception.eyes import rules as R
+        self.assertIn("white triangle pointing right", texts(scene("B"), "object"))
+        self.assertIn("white triangle pointing up", texts(scene("A"), "object"))
+        self.assertIn("blue blob pointing up", texts(scene("P4"), "object"), "a figure with a pointed head")
+        self.assertEqual(R.heading({"pr": [0.9, 0.6, 0.2], "pc": [0.5, 1, 0.5]}), "down")
+        self.assertEqual(R.heading({"pr": [0.5, 1, 0.5], "pc": [0.2, 0.5, 0.9]}), "left")
+        self.assertIsNone(R.heading({"pr": [0.2, 0.5, 0.9], "pc": [0.2, 0.5, 0.9]}), "a diagonal")
+        self.assertIsNone(R.heading({"pr": [0.85, 1, 0.85], "pc": [0.85, 1, 0.85]}), "a disc")
+
+    def test_places_are_tenths_of_the_map(self):
+        view = render(scene("B"))
+        self.assertIn("#3 object white triangle pointing right (x9 y2 of 10)", view)
+        self.assertIn("#4 object red square (x2 y3 of 10)", view)
+        from aether.perception.eyes import rules as R
+        self.assertEqual(R.place((0, 0, 10, 10), (0, 0, 800, 600)), "x1 y1")
+        self.assertEqual(R.place((790, 590, 10, 10), (0, 0, 800, 600)), "x10 y10")
+        self.assertEqual(render(scene("A")).count(" of 10"), 0, "a board says cells")
+
+    def test_halves_need_a_waist(self):
+        from aether.perception.eyes import rules as R
+        self.assertIsNone(R.halves((0, 0, 40, 40), {"fr": 0.78, "pr": [0.87, 1, 0.87], "pc": [0.87, 1, 0.87]}))
+        parts = R.halves((0, 0, 40, 20), {"fr": 0.69, "pr": [0.77, 1, 0.82], "pc": [1, 0.16, 0.89], "w": 40, "h": 20})
+        self.assertEqual([p for p, _ in parts], [(0, 0, 20, 20), (20, 0, 20, 20)])
+        self.assertEqual({R.shape(m) for _, m in parts}, {"disc"})

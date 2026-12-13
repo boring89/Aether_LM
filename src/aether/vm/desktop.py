@@ -405,6 +405,10 @@ class Desk:
                                       for e in scene.elements)
                 if scene.grid is not None:   # 12-13 (review): a board's cells can be clicked by name (r4c4)
                     shown["grid"] = f"{scene.grid.cols}x{scene.grid.rows}"
+                # 12-14 (field test): the view places things on a map, or by column in a map of characters
+                if any((e.kind == "object" and e.at.startswith("x")) or "marks" in (e.extra.get("grid") or {})
+                       for e in scene.numbered()):
+                    shown["places"] = True
                 self.ring = (self.ring + [(number, scene, png)])[-RING:]
             shown["eyes_off"] = scene is None
         self.last, self.last_png, self.last_scene = shown, png, scene

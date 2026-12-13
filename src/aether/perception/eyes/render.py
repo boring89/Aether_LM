@@ -26,6 +26,7 @@ BUDGET = 2400
 MAX_LINE = 80
 ORDINALS = {1: "1st", 2: "2nd", 3: "3rd"}
 CELL = re.compile(r"r\d+c\d+")
+PLACE = re.compile(r"x\d+ y\d+")
 PLAIN_CELL = re.compile(r"[\w .:/,%-]{1,16}")   # a list cell shown as it reads (a size, a time, a date)
 MAX_BEHIND = 150   # the line for what is behind a dialog: context, not things to act on
 
@@ -84,6 +85,8 @@ def _where(e: Element) -> str:
     as that tab's."""
     if e.extra.get("tab"):
         return f"on tab {_quote(e.extra['tab'], 24)}"
+    if e.kind == "object" and PLACE.fullmatch(e.at):   # 12-14: tenths of the map, and what it is next to
+        return ", ".join([f"{e.at} of 10"] + ([e.extra["near"]] if e.extra.get("near") else []))
     if e.kind in ("icon", "object", "region") or (e.kind == "button" and not e.text) or CELL.fullmatch(e.at):
         return e.at
     return ""
@@ -107,7 +110,17 @@ def _notes(e: Element) -> list[str]:
         notes.append(e.extra["where"])
     if e.extra.get("typing"):     # a text area: where the caret is
         notes.append(f"typing goes here: {e.extra['typing']}")
+    grid = e.extra.get("grid")
+    if grid and "marks" in grid:  # 12-14: a map-like row of a monospaced region, and where its rarer glyphs stand
+        a, b = grid["cols"]
+        notes.append(f"row {grid['row']}, cols {a}-{b}" + "".join(
+            f"; {_glyph(ch)} col {col}" for ch, col in grid["marks"]))
     return notes
+
+
+def _glyph(ch: str) -> str:
+    """One glyph of a map as she reads it: as it is, unless it is a quote or a comma, which would muddle the line."""
+    return {'"': "double quote", ",": "comma", ";": "semicolon"}.get(ch, ch)
 
 
 def line(e: Element, nth: str = "") -> str:
