@@ -17,6 +17,7 @@ import threading
 import zlib
 import time
 from pathlib import Path
+from ..dbutil import close_when_idle
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS images (
@@ -46,7 +47,8 @@ class ImageLibrary:
         self.readonly = readonly
 
     def close(self) -> None:
-        self.conn.close()
+        # 12-13: never under a query another thread is still running (see dbutil.close_when_idle)
+        close_when_idle(self.conn, self._lock)
 
     # ------------------------------------------------------------------ filling (the builder, not Aether)
 

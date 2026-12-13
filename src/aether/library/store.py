@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import zlib
 from pathlib import Path
+from ..dbutil import close_when_idle
 
 LEAD = 600  # indexed: the title and the opening; a trigram index costs about three times what it indexes
 PART = 3000
@@ -79,7 +80,8 @@ class Library:
         self.conn.execute("insert into docs_fts(docs_fts) values ('optimize')")
 
     def close(self) -> None:
-        self.conn.close()
+        # 12-13: never under a query another thread is still running (see dbutil.close_when_idle)
+        close_when_idle(self.conn, self._lock)
 
     # ------------------------------------------------------------------
     # Writing (the builder)
@@ -140,8 +142,11 @@ class Library:
             if len(rows) < limit:  # short words: titles only
                 seen = {r[0] for r in rows}
                 for term in terms[:4]:
+                    # 12-13 (long run): through the title index (0.1 s); left to itself sqlite scanned the
+                    # whole 7.2 GB docs table, bodies and all, and one search took over 60 s
                     more = self.conn.execute(
-                        f"select d.id, d.source, d.lang, d.title, d.chars from docs d where d.title like ? "
+                        f"select d.id, d.source, d.lang, d.title, d.chars from docs d indexed by docs_title "
+                        f"where d.title like ? "
                         f"{where_lang} order by (d.title = ?) desc, length(d.title) limit ?",
                         [f"%{term}%", *args_lang, term, limit]).fetchall()
                     rows += [r for r in more if r[0] not in seen and not seen.add(r[0])]

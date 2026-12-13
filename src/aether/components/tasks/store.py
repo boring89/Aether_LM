@@ -8,6 +8,7 @@ import time
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
+from ...dbutil import close_when_idle
 
 
 class TaskStatus(StrEnum):
@@ -146,4 +147,5 @@ class TaskStore:
             return self.conn.execute("SELECT COUNT(*) FROM tasks WHERE status = ?", (status,)).fetchone()[0]
 
     def close(self) -> None:
-        self.conn.close()
+        # 12-13: never under a query another thread is still running (see dbutil.close_when_idle)
+        close_when_idle(self.conn, self._lock)

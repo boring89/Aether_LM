@@ -17,6 +17,7 @@ import threading
 import time
 import zlib
 from pathlib import Path
+from ..dbutil import close_when_idle
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -52,8 +53,8 @@ class VideoLibrary:
         self.conn.executescript(SCHEMA)
 
     def close(self) -> None:
-        with self._lock:
-            self.conn.close()
+        # 12-13: never under a query another thread is still running (see dbutil.close_when_idle)
+        close_when_idle(self.conn, self._lock)
 
     # ------------------------------------------------------------------ filling (the builder, not Aether)
 
