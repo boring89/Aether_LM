@@ -618,9 +618,9 @@ class Vocabulary:
               sd: float = 99.0, shape: str = "", spot=None) -> bool:
         """A name from her (told) or her sight (vlm). False when the name is not plain (``clean_name``) or not
         kept. 12-14 (live trial): her sight's name is a guess (tentative), kept with the picture's shape and spot;
-        over a click's effect it is sure only when the two agree (``verdict``), and a click's effect is kept over
-        a guess that disagrees with it. Her sight's word is not kept for a picture unlike those it already names
-        (``_unlike``)."""
+        over a click's effect it is sure only when the two agree (``verdict``), and a click's effect (or a guess a
+        click proved) is kept over a guess that disagrees with it. Her sight's word is not kept for a picture unlike
+        those it already names (``_unlike``)."""
         name = clean_name(name)
         if name is None or (plain(dh, sd) and not fp):
             return False
@@ -632,10 +632,14 @@ class Vocabulary:
             w = self.words[found[0]]
             if rank(source) < rank(w.get("source", "")):
                 return False
-            if guess and w.get("source") == "did":
-                if verdict(name, w.get("name", "")) != "agree":
-                    return False   # what her own click did outweighs a guess that says otherwise
-                w.update(name=name, source=source, tentative=False, varies=False, last=self.today(), proved="did")
+            if guess and (w.get("source") == "did" or w.get("proved")):
+                # what her own click did outweighs a guess that says otherwise; 12-14 (review): a guess her click
+                # proved too (its source stays "vlm"), else her sight's next, different guess undid the proof
+                if name != w.get("name") and verdict(name, w.get("name", "")) != "agree":
+                    return False
+                if w.get("source") == "did":
+                    w.update(name=name, source=source, tentative=False, varies=False, last=self.today(),
+                             proved="did")
             elif guess and w.get("source") == "vlm" and w.get("name") == name:
                 pass               # asked again and said the same: still only her sight's word
             else:

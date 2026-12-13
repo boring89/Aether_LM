@@ -32,6 +32,7 @@ import Vision
 
 let VERSION = 1
 let MAX_EDGES = 400, MAX_FLATS = 300, MAX_RULES = 120, MAX_CANDS = 64, MAX_RECTS = 120
+let MAX_STROKES = 40, MAX_STROKES_SEEN = 4096   // 12-14 (review): sent, and looked at before the choice
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
@@ -774,8 +775,12 @@ func tighten(_ word: inout Word, _ bm: Bitmap, _ bs: [Blob]) {
 // window's frame; -1 with none): Python tells a caret (alone, or reaching above and below the letters beside it)
 // from a letter's stem (l, I, 1), which stops at the baseline or the x-height of its neighbours. 12-14 (live
 // trial): the extent took 2 px above and below too, and a caret as tall as the line pitch met the descender of the
-// line above ("ivory" over "eagle|") and was taken for a stem.
-// Out: [x, y, w, h, top, bottom], at most 40.
+// line above ("ivory" over "eagle|") and was taken for a stem. 12-14 (review): the scan ran left to right and
+// stopped at 40, and since the trial's looser test lets more stems through, 16 lines of prose filled it before a
+// caret on the right was reached. Now every stroke is found (up to MAX_STROKES_SEEN), and the 40 sent are the
+// caret-shaped ones first (alone, or reaching above and below the ink beside them), then the stems just right of
+// one (Python's uncaret looks for a real l, I or 1 there), then the other stems in scan order.
+// Out: [x, y, w, h, top, bottom], at most MAX_STROKES.
 func strokes(_ bm: Bitmap, _ lab: Labels, _ rs: [Region]) -> [[Int]] {
     var out: [[Int]] = []
     for (k, r) in rs.enumerated() where r.area >= 150 * 60 && r.box.w >= 150 && r.box.h >= 60 {
@@ -817,11 +822,26 @@ func strokes(_ bm: Bitmap, _ lab: Labels, _ rs: [Region]) -> [[Int]] {
                     }
                 }
                 out.append([x, t, xe - x + 1, len, bottom < 0 ? -1 : top, bottom])
-                if out.count >= 40 { return out }
+                if out.count >= MAX_STROKES_SEEN { return chooseStrokes(out) }
             }
         }
     }
-    return out
+    return chooseStrokes(out)
+}
+
+func chooseStrokes(_ all: [[Int]]) -> [[Int]] {
+    if all.count <= MAX_STROKES { return all }
+    let caretLike = { (s: [Int]) -> Bool in s[4] < 0 || (s[4] > s[1] && s[5] < s[1] + s[3] - 1) }
+    let carets = all.filter(caretLike)
+    let beside = all.filter { st in
+        !caretLike(st) && carets.contains { c in
+            let end = c[0] + c[2] - 1
+            return st[0] > end && Double(st[0]) <= Double(end) + 0.6 * Double(c[3])
+                && st[1] < c[1] + c[3] && st[1] + st[3] > c[1]
+        }
+    }
+    let rest = all.filter { st in !caretLike(st) && !beside.contains { $0 == st } }
+    return Array((carets + beside + rest).prefix(MAX_STROKES))
 }
 
 // ---------------------------------------------------------------- frame difference

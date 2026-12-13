@@ -1,0 +1,20 @@
+# 640x400: a dialog with a plain list of names, only text, and its buttons below (review: no text area)
+@bg #2b2b2b
+@rect 20 20 600 360 #ececec
+@rect 20 20 600 28 #3c6eb4
+@text 32 26 15 #ffffff Choose Font
+@line 596 28 608 40 2 #ffffff
+@line 608 28 596 40 2 #ffffff
+@rect 39 69 402 242 #a0a0a0
+@rect 40 70 400 240 #ffffff
+@text 52 76 14 #202020 Cantarell
+@text 52 99 14 #202020 DejaVu Sans
+@text 52 122 14 #202020 DejaVu Serif
+@text 52 145 14 #202020 Liberation Mono
+@text 52 168 14 #202020 Noto Sans
+@rect 380 330 100 30 #a0a0a0
+@rect 381 331 98 28 #f8f8f8
+@text 405 336 14 #202020 Cancel
+@rect 490 330 100 30 #a0a0a0
+@rect 491 331 98 28 #f8f8f8
+@text 525 336 14 #202020 Select

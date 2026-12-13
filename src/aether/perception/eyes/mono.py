@@ -109,7 +109,12 @@ def _run(row: list[int], cols: list[int], n: int, solid: set[int]) -> list[int] 
 def carets(region: dict, strokes) -> set[tuple[int, int]]:
     """12-14 (live trial): the cells a text caret stands in (the helper's ``strokes`` that reach above and below the
     letters beside them, or stand alone), when the cell holds only a thin stroke: read as a character it was "|"
-    ("koala plume eagle|"), and she typed it back. Blank in the rows; the caret rule (scene.py) still finds it."""
+    ("koala plume eagle|"), and she typed it back. Blank in the rows; the caret rule (scene.py) still finds it.
+    12-14 (review): with the caret rule's guards, since a blank cell deletes a character OCR may have read right. In a
+    font whose "|" reaches below the baseline (as terminals' usual monospaced fonts draw it) a pipe passed as a caret,
+    and "cat notes.txt | sort" read "cat notes.txt   sort". A stroke with a blank cell on each side and ink further
+    along its row on both is a divider between words; a caret touches a letter, ends a line or stands on an empty
+    one. And a screen shows one caret: two or more such strokes in a region are pipes or a map's walls, all kept."""
     glyphs = {g["id"]: g for g in region["glyphs"]}
     p, x0 = region["p"], region["x0"]
     found = set()
@@ -122,9 +127,16 @@ def carets(region: dict, strokes) -> set[tuple[int, int]]:
                 continue
             k = math.floor((cx - x0) / p)
             cls = row["c"][k] if 0 <= k < len(row["c"]) else 0
-            if cls and glyphs[cls]["b"][2] <= max(2, w + 1) and not glyphs[cls].get("solid"):
+            if cls and glyphs[cls]["b"][2] <= max(2, w + 1) and not glyphs[cls].get("solid") \
+                    and not _divider(row["c"], k):
                 found.add((row["r"], k))
-    return found
+    return found if len(found) == 1 else set()
+
+
+def _divider(cells: list[int], k: int) -> bool:
+    """A cell between two blank ones, with ink further left and further right on its row: "a | b", not "eagle|"."""
+    blank = lambda j: not (0 <= j < len(cells)) or not cells[j]  # noqa: E731
+    return blank(k - 1) and blank(k + 1) and any(cells[:k - 1]) and any(cells[k + 2:])
 
 
 def rules(region: dict, said: dict[int, Counter]) -> set[int]:

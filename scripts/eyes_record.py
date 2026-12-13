@@ -39,7 +39,9 @@ PAIRS = (("mousepad", "mousepad-file-menu"), ("mousepad", "mousepad"), ("mousepa
          ("LO", "OC"), ("mousepad-new-tab", "mousepad-quit-dialog"), ("mousepad-quit-dialog", "mousepad-new-tab"),
          # 12-14 (live trial): select all, type the sorted words, save; a new document saved as
          ("live-words", "live-words-selected"), ("live-words-selected", "live-words-typed"),
-         ("live-words-typed", "live-words-saved"), ("live-new-typed", "live-saveas"), ("live-saveas", "live-saveas-typed"))
+         ("live-words-typed", "live-words-saved"), ("live-new-typed", "live-saveas"), ("live-saveas", "live-saveas-typed"),
+         # 12-14 (review): select-all and deselect where no text area is found without the selection
+         ("BX3", "BX4"), ("BX4", "BX3"))
 
 
 def frames() -> dict[str, Path]:

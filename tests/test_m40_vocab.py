@@ -783,6 +783,20 @@ class SightGuessTest(unittest.TestCase):
         self.v.learn_effect(DH[4], at(1.0, 4), "close")
         self.assertEqual(self.v.match(DH[4], at(1.0, 4)), ("", "minimize"), "a window gone neither proves nor not")
 
+    def test_a_guess_her_click_proved_keeps_over_her_sight_s_next_guess(self):
+        """12-14 (review): proved by her click, the word kept the source "vlm", so her sight's next, different
+        guess for a near print (another rank in a dialog's title bar: no look or place fit) replaced it."""
+        self.v.learn("close", DH[2], BASE, source="vlm", shape=XMARK)
+        self.v.learn_effect(DH[2], BASE, "close", shape=XMARK)
+        near = at(0.05)
+        self.assertFalse(self.v.covers(*self.v.find(DH[3], near)[:1], DH[3], LINE, None), "asked about it")
+        self.assertFalse(self.v.learn("gallery", DH[3], near, source="vlm", shape=LINE))
+        self.assertEqual([(w["name"], w["source"], w["tentative"], w.get("proved")) for w in self.v.words],
+                         [("close", "vlm", False, "did")])
+        self.assertTrue(self.v.learn("exit", DH[3], near, source="vlm", shape=XMARK), "a guess that agrees")
+        self.assertEqual([(w["name"], w["tentative"], w.get("proved")) for w in self.v.words],
+                         [("close", False, "did")], "and the proved name stays")
+
     def test_verdict(self):
         from aether.perception.eyes.vocab import verdict
         cases = [("close", "close", "agree"), ("exit", "close", "agree"), ("gallery", "close", "against"),

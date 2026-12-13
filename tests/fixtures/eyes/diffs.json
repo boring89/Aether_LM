@@ -61,6 +61,40 @@
   "same": 0,
   "shift": null
  },
+ "BX3>BX4": {
+  "boxes": [
+   [
+    24,
+    78,
+    590,
+    106,
+    62540
+   ]
+  ],
+  "frac": 0.2443,
+  "held": 0.002,
+  "pane": null,
+  "resized": false,
+  "same": 0.562,
+  "shift": null
+ },
+ "BX4>BX3": {
+  "boxes": [
+   [
+    24,
+    78,
+    590,
+    106,
+    62540
+   ]
+  ],
+  "frac": 0.2443,
+  "held": 0,
+  "pane": null,
+  "resized": false,
+  "same": 0.562,
+  "shift": null
+ },
  "DC1>DC2": {
   "boxes": [
    [

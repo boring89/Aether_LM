@@ -358,6 +358,34 @@ def _home(scene: Scene, area: Box) -> tuple[str | None, bool]:
     return (home.text if home is not None else None), over
 
 
+def _q_tail(text: str, room: int = MAX_QUOTE) -> str:
+    """``_q`` keeping the end of a long text rather than its start (a terminal's newest lines), cut before a whole
+    word when one starts in the first half."""
+    text = " ".join(text.split()).replace('"', "'")
+    if len(text) > room:
+        tail = text[len(text) - (room - 3):]
+        space = tail.find(" ")
+        text = "..." + (tail[space + 1:] if 0 <= space < room // 2 else tail).lstrip()
+    return f'"{text}"'
+
+
+def _scrolled(old: list[str], new: list[str]) -> list[str] | None:
+    """12-14 (review): the lines a full terminal added as it scrolled, or None. Its screen full, a command and its
+    output push lines off its top, so neither end of the text stays and it read `text now: "line 2 output / ..."`
+    (its old scrollback, cut at 90 characters) for `$ echo hello`. Found as the smallest ``s`` for which the old
+    lines after the first ``s`` (two or more of them, its last, the prompt, aside) begin the new text, and the old
+    prompt begins the line in its place (the prompt with the command typed after it); then what follows it came."""
+    for s in range(1, len(old)):
+        n = len(old) - s   # the old lines still in view, its prompt last
+        if n - 1 < 2:
+            return None
+        if n > len(new) or old[s:-1] != new[:n - 1] or not new[n - 1].startswith(old[-1]):
+            continue
+        came = new[n - 1:] if new[n - 1] != old[-1] else new[n:]
+        return came or None
+    return None
+
+
 def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str], set[int], list[Box], list[int]]:
     """12-14 (live trial): what typing did to a text area's text, as one clause per area. Its lines were paired one
     by one, nearest first, so sorted lines read `"hazel" now reads "[nectarl"` (two different lines), a caret read
@@ -365,7 +393,9 @@ def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str]
     reordered lines, each still somewhere, were no change at all. Now the area's lines are compared in order, carets
     taken off: one line replaced is `"a" now reads "b"`; lines only added (a terminal's output) `text added: "..."`;
     only taken away `text removed: "..."`; else `text now: "hazel / nectar / ..."`, cut at its end. With the text the
-    same, a new selection is `all text selected` (or what is), and a caret moved `typing now goes: ...`. Returns (clauses, ids of the things they speak for, the areas, the areas'
+    same, a new selection is `all text selected` (or what is), and a caret moved `typing now goes: ...`. 12-14
+    (review): lines a full terminal scrolled off its top are no rewrite (``_scrolled``), and where typing goes on the
+    last line a long quote keeps its end. Returns (clauses, ids of the things they speak for, the areas, the areas'
     numbers). Only for one document: the area's window keeps its title but for marks (a "*" for unsaved), and no
     menu or other window lies over it (a new tab's empty page, or a menu's items, are not her edits)."""
     clauses: list[str] = []
@@ -373,9 +403,28 @@ def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str]
     areas: list[Box] = []
     numbers: list[int] = []
     olds = [e for e in before.elements if e.extra.get("textarea") and not e.extra.get("behind")]
-    for a in (e for e in after.elements if e.extra.get("textarea") and not e.extra.get("behind")):
+    news = [e for e in after.elements if e.extra.get("textarea") and not e.extra.get("behind")]
+
+    def bare(box: Box) -> Element:   # no text area there: as if one with no selection and no caret were
+        return Element("field", "", (), box, extra={"textarea": True})
+
+    # 12-14 (review): a selection hides the caret, and an area with neither is found only when it looks like a text
+    # view, so select-all or deselect can make the area come or go: with no counterpart it was never said, and its
+    # box explained the highlight away ("nothing changed"). Paired then with no area, as if that one had no
+    # selection; an area that comes or goes with only its caret (a blink) stays unsaid.
+    couples = []
+    for a in news:
         b = max(olds, key=lambda o: iou(o.box, a.box), default=None)
-        if b is None or iou(b.box, a.box) < 0.5 or not any(meet(a.box, x) for x in boxes):
+        if b is None or iou(b.box, a.box) < 0.5:
+            if not a.extra.get("selected"):
+                continue
+            b = bare(a.box)
+        couples.append((b, a))
+    for b in olds:
+        if b.extra.get("selected") and not any(iou(b.box, a.box) >= 0.5 for a in news):
+            couples.append((b, bare(b.box)))
+    for b, a in couples:
+        if not any(meet(a.box, x) for x in boxes):
             continue
         (was_home, was_over), (now_home, now_over) = _home(before, b.box), _home(after, a.box)
         if was_over or now_over or (was_home is None) != (now_home is None) \
@@ -386,6 +435,8 @@ def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str]
         old, new = [_bare(e.text) for e in was], [_bare(e.text) for e in now]
         old, new = [t for t in old if t], [t for t in new if t]
         clause = ""
+        # a terminal's newest text is at its end, where it types: a long quote keeps its end there
+        say = _q_tail if str(a.extra.get("typing") or "").startswith("last line") else _q
         if old != new:
             head = 0
             while head < min(len(old), len(new)) and old[head] == new[head]:
@@ -394,14 +445,17 @@ def text_edits(before: Scene, after: Scene, boxes: list[Box]) -> tuple[list[str]
             while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
                 tail += 1
             gone, came = old[head:len(old) - tail], new[head:len(new) - tail]
+            rolled = _scrolled(old, new) if gone and came and not (len(gone) == 1 and len(came) == 1) else None
             if len(gone) == 1 and len(came) == 1:
                 clause = f"{_q(gone[0])} now reads {_q(came[0])}"
+            elif rolled:
+                clause = "text added: " + _q_tail(" / ".join(rolled), MAX_EDIT)
             elif came and not gone:
-                clause = "text added: " + _q(" / ".join(came), MAX_EDIT)
+                clause = "text added: " + say(" / ".join(came), MAX_EDIT)
             elif gone and not came:
-                clause = "text removed: " + _q(" / ".join(gone), MAX_EDIT)
+                clause = "text removed: " + say(" / ".join(gone), MAX_EDIT)
             else:
-                clause = ("text now: " + _q(" / ".join(new), MAX_EDIT)) if new else "text area now empty"
+                clause = ("text now: " + say(" / ".join(new), MAX_EDIT)) if new else "text area now empty"
         else:
             chosen, had = a.extra.get("selected", ""), b.extra.get("selected", "")
             if chosen and chosen != had:
@@ -426,14 +480,20 @@ def _typed_key(typed: str | None) -> str:
 
 def _holds_typed(text: str, key: str) -> bool:
     """Does a field's text hold what was typed? OCR may misread a letter or two ("/sv/world" for "/srv/world"):
-    a key of five or more characters counts when 85% of it is found in order."""
+    a key of five or more characters counts when 85% of it is found in order within a span of the text two longer
+    than it. 12-14 (review): found anywhere in order, the letters of "hello" were in "the world below" and those of
+    "sword" in "/srv/world/desk/games", so a path field the app refilled was "typed into"."""
     have = _alnum(text)
     if len(key) < 2 or not have:
         return False
     if key in have:
         return True
-    found = sum(m.size for m in SequenceMatcher(None, key, have, autojunk=False).get_matching_blocks())
-    return len(key) >= 5 and found >= 0.85 * len(key)
+    if len(key) < 5:
+        return False
+    span = len(key) + 2
+    found = max(sum(m.size for m in SequenceMatcher(None, key, have[i:i + span], autojunk=False).get_matching_blocks())
+                for i in range(max(1, len(have) - len(key) + 1)))
+    return found >= 0.85 * len(key)
 
 
 def _value(e: Element) -> str:
@@ -622,7 +682,10 @@ def compare(before: Scene | None, after: Scene, boxes: list[Box], diff: dict | N
             parts.append("gone: " + _listed(loose_gone))
         if loose_new:
             parts.append("appeared: " + _listed(loose_new))
-    explained = ([e.box for e in appeared + gone] + [a.box for b, a in pairs if id(a) in told | moved] + edited
+    # 12-14 (review): a text area that came or went explains the pixels in it only when its clause was said (a
+    # selection's highlight was explained away by its box, and select-all read "nothing changed")
+    explained = ([e.box for e in appeared + gone if not e.extra.get("textarea")]
+                 + [a.box for b, a in pairs if id(a) in told | moved] + edited
                  + ([target.box] if target is not None else []))
     for b in boxes:
         if not any(meet(b, e) for e in explained):

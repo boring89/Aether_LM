@@ -44,6 +44,7 @@ AMBIGUOUS_KEYS = ("1", "I", "L", "|", "0", "O")   # a shortcut's keys OCR swaps 
 THIN_KEYS = ("1", "I", "L", "|")
 COLOURFUL = "colourful picture"   # 12-14 (field test): the look-word of a picture in several colours
 SAME_TITLE = 0.8   # 12-14 (live trial): a title bar's OCR this like the capture's focus is that window's title
+TEXT_VIEW = 0.6    # 12-14 (review): a text view with no caret seen fills this share of its window (an editor's 88%)
 
 
 @dataclass
@@ -436,26 +437,38 @@ class _Builder:
         12-14 (live trial): a title had to hold the focus whole, so a misread one was not the focused window, the
         prompt said the title twice (the OCR one and the exact one), and a saved file's change report named the
         window twice. Every title holding the focus whole is focused (as before); else the one title most like it
-        (``SAME_TITLE`` on the text squashed), when no other is as like it."""
+        (``SAME_TITLE`` on the text squashed), when no other is as like it and it differs only by a misread
+        (``_misread``)."""
         if not self.focus:
             return
         scores = [(self._title_score(w["element"].text), w["element"]) for w in self.windows]
         whole = [el for score, el in scores if score >= 1.0]
         if not whole:
             ranked = sorted(scores, key=lambda s: -s[0])
-            if ranked and ranked[0][0] >= SAME_TITLE and (len(ranked) == 1 or ranked[1][0] < ranked[0][0] - 0.05):
+            if ranked and ranked[0][0] >= SAME_TITLE and (len(ranked) == 1 or ranked[1][0] < ranked[0][0] - 0.05) \
+                    and self._misread(ranked[0][1].text):
                 whole = [ranked[0][1]]
         for el in whole:
             el.state = ("focused",)
             if len(whole) == 1:
                 el.text = clean(self.focus)
 
+    def _misread(self, title: str) -> bool:
+        """12-14 (review): a title that differs from the focus only as OCR differs, a character or two (at most a
+        tenth of it) unmatched. A like title alone is not enough: "/srv/world/desk/notes.txt - Mousepad" is 0.8 like
+        "/srv/world/desk/todo.txt - Mousepad", and another window of the same program, its own title unread, was
+        renamed and focused."""
+        squash = lambda s: "".join(s.split()).casefold()  # noqa: E731
+        a, f = squash(title), squash(self.focus)
+        same = sum(m.size for m in SequenceMatcher(None, a, f, autojunk=False).get_matching_blocks())
+        return len(a) + len(f) - 2 * same <= max(2, len(f) // 10)
+
     def _title_score(self, title: str) -> float:
         squash = lambda s: "".join(s.split()).casefold()  # noqa: E731
         a, f = squash(title), squash(self.focus)
         if not a or not f:
             return 0.0
-        if f in a:
+        if f in a and (len(f) >= 3 or f == a):   # 12-14 (review): a focus "x" is in "notes.txt", not its title
             return 1.0
         return SequenceMatcher(None, a, f, autojunk=False).ratio()
 
@@ -1120,7 +1133,9 @@ class _Builder:
         selected, no text area was said at all. A plain area holding selected text is one (its highlight says so);
         so is the focused window's main plain area when it holds only text, set at its top left as a text view's
         lines are, and nothing to click (a dialog's body holds its buttons, a list its items). Said with what is
-        selected, else "caret not seen"; clicked just after its last text (where the caret goes)."""
+        selected, else "caret not seen"; clicked just after its last text (where the caret goes). 12-14 (review):
+        and it fills most of its window (``TEXT_VIEW``), as an editor's does: a dialog's plain list of names, only
+        text, at 44% of its window was a "text area" too, and a read-only pane or list is no place to type."""
         done = [e.box for e in self.elements if e.extra.get("textarea")]
         focused = [w["box"] for w in self.windows if "focused" in w["element"].state]
         plain = [f for f in self.flats if f["w"] >= 150 and f["h"] >= 60 and R.chroma(f["fill"]) <= 30]
@@ -1142,7 +1157,7 @@ class _Builder:
                 window = next((w for w in focused if inside(ab, w, 2)), None)
                 first = min(texts, key=lambda e: (e.box[1], e.box[0]))
                 tall = statistics.median(e.box[3] for e in texts)
-                if window is None or R.area(ab) < 0.3 * R.area(window) \
+                if window is None or R.area(ab) < TEXT_VIEW * R.area(window) \
                         or min(e.box[0] for e in texts) - ab[0] > 12 or first.box[1] - ab[1] > 2 * tall + 4:
                     continue
             last = max(texts, key=lambda e: (R.bottom(e.box), e.box[0]))

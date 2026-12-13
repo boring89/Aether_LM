@@ -29,7 +29,9 @@ DRAWN = ("A", "A2", "B", "B2", "C", "D", "AW", "BW", "M", "F", "N", "G", "G2", "
          # before a slider, a map with no message line, a divider, things in no window, carets, a dense terminal
          "OV", "OC", "OT", "DC1", "DC2", "TH", "CAL", "HUD", "SL", "P1b", "SEP", "LO", "CA", "TD",
          # 12-14 (live trial): a dialog's focused field and a search entry led by a magnifier
-         "FD")
+         "FD",
+         # 12-14 (review): an editor whose text starts low, then all selected; a dialog's plain list; prose
+         "BX3", "BX4", "LS2", "PR")
 # 12-14 (live trial): the G16 frames of the 9B's live trial, levels 3 (sort five words) and 4 (a new document saved as)
 LIVE = ("live-words", "live-words-selected", "live-words-typed", "live-words-saved", "live-new-typed", "live-saveas",
         "live-saveas-typed",
@@ -60,7 +62,8 @@ FOCUS = {"mousepad": "/srv/world/desk/notes.txt - Mousepad", "mousepad-new-tab":
          "live-words-typed": "*/srv/world/desk/words-577.txt - Mousepad",
          "live-words-saved": "/srv/world/desk/words-577.txt - Mousepad",
          "live-new-typed": "*Untitled 1 - Mousepad", "live-saveas": "Save As", "live-saveas-typed": "Save As",
-         "live-saveas-list": "Save As"}
+         "live-saveas-list": "Save As", "BX3": "notes.txt - Editor", "BX4": "notes.txt - Editor",
+         "LS2": "Choose Font", "PR": "tale.txt - Editor"}
 
 
 def change(a: str, b: str, focus: bool = False):
@@ -966,6 +969,29 @@ class MonoTest(unittest.TestCase):
         stem = [24, 0, 1, 20, 0, 15]     # its neighbours reach its top: a letter's stem, kept
         self.assertEqual(mono.rows(region, [], [stem])[0]["t"], "ee|")
 
+    def test_a_pipe_or_a_wall_is_no_caret(self):
+        """12-14 (review): in a font whose "|" reaches below the baseline it passed the caret test, and its cell was
+        blanked: "cat notes.txt | sort | uniq" read "cat notes.txt   sort   uniq". A stroke between two words is a
+        divider; two or more strokes in a region are pipes or walls; one caret at a line's end is still blank."""
+        from aether.perception.eyes import mono
+        a, bar = _glyph(1, [("a", 0.9)]), _glyph(2, [("|", 0.95)], b=(4, 3, 1, 16))
+        dot = _glyph(3, [(".", 0.9)], b=(4, 13, 2, 2))
+
+        def stroke(col):   # reaching above and below the letters beside it
+            return [col * 10 + 4, 3, 1, 16, 5, 15]
+
+        def read(cells, words, strokes):
+            return mono.rows(_region([cells], [a, bar, dot]), [{"words": words}], strokes)[0]["t"]
+
+        pipes = [1, 1, 0, 2, 0, 1, 1, 0, 2, 0, 1, 1]
+        words = [_word("aa", 0), _word("|", 3), _word("aa", 5), _word("|", 8), _word("aa", 10)]
+        self.assertEqual(read(pipes, words, [stroke(3), stroke(8)]), "aa | aa | aa")
+        self.assertEqual(read(pipes[:7], words[:3], [stroke(3)]), "aa | aa", "one pipe alone: still a divider")
+        self.assertEqual(read([2, 3, 3, 2], [], [stroke(0), stroke(3)]), "|..|", "two walls")
+        caret = pipes[:7] + [2]
+        self.assertEqual(read(caret, words[:3] + [_word("|", 7)], [stroke(3), stroke(7)]), "aa | aa",
+                         "a caret at the line's end, beside a pipe: the caret only is blank")
+
     def test_map_rows_get_columns_for_their_rarer_glyphs(self):
         from aether.perception.eyes import mono
         wall, floor, me = _glyph(1, [("|", 0.95)]), _glyph(2, [(".", 0.9)], b=(4, 13, 2, 2)), _glyph(3, [("@", 0.9)])
@@ -1351,6 +1377,15 @@ class LiveTrialTest(unittest.TestCase):
         for region in raw("live-words")["mono"] + raw("live-new-typed")["mono"]:
             self.assertFalse([row for row in region["rows"] if row["c"][0]], "no cell holds the frame")
 
+    def test_a_caret_right_of_a_page_of_prose_is_still_seen(self):
+        """12-14 (review): the helper sent the first 40 strokes it met, left to right, and twenty lines of prose filled
+        them with letters' stems before the caret at x=720 was reached: no text area. The caret-shaped come first."""
+        r = raw("PR")
+        self.assertLessEqual(len(r["strokes"]), 40)
+        self.assertIn([720, 44, 1, 19, -1, -1], r["strokes"])
+        area = [e for e in live("PR").elements if e.extra.get("textarea")]
+        self.assertEqual([e.extra["typing"] for e in area], ['first line, after "The little boat left the ha..."'])
+
     def test_a_caret_in_a_monospaced_row_is_blank_and_still_a_caret(self):
         """The caret right after "eagle" stands in a cell of its own: blank in the row, found by the caret rule."""
         data = raw("live-new-typed")
@@ -1378,6 +1413,9 @@ class LiveTrialTest(unittest.TestCase):
             self.assertNotIn("caret not seen", render(build_scene(raw(name), FOCUS.get(name, ""))), name)
         for name in ("live-saveas", "live-saveas-typed"):
             self.assertFalse([e for e in live(name).elements if e.extra.get("textarea")], name)
+        # 12-14 (review): a dialog's plain list of names, only text, at its top left, 44% of its window: no text area
+        self.assertFalse([e for e in live("LS2").elements if e.extra.get("textarea")])
+        self.assertEqual(texts(live("LS2"), "text")[0], "Cantarell")
 
     def test_selected_text_is_said_on_its_text_area(self):
         """Was `#4 region white (middle)`, `#11 region blue (top)` and, in the trial, `new window "lamber amber"`:
@@ -1420,6 +1458,14 @@ class LiveTrialTest(unittest.TestCase):
         s = build_scene(raw("LO"), "Terminal")              # none like it: none focused, titles kept
         self.assertEqual(sorted((w.text, w.state) for w in kinds(s, "window")),
                          [("Calculator", ()), ("notes.txt - Editor", ())])
+        # 12-14 (review): like is not enough: another file of the same program (its own title unread) is no misread
+        for focus in ("/srv/world/desk/todo.txt - Mousepad", "x"):
+            s = build_scene(raw("mousepad"), focus)
+            self.assertEqual([(w.text, w.state) for w in kinds(s, "window")],
+                             [("/srv/world/desk/notes.txt - Mousepad", ())], focus)
+        s = build_scene(raw("live-words"), "/srv/world/desk/words-123.txt - Mousepad")
+        self.assertEqual([w.state for w in kinds(s, "window")], [()])
+        self.assertIn("words-577", kinds(s, "window")[0].text)
 
     def test_an_edit_is_said_whole_and_a_title_once(self):
         """Was `"hazel" now reads "[nectarl"; gone: whi...` and `window now "*/sv/world/..."` then `window
@@ -1432,6 +1478,16 @@ class LiveTrialTest(unittest.TestCase):
                          'window now "/srv/world/desk/words-577.txt - Mousepad"')
         self.assertTrue(change("live-new-typed", "live-saveas", focus=True).summary.startswith(
             'new window "Save As": field "Name:" (focused, empty)'))
+
+    def test_a_selection_whose_area_comes_or_goes_is_said(self):
+        """12-14 (review): with its caret off, BX3's text (two blank lines down) is no text area; all selected, it
+        is one. The area had no counterpart, so nothing was said, and its box explained the highlight away:
+        "nothing changed" for a select-all that worked, and for the way back. live-words too, with no focus."""
+        self.assertFalse([e for e in live("BX3").elements if e.extra.get("textarea")])
+        self.assertEqual(change("BX3", "BX4", focus=True).summary, "all text selected")
+        self.assertEqual(change("BX4", "BX3", focus=True).summary, "text no longer selected")
+        self.assertEqual(change("live-words", "live-words-selected").summary, "all text selected")
+        self.assertEqual(change("live-words", "live-words-selected", focus=True).summary, "all text selected")
 
     def test_edits_by_kind(self):
         """One line replaced, lines added (a terminal's output), lines taken away; carets read into a line are no
@@ -1455,6 +1511,32 @@ class LiveTrialTest(unittest.TestCase):
         self.assertEqual(said(["one"], ["one", "two"], "a.txt", "*a.txt"),
                          'text added: "two"; window now "*a.txt"')
         self.assertNotIn("text", said(["one"], ["two"], "a.txt", "b.txt"))
+        # 12-14 (review): a full terminal scrolls: what it added is said, not its old lines from the top
+        old = [f"l{k}" for k in range(11)] + ["$"]   # twelve lines: the area full
+        self.assertEqual(said(old, old[2:-1] + ["$ echo hi", "hi", "$"]), 'text added: "$ echo hi / hi / $"')
+        self.assertEqual(said(old, old[3:] + ["a", "b", "c"]), 'text added: "a / b / c"')
+        self.assertEqual(said(["hazel", "timber", "noble", "nectar", "yogurt"],
+                              ["hazel", "nectar", "noble", "timber", "yogurt"]),
+                         'text now: "hazel / nectar / noble / timber / yogurt"', "a sort is no scroll")
+        long = [f"a longer line of output, number {k}" for k in range(6)]
+        tail = said(old, old[7:-1] + ["$ ls"] + long + ["$"])
+        self.assertTrue(tail.startswith('text added: "...') and tail.endswith('number 5 / $"'), tail)
+
+    def test_the_end_of_a_long_edit_is_kept_where_typing_goes_on_the_last_line(self):
+        from aether.perception.eyes.change import _q_tail
+        self.assertEqual(_q_tail("short"), '"short"')
+        said = _q_tail(" / ".join(f"word{k}" for k in range(30)), 40)
+        self.assertTrue(said.startswith('"...') and said.endswith('word29"') and len(said) <= 42, said)
+
+    def test_a_field_holds_what_was_typed_only_in_one_place(self):
+        """12-14 (review): the typed letters found anywhere in order were enough ("hello" in "the world below")."""
+        from aether.perception.eyes.change import _alnum, _holds_typed
+        path = _alnum("/srv/world/desk/eagle-328.txt")
+        self.assertTrue(_holds_typed("/sv/world/desk/eagle-328.txt", path), "one letter misread")
+        self.assertTrue(_holds_typed("notes.txt", "notes"), "whole")
+        self.assertFalse(_holds_typed("the world below", "hello"))
+        self.assertFalse(_holds_typed("/srv/world/desk/games", "sword"))
+        self.assertFalse(_holds_typed("Documents", "dents"))
 
     def test_a_bar_s_picture_is_its_slot_s_button_not_a_toggle(self):
         """Was `#9 toggle "srv" (off)` (and she set out to "turn on the srv share"): the path bar's root button draws
