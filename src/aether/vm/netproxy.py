@@ -501,6 +501,29 @@ def _openssl(binary: str, args: list, conf: Path) -> None:
         raise Refuse("MINT", f"openssl {args[0]} failed: {done.stderr.decode('ascii', 'replace')[-300:]}")
 
 
+BACKDATE = 3600   # seconds: a guest clock a little behind the G16's must not see a fresh certificate as "not yet valid"
+_NOT_BEFORE: dict = {}
+
+
+def validity_args(binary: str, days: int) -> list:
+    """``-not_before`` an hour back and ``-not_after`` ``days`` ahead where the openssl CLI has them (OpenSSL 3.4+,
+    the G16's 3.5); else ``-days`` alone (LibreSSL, older OpenSSL: the certificate starts now). 12-14 (live test):
+    the freshly booted guest's clock was 1.4 s behind the G16's, and every certificate minted at its first
+    CONNECT was refused as "not yet valid"."""
+    if binary not in _NOT_BEFORE:
+        try:
+            done = subprocess.run([binary, "x509", "-help"], stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=30, env={"PATH": "/usr/bin:/bin"})
+            _NOT_BEFORE[binary] = b"-not_before" in done.stdout + done.stderr
+        except (OSError, subprocess.SubprocessError):
+            _NOT_BEFORE[binary] = False
+    if not _NOT_BEFORE[binary]:
+        return ["-days", str(days)]
+    now = time.time()
+    stamp = lambda t: time.strftime("%Y%m%d%H%M%SZ", time.gmtime(t))   # noqa: E731
+    return ["-not_before", stamp(now - BACKDATE), "-not_after", stamp(now + days * 86400)]
+
+
 def _mask(net: str) -> str:
     network = ipaddress.ip_network(net)
     return f"{network.network_address}/{network.netmask}"
@@ -591,7 +614,8 @@ class CertStore:
             conf = Path(tmp) / "ca.cnf"
             conf.write_text(ca_config(hostnames))
             out = Path(tmp) / "ca.crt"
-            _openssl(self.openssl, ["req", "-x509", "-new", "-key", str(self.ca_key), "-sha256", "-days", "730",
+            _openssl(self.openssl, ["req", "-x509", "-new", "-key", str(self.ca_key), "-sha256",
+                                    *validity_args(self.openssl, 730),
                                     "-config", str(conf), "-extensions", "v3_ca", "-out", str(out)], conf)
             os.chmod(out, 0o644)
             os.replace(out, self.ca_crt)
@@ -689,8 +713,9 @@ class CertStore:
             _openssl(self.openssl, ["req", "-new", "-key", str(self.leaf_key), "-subj", f"/CN={host}",
                                     "-config", str(conf), "-out", str(csr)], conf)
             _openssl(self.openssl, ["x509", "-req", "-in", str(csr), "-CA", str(self.ca_crt), "-CAkey",
-                                    str(self.ca_key), "-set_serial", str(secrets.randbits(127) | 1), "-days",
-                                    str(self.days), "-sha256", "-extfile", str(ext), "-extensions", "leaf",
+                                    str(self.ca_key), "-set_serial", str(secrets.randbits(127) | 1),
+                                    *validity_args(self.openssl, self.days), "-sha256", "-extfile", str(ext),
+                                    "-extensions", "leaf",
                                     "-out", str(out)], conf)
             os.chmod(out, 0o644)
             os.replace(out, path)

@@ -1077,9 +1077,9 @@ class CertificateTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def test_minting_with_each_openssl(self):
-        for binary in OPENSSLS:
+        for i, binary in enumerate(OPENSSLS):   # 12-14: a folder each (both live in a "bin")
             with self.subTest(openssl=binary):
-                store = np.CertStore(self.tmp / Path(binary).parent.name, binary)
+                store = np.CertStore(self.tmp / f"openssl{i}", binary)
                 sha = store.init_ca(hostnames=("g16",))
                 self.assertRegex(sha, r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
                 self.assertEqual(store.init_ca(), sha)   # idempotent: the CA is kept
@@ -1102,6 +1102,28 @@ class CertificateTest(unittest.TestCase):
                 self.assertFalse(handshake(store.path("printer.lan"), store.leaf_key, store.ca_crt, "printer.lan"))
                 with self.assertRaises(np.Refuse):
                     store.mint("a.com -x", store.path("x"))
+
+    def test_certificates_start_an_hour_back_where_openssl_can(self):
+        # 12-14 (live test): the fresh guest's clock was 1.4 s behind the G16's: "certificate is not yet valid"
+        import ssl as ssl_module
+        for i, binary in enumerate(OPENSSLS):
+            with self.subTest(openssl=binary):
+                store = np.CertStore(self.tmp / f"openssl{i}", binary)
+                store.init_ca()
+                store.context(HOST)
+                can = np.validity_args(binary, 30)[0] == "-not_before"
+                for path in (store.ca_crt, store.path(HOST)):
+                    dates = subprocess.run([binary, "x509", "-in", str(path), "-noout", "-startdate", "-enddate"],
+                                           capture_output=True, text=True, check=True).stdout
+                    start = ssl_module.cert_time_to_seconds(dates.split("notBefore=")[1].split("\n")[0].strip())
+                    end = ssl_module.cert_time_to_seconds(dates.split("notAfter=")[1].split("\n")[0].strip())
+                    if can:
+                        self.assertLess(start, time.time() - np.BACKDATE + 120)
+                    else:
+                        self.assertGreater(start, time.time() - 120)
+                    self.assertGreater(end, time.time() + 29 * 86400)
+                self.assertTrue(handshake(store.path(HOST), store.leaf_key, store.ca_crt, HOST))
+        self.assertEqual(np.validity_args("/nonexistent/openssl", 30), ["-days", "30"])
 
     def test_the_cache(self):
         store = np.CertStore(self.tmp, OPENSSL, cache_max=3, mint_rate=100.0)
