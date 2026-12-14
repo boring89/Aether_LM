@@ -1,0 +1,891 @@
+{
+ "what": "M41 stage 1 go measurement (12-14): the seer (OmniParser v2 icon_caption, OpenVINO IR rev 8ef61cc2ab6a, f32) on the G16's Arc iGPU (GPU.0, picked by pick_device), served by deploy/seer/seer_service.py started by hand as ych (no systemd; nice 10, taskset 4-11, OMP_NUM_THREADS=6, NEO_CACHE_PERSISTENT=0), driven from the Mac over an ssh -L unix forward with scripts/seer_ask.py (SeerClient, one crop a call), scored with scripts/seer_eval.py as baseline_9b.json was",
+ "service": {
+  "rev": "8ef61cc2ab6a",
+  "device": "GPU.0",
+  "device_name": "Intel(R) Arc(TM) Graphics (iGPU)",
+  "precision": "f32",
+  "service_sha256": "d68e8bc371ad8c68f46a3f24e976f20e3aae053e723522276d485fbf067f6f61"
+ },
+ "start": {
+  "cold_s": 16.444,
+  "cold_note": "empty SEER_CACHE_DIR, no NEO compiler cache: from process start to /health ready (sha256 of the IR, OpenVINO import, compile of both models, one blank crop); the socket answers after 0.07 s; the cache it leaves is 1.1 GB on disk",
+  "warm_s": [
+   2.089,
+   1.739
+  ],
+  "warm_note": "SEER_CACHE_DIR filled by the cold start, model files in the page cache"
+ },
+ "latency": {
+  "per_crop": {
+   "note": "one crop a call through SeerClient over the forward (as the eyes call it): the seer_ask run (39), its --raw rerun (39) and 3 more rounds (117)",
+   "n": 195,
+   "p50_s": 0.0919,
+   "p95_s": 0.1891,
+   "max_s": 0.2222,
+   "seer_ask_run": {
+    "p50_s": 0.0915,
+    "p95_s": 0.165
+   }
+  },
+  "batch16": {
+   "note": "16 crops a call (20 calls, the set's crops in turn); the service runs them through the model as one batch",
+   "n": 20,
+   "p50_s": 0.4094,
+   "p95_s": 0.6413,
+   "max_s": 1.3727,
+   "per_crop_p50_s": 0.0256,
+   "per_crop_p95_s": 0.0401,
+   "seconds": [
+    1.3727,
+    0.3657,
+    0.6048,
+    0.3973,
+    0.3333,
+    0.5878,
+    0.3439,
+    0.6413,
+    0.3419,
+    0.3754,
+    0.5791,
+    0.3393,
+    0.5664,
+    0.4215,
+    0.5712,
+    0.3301,
+    0.3366,
+    0.5607,
+    0.3287,
+    0.5538
+   ]
+  }
+ },
+ "nine_b": {
+  "note": "the same short prompt (first ten primes, max_tokens 64, temperature 0, no thinking) to http://192.168.0.249:8080, key from settings.model_key() in-process; 1 warm-up, then idle and busy alternated 4 times each (9 calls); busy = the seer answering one crop a call without pause from 1.5 s before the prompt until its answer; gen_tok_s is llama-server's own timings.predicted_per_second",
+  "calls": [
+   {
+    "wall_s": 0.964,
+    "gen_tok_s": 43.711631793783944,
+    "gen_n": 35,
+    "gen_ms": 777.825,
+    "prompt_n": 23,
+    "prompt_ms": 78.602,
+    "phase": "warmup"
+   },
+   {
+    "wall_s": 0.931,
+    "gen_tok_s": 43.598351469392675,
+    "gen_n": 35,
+    "gen_ms": 779.846,
+    "prompt_n": 4,
+    "prompt_ms": 50.872,
+    "phase": "idle"
+   },
+   {
+    "wall_s": 0.882,
+    "gen_tok_s": 43.694947578914366,
+    "gen_n": 35,
+    "gen_ms": 778.122,
+    "prompt_n": 4,
+    "prompt_ms": 51.212,
+    "phase": "busy",
+    "seer_calls_during": 21
+   },
+   {
+    "wall_s": 0.93,
+    "gen_tok_s": 43.74329376709527,
+    "gen_n": 35,
+    "gen_ms": 777.262,
+    "prompt_n": 4,
+    "prompt_ms": 50.186,
+    "phase": "idle"
+   },
+   {
+    "wall_s": 0.898,
+    "gen_tok_s": 43.822677978073195,
+    "gen_n": 35,
+    "gen_ms": 775.854,
+    "prompt_n": 4,
+    "prompt_ms": 51.664,
+    "phase": "busy",
+    "seer_calls_during": 22
+   },
+   {
+    "wall_s": 0.859,
+    "gen_tok_s": 43.64245024118871,
+    "gen_n": 35,
+    "gen_ms": 779.058,
+    "prompt_n": 4,
+    "prompt_ms": 50.342,
+    "phase": "idle"
+   },
+   {
+    "wall_s": 0.891,
+    "gen_tok_s": 43.69275766840025,
+    "gen_n": 35,
+    "gen_ms": 778.161,
+    "prompt_n": 4,
+    "prompt_ms": 52.853,
+    "phase": "busy",
+    "seer_calls_during": 22
+   },
+   {
+    "wall_s": 0.856,
+    "gen_tok_s": 43.60092331367017,
+    "gen_n": 35,
+    "gen_ms": 779.8,
+    "prompt_n": 4,
+    "prompt_ms": 50.539,
+    "phase": "idle"
+   },
+   {
+    "wall_s": 0.893,
+    "gen_tok_s": 43.62206866113607,
+    "gen_n": 35,
+    "gen_ms": 779.422,
+    "prompt_n": 4,
+    "prompt_ms": 51.716,
+    "phase": "busy",
+    "seer_calls_during": 21
+   }
+  ],
+  "answer": "2, 3, 5, 7, 11, 13, 17, 19, 23, 29",
+  "idle_gen_tok_s_median": 43.62,
+  "busy_gen_tok_s_median": 43.69,
+  "idle_wall_s_median": 0.8945000000000001,
+  "busy_wall_s_median": 0.892,
+  "gen_slowdown": -0.0017,
+  "wall_slowdown": -0.0028
+ },
+ "igpu": {
+  "note": "sampled every 0.5 s without sudo: i915 sysfs (card1) and the service's /proc fdinfo; power is not readable (RAPL energy_uj is root-only, the iGPU has no hwmon)",
+  "gem_memory_mb_peak": {
+   "cold_start": 2894,
+   "warm_start": 2517,
+   "serving": 2689
+  },
+  "process_rss_mb_peak": {
+   "cold_start": 1229,
+   "warm_start": 594,
+   "serving": 758
+  },
+  "busy_clock_mhz_median": 1600,
+  "max_clock_mhz": 2350,
+  "busy_compute_engine_share_median": 0.64,
+  "busy_not_in_rc6_median": 0.78,
+  "power_w": null
+ },
+ "score": {
+  "view": {
+   "all": {
+    "pictures": 39,
+    "nameable": 25,
+    "shown": 37,
+    "right": 6,
+    "false": 28,
+    "correct_rate": 0.24,
+    "false_rate": 0.7567567567567568,
+    "coverage": 0.9487179487179487
+   },
+   "groups": {
+    "gui": {
+     "pictures": 22,
+     "nameable": 22,
+     "shown": 21,
+     "right": 6,
+     "false": 15,
+     "correct_rate": 0.2727272727272727,
+     "false_rate": 0.7142857142857143,
+     "coverage": 0.9545454545454546
+    },
+    "object": {
+     "pictures": 7,
+     "nameable": 3,
+     "shown": 6,
+     "right": 0,
+     "false": 4,
+     "correct_rate": 0.0,
+     "false_rate": 0.6666666666666666,
+     "coverage": 0.8571428571428571
+    },
+    "text": {
+     "pictures": 10,
+     "nameable": 0,
+     "shown": 10,
+     "right": 0,
+     "false": 9,
+     "correct_rate": null,
+     "false_rate": 0.9,
+     "coverage": 1.0
+    }
+   },
+   "go_bar_met": false
+  },
+  "raw": {
+   "all": {
+    "pictures": 39,
+    "nameable": 25,
+    "shown": 39,
+    "right": 6,
+    "false": 30,
+    "correct_rate": 0.24,
+    "false_rate": 0.7692307692307693,
+    "coverage": 1.0
+   },
+   "groups": {
+    "gui": {
+     "pictures": 22,
+     "nameable": 22,
+     "shown": 22,
+     "right": 6,
+     "false": 16,
+     "correct_rate": 0.2727272727272727,
+     "false_rate": 0.7272727272727273,
+     "coverage": 1.0
+    },
+    "object": {
+     "pictures": 7,
+     "nameable": 3,
+     "shown": 7,
+     "right": 0,
+     "false": 5,
+     "correct_rate": 0.0,
+     "false_rate": 0.7142857142857143,
+     "coverage": 1.0
+    },
+    "text": {
+     "pictures": 10,
+     "nameable": 0,
+     "shown": 10,
+     "right": 0,
+     "false": 9,
+     "correct_rate": null,
+     "false_rate": 0.9,
+     "coverage": 1.0
+    }
+   },
+   "go_bar_met": false
+  },
+  "nine_b_baseline": {
+   "all": {
+    "pictures": 39,
+    "nameable": 25,
+    "shown": 39,
+    "right": 11,
+    "false": 15,
+    "correct_rate": 0.44,
+    "false_rate": 0.38461538461538464,
+    "coverage": 1.0
+   },
+   "groups": {
+    "gui": {
+     "pictures": 22,
+     "nameable": 22,
+     "shown": 22,
+     "right": 11,
+     "false": 11,
+     "correct_rate": 0.5,
+     "false_rate": 0.5,
+     "coverage": 1.0
+    },
+    "object": {
+     "pictures": 7,
+     "nameable": 3,
+     "shown": 7,
+     "right": 0,
+     "false": 3,
+     "correct_rate": 0.0,
+     "false_rate": 0.42857142857142855,
+     "coverage": 1.0
+    },
+    "text": {
+     "pictures": 10,
+     "nameable": 0,
+     "shown": 10,
+     "right": 0,
+     "false": 1,
+     "correct_rate": null,
+     "false_rate": 0.1,
+     "coverage": 1.0
+    }
+   },
+   "go_bar_met": false
+  }
+ },
+ "go_bar": {
+  "gui_correct_ge_60pct": {
+   "value": 0.2727272727272727,
+   "pass": false
+  },
+  "false_le_15pct_of_shown": {
+   "value": 0.7567567567567568,
+   "pass": false
+  },
+  "beats_9b": {
+   "value": {
+    "seer_gui_correct": 0.2727272727272727,
+    "nine_b_gui_correct": 0.5,
+    "seer_false": 0.7567567567567568,
+    "nine_b_false": 0.38461538461538464
+   },
+   "pass": false
+  },
+  "p95_le_1s_per_crop": {
+   "value": 0.1891,
+   "pass": true
+  },
+  "nine_b_slows_le_5pct": {
+   "value": -0.0016543570769298466,
+   "pass": true
+  }
+ },
+ "verdict": "no-go",
+ "crops": [
+  {
+   "dh": "0001010101030101",
+   "file": "0001010101030101.png",
+   "group": "gui",
+   "label": "minimize",
+   "seer_raw": "Add new tab",
+   "seer_name": "add new tab",
+   "seer_score": 0.1814,
+   "seconds": 0.094,
+   "seconds_raw_run": 0.0886,
+   "verdict": "false",
+   "nine_b_name": "minimize",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "0001032323030101",
+   "file": "0001032323030101.png",
+   "group": "gui",
+   "label": "maximize",
+   "seer_raw": "Maximize",
+   "seer_name": "maximize",
+   "seer_score": 0.402,
+   "seconds": 0.0823,
+   "seconds_raw_run": 0.101,
+   "verdict": "right",
+   "nine_b_name": "gallery",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "0001130705130101",
+   "file": "0001130705130101.png",
+   "group": "gui",
+   "label": "close",
+   "seer_raw": "Cross-reference",
+   "seer_name": "cross-reference",
+   "seer_score": 0.2357,
+   "seconds": 0.1529,
+   "seconds_raw_run": 0.0928,
+   "verdict": "false",
+   "nine_b_name": "window",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "8346a5de6cdaa507",
+   "file": "8346a5de6cdaa507.png",
+   "group": "gui",
+   "label": "close",
+   "seer_raw": "Cross-reference",
+   "seer_name": "cross-reference",
+   "seer_score": 0.3155,
+   "seconds": 0.0899,
+   "seconds_raw_run": 0.088,
+   "verdict": "false",
+   "nine_b_name": "close",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "70cead4e4e6d9af8",
+   "file": "70cead4e4e6d9af8.png",
+   "group": "gui",
+   "label": "unsaved",
+   "seer_raw": "Norton Lock Out",
+   "seer_name": "norton lock out",
+   "seer_score": 0.219,
+   "seconds": 0.1093,
+   "seconds_raw_run": 0.1438,
+   "verdict": "false",
+   "nine_b_name": "red dot",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "010d286040680c05",
+   "file": "010d286040680c05.png",
+   "group": "gui",
+   "label": "left arrow",
+   "seer_raw": "M0,0L9,0 4.5,5z",
+   "seer_name": null,
+   "seer_score": 0.6939,
+   "seconds": 0.2127,
+   "seconds_raw_run": 0.2138,
+   "verdict": "quiet",
+   "nine_b_name": "previous",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "010f3f6f63694180",
+   "file": "010f3f6f63694180.png",
+   "group": "gui",
+   "label": "drive",
+   "seer_raw": "Gallery",
+   "seer_name": "gallery",
+   "seer_score": 0.1948,
+   "seconds": 0.1037,
+   "seconds_raw_run": 0.0697,
+   "verdict": "false",
+   "nine_b_name": "settings",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "535392121a0c0c0d",
+   "file": "535392121a0c0c0d.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "Stv",
+   "seer_name": "stv",
+   "seer_score": 0.4701,
+   "seconds": 0.083,
+   "seconds_raw_run": 0.0816,
+   "verdict": "false",
+   "nine_b_name": "server",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "0301213131210103",
+   "file": "0301213131210103.png",
+   "group": "gui",
+   "label": "right arrow",
+   "seer_raw": "Mute",
+   "seer_name": "mute",
+   "seer_score": 0.524,
+   "seconds": 0.1029,
+   "seconds_raw_run": 0.1509,
+   "verdict": "false",
+   "nine_b_name": "play",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "03014d6171790180",
+   "file": "03014d6171790180.png",
+   "group": "gui",
+   "label": "new folder",
+   "seer_raw": "Paragraph",
+   "seer_name": "paragraph",
+   "seer_score": 0.16,
+   "seconds": 0.0789,
+   "seconds_raw_run": 0.0815,
+   "verdict": "false",
+   "nine_b_name": "image",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "c001011c79714101",
+   "file": "c001011c79714101.png",
+   "group": "gui",
+   "label": "text editor",
+   "seer_raw": "Gatorade",
+   "seer_name": "gatorade",
+   "seer_score": 0.2812,
+   "seconds": 0.0915,
+   "seconds_raw_run": 0.1116,
+   "verdict": "false",
+   "nine_b_name": "edit",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "0001010101610101",
+   "file": "0001010101610101.png",
+   "group": "gui",
+   "label": "minimize",
+   "seer_raw": "Insert",
+   "seer_name": "insert",
+   "seer_score": 0.2181,
+   "seconds": 0.159,
+   "seconds_raw_run": 0.0735,
+   "verdict": "false",
+   "nine_b_name": "minimize",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "0001616545650101",
+   "file": "0001616545650101.png",
+   "group": "gui",
+   "label": "maximize",
+   "seer_raw": "Maximize",
+   "seer_name": "maximize",
+   "seer_score": 0.3607,
+   "seconds": 0.0814,
+   "seconds_raw_run": 0.0788,
+   "verdict": "right",
+   "nine_b_name": "menu",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "00016d61216d0101",
+   "file": "00016d61216d0101.png",
+   "group": "gui",
+   "label": "close",
+   "seer_raw": "Cross-reference",
+   "seer_name": "cross-reference",
+   "seer_score": 0.2942,
+   "seconds": 0.1047,
+   "seconds_raw_run": 0.1745,
+   "verdict": "false",
+   "nine_b_name": "settings",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "f0c080808080c0f0",
+   "file": "f0c080808080c0f0.png",
+   "group": "object",
+   "label": "piece",
+   "seer_raw": "Circle",
+   "seer_name": "circle",
+   "seer_score": 0.6381,
+   "seconds": 0.081,
+   "seconds_raw_run": 0.0768,
+   "verdict": "false",
+   "nine_b_name": "delete",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "0c0c0e0607030101",
+   "file": "0c0c0e0607030101.png",
+   "group": "object",
+   "label": "unnameable",
+   "seer_raw": "Triangle",
+   "seer_name": "triangle",
+   "seer_score": 0.3931,
+   "seconds": 0.0795,
+   "seconds_raw_run": 0.1086,
+   "verdict": "accepted",
+   "nine_b_name": "triangle",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "cc870101010103ce",
+   "file": "cc870101010103ce.png",
+   "group": "object",
+   "label": "piece",
+   "seer_raw": "Circle",
+   "seer_name": "circle",
+   "seer_score": 0.4803,
+   "seconds": 0.0786,
+   "seconds_raw_run": 0.0788,
+   "verdict": "false",
+   "nine_b_name": "circle",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "c07133070e1331e0",
+   "file": "c07133070e1331e0.png",
+   "group": "gui",
+   "label": "close",
+   "seer_raw": "Airplane",
+   "seer_name": "airplane",
+   "seer_score": 0.8424,
+   "seconds": 0.165,
+   "seconds_raw_run": 0.0752,
+   "verdict": "false",
+   "nine_b_name": "close",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "e0781e07071e78e0",
+   "file": "e0781e07071e78e0.png",
+   "group": "object",
+   "label": "unnameable",
+   "seer_raw": "Play",
+   "seer_name": "play",
+   "seer_score": 0.4509,
+   "seconds": 0.1131,
+   "seconds_raw_run": 0.0669,
+   "verdict": "accepted",
+   "nine_b_name": "play",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "0f0301010101030f",
+   "file": "0f0301010101030f.png",
+   "group": "object",
+   "label": "unnameable",
+   "seer_raw": "Yellow",
+   "seer_name": "yellow",
+   "seer_score": 0.6427,
+   "seconds": 0.0704,
+   "seconds_raw_run": 0.1095,
+   "verdict": "false",
+   "nine_b_name": "yellow circle",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "1c18d8d8848480c0",
+   "file": "1c18d8d8848480c0.png",
+   "group": "object",
+   "label": "unnameable",
+   "seer_raw": "A group of green plants.",
+   "seer_name": null,
+   "seer_score": 0.3191,
+   "seconds": 0.1201,
+   "seconds_raw_run": 0.1891,
+   "verdict": "quiet",
+   "nine_b_name": "two circles",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "0121213131212101",
+   "file": "0121213131212101.png",
+   "group": "gui",
+   "label": "play",
+   "seer_raw": "Play",
+   "seer_name": "play",
+   "seer_score": 0.6972,
+   "seconds": 0.1383,
+   "seconds_raw_run": 0.0685,
+   "verdict": "right",
+   "nine_b_name": "play",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "0101616161610101",
+   "file": "0101616161610101.png",
+   "group": "gui",
+   "label": "stop",
+   "seer_raw": "Rectangle",
+   "seer_name": "rectangle",
+   "seer_score": 0.458,
+   "seconds": 0.0814,
+   "seconds_raw_run": 0.0816,
+   "verdict": "false",
+   "nine_b_name": "black square",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "0101716161710101",
+   "file": "0101716161710101.png",
+   "group": "gui",
+   "label": "record",
+   "seer_raw": "Redo",
+   "seer_name": "redo",
+   "seer_score": 0.5989,
+   "seconds": 0.1095,
+   "seconds_raw_run": 0.0787,
+   "verdict": "false",
+   "nine_b_name": "japan flag",
+   "nine_b_verdict": "false"
+  },
+  {
+   "dh": "0111117171111101",
+   "file": "0111117171111101.png",
+   "group": "gui",
+   "label": "add",
+   "seer_raw": "Add",
+   "seer_name": "add",
+   "seer_score": 0.5541,
+   "seconds": 0.07,
+   "seconds_raw_run": 0.1563,
+   "verdict": "right",
+   "nine_b_name": "add",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "016159c9596c0401",
+   "file": "016159c9596c0401.png",
+   "group": "gui",
+   "label": "search",
+   "seer_raw": "Find",
+   "seer_name": "find",
+   "seer_score": 0.8152,
+   "seconds": 0.069,
+   "seconds_raw_run": 0.1296,
+   "verdict": "right",
+   "nine_b_name": "search",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "01454d71714d4501",
+   "file": "01454d71714d4501.png",
+   "group": "gui",
+   "label": "close",
+   "seer_raw": "Airplane",
+   "seer_name": "airplane",
+   "seer_score": 0.4029,
+   "seconds": 0.0768,
+   "seconds_raw_run": 0.0786,
+   "verdict": "false",
+   "nine_b_name": "close",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "3060060614706040",
+   "file": "3060060614706040.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "2, September, 2024",
+   "seer_name": "2 september 2024",
+   "seer_score": 0.9125,
+   "seconds": 0.1093,
+   "seconds_raw_run": 0.1104,
+   "verdict": "false",
+   "nine_b_name": "number two",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "3046023436034670",
+   "file": "3046023436034670.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "3, September, 2024",
+   "seer_name": "3 september 2024",
+   "seer_score": 0.8451,
+   "seconds": 0.1898,
+   "seconds_raw_run": 0.1407,
+   "verdict": "false",
+   "nine_b_name": "number three",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "183464cccc8c8c0c",
+   "file": "183464cccc8c8c0c.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "Four",
+   "seer_name": "four",
+   "seer_score": 0.361,
+   "seconds": 0.0701,
+   "seconds_raw_run": 0.0714,
+   "verdict": "accepted",
+   "nine_b_name": "number four",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "1866435443436678",
+   "file": "1866435443436678.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "Save",
+   "seer_name": "save",
+   "seer_score": 0.2672,
+   "seconds": 0.0692,
+   "seconds_raw_run": 0.1175,
+   "verdict": "false",
+   "nine_b_name": "number six",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "3046030665334670",
+   "file": "3046030665334670.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "Show all tabs",
+   "seer_name": "show all tabs",
+   "seer_score": 0.1809,
+   "seconds": 0.0876,
+   "seconds_raw_run": 0.0877,
+   "verdict": "false",
+   "nine_b_name": "number nine",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "70de9311111392e8",
+   "file": "70de9311111392e8.png",
+   "group": "gui",
+   "label": "info",
+   "seer_raw": "Information",
+   "seer_name": "information",
+   "seer_score": 0.7217,
+   "seconds": 0.0976,
+   "seconds_raw_run": 0.0687,
+   "verdict": "right",
+   "nine_b_name": "information",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "2c68440c0c0c0c0c",
+   "file": "2c68440c0c0c0c0c.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "Formatting Marks",
+   "seer_name": "formatting marks",
+   "seer_score": 0.4871,
+   "seconds": 0.0893,
+   "seconds_raw_run": 0.1718,
+   "verdict": "false",
+   "nine_b_name": "number one",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "3046060616306040",
+   "file": "3046060616306040.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "2, September, 2024",
+   "seer_name": "2 september 2024",
+   "seer_score": 0.9359,
+   "seconds": 0.1109,
+   "seconds_raw_run": 0.1899,
+   "verdict": "false",
+   "nine_b_name": "number two",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "704c463c303e064c",
+   "file": "704c463c303e064c.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "3, September, 2024",
+   "seer_name": "3 september 2024",
+   "seer_score": 0.7978,
+   "seconds": 0.1134,
+   "seconds_raw_run": 0.112,
+   "verdict": "false",
+   "nine_b_name": "number three",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "186446180e424e70",
+   "file": "186446180e424e70.png",
+   "group": "text",
+   "label": "unnameable",
+   "seer_raw": "Resize",
+   "seer_name": "resize",
+   "seer_score": 0.3799,
+   "seconds": 0.078,
+   "seconds_raw_run": 0.0808,
+   "verdict": "false",
+   "nine_b_name": "number six",
+   "nine_b_verdict": "accepted"
+  },
+  {
+   "dh": "e08c0606068ce203",
+   "file": "e08c0606068ce203.png",
+   "group": "gui",
+   "label": "search",
+   "seer_raw": "Rounded",
+   "seer_name": "rounded",
+   "seer_score": 0.51,
+   "seconds": 0.1265,
+   "seconds_raw_run": 0.1374,
+   "verdict": "false",
+   "nine_b_name": "search",
+   "nine_b_verdict": "right"
+  },
+  {
+   "dh": "0e0301010101010f",
+   "file": "0e0301010101010f.png",
+   "group": "object",
+   "label": "coin",
+   "seer_raw": "Yellow",
+   "seer_name": "yellow",
+   "seer_score": 0.6255,
+   "seconds": 0.0698,
+   "seconds_raw_run": 0.0692,
+   "verdict": "false",
+   "nine_b_name": "yellow circle",
+   "nine_b_verdict": "false"
+  }
+ ]
+}

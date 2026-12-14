@@ -195,5 +195,44 @@ class TheBaseline(unittest.TestCase):
         self.assertEqual(rows[2]["name"], None)
 
 
+class TheIgpuRun(unittest.TestCase):
+    """The seer on the G16's Arc iGPU, asked as the eyes ask (12-14): tests/fixtures/seer/seer_igpu.json."""
+
+    def setUp(self):
+        self.labels = seer_eval.load_labels(SET / "labels.json")
+        self.run = json.loads((SET / "seer_igpu.json").read_text())
+
+    def test_every_picture_answered_once_and_the_name_is_the_views(self):
+        from aether.perception.eyes.seer import clean_hint
+
+        crops = self.run["crops"]
+        self.assertEqual(sorted(c["dh"] for c in crops), sorted(i["dh"] for i in self.labels))
+        nine = {r["dh"]: r["name"] for r in json.loads((SET / "baseline_9b.json").read_text())}
+        for c in crops:
+            with self.subTest(c["file"]):
+                self.assertEqual(c["seer_name"], clean_hint(c["seer_raw"]) if c["seer_raw"] else None)
+                self.assertEqual(c["nine_b_name"], nine[c["dh"]])
+                self.assertLess(c["seconds"], 1.0)
+        self.assertEqual(self.run["service"]["device"], "GPU.0")
+
+    def test_the_scores_are_the_scorers_and_it_is_no_go(self):
+        answers = [{"dh": c["dh"], "name": c["seer_name"], "score": c["seer_score"]} for c in self.run["crops"]]
+        result = seer_eval.score(self.labels, seer_eval.answers_by_key(answers))
+        gui = result["groups"]["gui"]
+        self.assertEqual((gui["pictures"], gui["shown"], gui["right"], gui["false"]), (22, 21, 6, 15))
+        self.assertEqual(self.run["score"]["view"]["groups"]["gui"]["right"], gui["right"])
+        self.assertEqual(self.run["score"]["view"]["all"]["false"], result["all"]["false"])
+        self.assertFalse(result["go"])
+        verdicts = {r["dh"]: r["verdict"] for r in result["rows"]}
+        self.assertEqual({c["dh"]: c["verdict"] for c in self.run["crops"]}, verdicts)
+        self.assertEqual(verdicts["0001032323030101"], "right", "maximise, which the 9B called gallery")
+        bar = self.run["go_bar"]
+        self.assertEqual([k for k, v in bar.items() if not v["pass"]],
+                         ["gui_correct_ge_60pct", "false_le_15pct_of_shown", "beats_9b"])
+        self.assertEqual(self.run["verdict"], "no-go")
+        self.assertLessEqual(self.run["latency"]["per_crop"]["p95_s"], 1.0)
+        self.assertLessEqual(len(self.run["nine_b"]["calls"]), 10)
+
+
 if __name__ == "__main__":
     unittest.main()
