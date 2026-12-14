@@ -173,6 +173,8 @@ class MakingMixin:
                 except Exception:  # noqa: BLE001
                     break
         ok = ran.get("code") == 0 and bool(ran.get("stdout", "").strip())
+        if not ok and hasattr(self, "want_from_run"):
+            self.want_from_run(what, ran)  # M42: a package it lacks, to look for online
         output = squeeze(ran.get("stdout", "") + ("\n" + ran["stderr"] if ran.get("stderr") else ""), 900, 900)
         try:
             look = self._clean(self.model.chat([
@@ -274,6 +276,8 @@ class MakingMixin:
                 except Exception:  # noqa: BLE001
                     break
         ok = ran.get("code") == 0 and total > 0 and passed == total
+        if not ok and hasattr(self, "want_from_run"):
+            self.want_from_run(what, ran, own=[*files, f"{module}.py"])  # M42: a package it lacks
         kept_it = None
         if ok:
             keep = self.request("Toolbox.Keep", {"name": module, "code": program, "title": what,

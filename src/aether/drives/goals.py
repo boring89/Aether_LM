@@ -73,9 +73,15 @@ class GoalsMixin:
     def open_goals(self) -> list[dict]:
         return [g for g in self.inner["goals"] if g["status"] == "active"]
 
+    def _online_busy(self) -> bool:
+        """M42: while it is online, no goal is set or followed up (nothing read there may feed Self.Propose or
+        Tasks.Propose); they wait for the next tick."""
+        busy = getattr(self, "online_busy", None)
+        return bool(busy and busy())
+
     def should_set_goal(self, away: float) -> bool:
         fresh = self.inner["lessons"] - self.inner["lessons_at_goal"]
-        return (self.model is not None and len(self.open_goals()) < MAX_OPEN
+        return (self.model is not None and not self._online_busy() and len(self.open_goals()) < MAX_OPEN
                 and away >= self.idle_before_reflecting and bool(self.inner["recent_lessons"])
                 and (fresh >= self.lessons_per_goal or (self.needs.get("competence", 0) >= 0.5 and fresh >= 1))
                 and self.clock() - self.inner["last_action"].get("goal", 0.0) >= self.goal_cooldown)
@@ -170,6 +176,8 @@ class GoalsMixin:
     def pursue(self) -> list[int]:
         """Follow up goals whose step ended, and retire the ones that are too old."""
         touched = []
+        if self._online_busy():
+            return touched
         now = self.clock()
         for goal in self.open_goals():
             if now - goal["created"] > LIFETIME:

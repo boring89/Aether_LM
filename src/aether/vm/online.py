@@ -51,6 +51,49 @@ def summarize(lines: list[dict]) -> dict:
             "blocked": blocked[:10]}
 
 
+def from_net_status(net: dict) -> dict:
+    """A ``report`` made from a fresh net-status (scripts/vm_net.py, longrun_check)."""
+    status = net.get("status") if isinstance(net.get("status"), dict) else {}
+    return {"enabled": True, "state": str(net.get("proxy") or "absent"), "checked": time.time(),
+            "today": status.get("today"), "cut": status.get("cut"), "off_by": status.get("off_by"),
+            "flags": net.get("flags") if isinstance(net.get("flags"), dict) else None,
+            "golden": bool(net.get("golden"))}
+
+
+def report_line(report: dict | None, enabled: bool) -> str:
+    """One line for longrun_check: "online: on|off|CUT (<reason>, until …); today N requests, X MB, H hosts,
+    B blocked", with a warning when the proxy is absent while AETHER_VM_NET is on."""
+    if not enabled:
+        return "online: off (AETHER_VM_NET=0)"
+    if not report:
+        return "online: AETHER_VM_NET=1 but no online VM (is AETHER_VM_HOST the G16?)"
+    state = str(report.get("state") or "unknown")
+    head = {"on": "on", "off": "off", "cut": "CUT", "absent": "ABSENT"}.get(state, state)
+    if state == "off" and report.get("off_by"):
+        head += f" ({report['off_by']})"
+    cut = report.get("cut") if isinstance(report.get("cut"), dict) else None
+    if state == "cut" and cut:
+        until = cut.get("until")
+        head += (f" ({cut.get('reason') or 'anomaly'}, "
+                 + ("until the user lifts it" if cut.get("sticky") or not isinstance(until, (int, float))
+                    else "until " + time.strftime("%m-%d %H:%M", time.localtime(until))) + ")")
+    flags = report.get("flags") if isinstance(report.get("flags"), dict) else {}
+    if flags.get("root") not in (None, False):
+        head += " (the user's /etc/aether-net/OFF)"
+    today = report.get("today") if isinstance(report.get("today"), dict) else {}
+    numbers = (f"; today {int(today.get('requests') or 0)} requests, "
+               f"{(today.get('bytes_in') or 0) / 1e6:.1f} MB, {int(today.get('hosts') or 0)} hosts, "
+               f"{int(today.get('blocked') or 0)} blocked") if today else "; no numbers yet"
+    runs = (f"; runs {report['runs_today']}/{report.get('runs_daily')}" if isinstance(report.get("runs_today"), int)
+            else "")
+    checked = report.get("checked")
+    seen = (f" (as of {time.strftime('%m-%d %H:%M', time.localtime(checked))})"
+            if isinstance(checked, (int, float)) else " (not asked yet)")
+    warning = ("; WARNING: the proxy is absent while AETHER_VM_NET=1 (is aether-net.service running?)"
+               if state == "absent" else "")
+    return f"online: {head}{numbers}{runs}{seen}{warning}"
+
+
 class OnlineComponent(VMComponent):
     name = "Online"
     status_name, alert_name = ONLINE_STATUS, ONLINE_ALERT
@@ -71,6 +114,8 @@ class OnlineComponent(VMComponent):
         self.state_path, self.mirror_path = state_path, mirror_path
         self.clock = clock
         self.proxy = "unknown"  # the last state net-status gave (status() never asks the G16)
+        self.last_net: dict | None = None  # the last net-status itself, and when (for the daemon's status)
+        self.checked: float | None = None
         self._seen_t = 0.0  # the newest proxy log line already given to a run
         self._runs = self._load_runs()
 
@@ -125,6 +170,17 @@ class OnlineComponent(VMComponent):
                 "host": self.vm.host, "network": "proxy", "proxy": self.proxy, "boots": self.boots,
                 "restarts": self.restarts, "runs_today": self._runs_today(), "runs_daily": self.runs_daily}
 
+    def report(self) -> dict:
+        """For the daemon's status (no ssh): the proxy's state, today's numbers and the cut as the last
+        net-status gave them, and when that was."""
+        status = (self.last_net or {}).get("status")
+        status = status if isinstance(status, dict) else {}
+        flags = (self.last_net or {}).get("flags")
+        return {"enabled": True, "state": self.proxy, "checked": self.checked, "today": status.get("today"),
+                "cut": status.get("cut"), "off_by": status.get("off_by"),
+                "flags": flags if isinstance(flags, dict) else None, "vm": self.status()["state"],
+                "runs_today": self._runs_today(), "runs_daily": self.runs_daily}
+
     def _day(self) -> str:
         return time.strftime("%Y-%m-%d", time.localtime(self.clock()))
 
@@ -165,6 +221,7 @@ class OnlineComponent(VMComponent):
                 return None, self.reject("ONLINE_AWAY", f"the G16 does not answer: {exc}")
             return None, self.reject(exc.code, str(exc))
         self.proxy = str(net.get("proxy") or "absent")
+        self.last_net, self.checked = net, self.clock()
         flags = net.get("flags") if isinstance(net.get("flags"), dict) else {}
         status = net.get("status") if isinstance(net.get("status"), dict) else {}
         if not net.get("golden"):
