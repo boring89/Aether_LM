@@ -30,7 +30,7 @@ GODOT_SHA512=$(grep " $GODOT.zip\$" "$SRC/godot/SHA512-SUMS.txt" | cut -d' ' -f1
 KEY=$(tr -d '\n' < "$PUB")
 [[ $KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/]+=*(\ [A-Za-z0-9._@-]*)?$ ]] || die "$PUB: not one ssh-ed25519 public key"
 [ "$(stat -c %U "$PUB")" = "$OWNER" ] || die "$PUB: not owned by $OWNER"
-for f in "godot/$GODOT" "godot/$GODOT.zip" world/project.godot world/main.gd world/server.gd world/world.gd \
+for f in "godot/$GODOT" "godot/$GODOT.zip" world/project.godot world/main.gd world/server.gd world/world.gd world/body.gd \
          world/world.json world/main.tscn relay.py; do
   [ -f "$SRC/$f" ] || die "$SRC/$f: missing (copy the world there first: scripts/g16/world-deploy.sh --stage)"
 done
@@ -52,7 +52,7 @@ echo "== 2/5 $ROOT (program: $OWNER's, read-only to the service; data: aetherwor
 install -d -o root -g root -m 0755 "$ROOT"
 install -d -o "$OWNER" -g "$OWNER" -m 0755 "$ROOT/godot" "$ROOT/world"
 install -o "$OWNER" -g "$OWNER" -m 0755 "$SRC/godot/$GODOT" "$ROOT/godot/$GODOT"
-for f in project.godot main.tscn main.gd server.gd world.gd world.json; do
+for f in project.godot main.tscn main.gd server.gd world.gd body.gd world.json; do
   install -o "$OWNER" -g "$OWNER" -m 0644 "$SRC/world/$f" "$ROOT/world/$f"
 done
 install -o "$OWNER" -g "$OWNER" -m 0755 "$SRC/relay.py" "$ROOT/relay.py"

@@ -84,6 +84,30 @@ VISIT = [
     ("water", "cup", "plant-102"),
     ("look_at", "plant-102", None),
     ("look_at", "cup", None),
+    # M49: her body. Balance on the bench, practice, throwing.
+    ("throw", "cup", "oak-tree"),           # refused: too close
+    ("balance", "oak-tree", None),          # refused: not something to stand on
+    ("balance", "bench", None),             # refused: not visible or too far
+    ("go_to", "bench", None),
+    ("wait", 30),
+    ("balance", "bench", None),
+    ("practise", "bench", None),
+    ("practise", "bench", None),
+    ("practise", "bench", None),
+    ("balance", "bench", None),
+    ("throw", "cup", "bench"),              # refused: too close
+    ("go_to", "pond", None),
+    ("wait", 30),
+    ("throw", "cup", "nothing"),            # refused: no such thing
+    ("practise", "cup", "bench"),
+    ("practise", "cup", "bench"),
+    ("throw", "cup", "bench"),
+    ("throw", "cup", "bench"),              # refused: hands empty
+    ("practise", "cup", "bench"),           # refused: hands empty
+    ("go_to", "cup", None),
+    ("wait", 30),
+    ("pick_up", "cup", None),               # what the hand can tell
+    ("look_around", None, None),
 ]
 
 
@@ -96,7 +120,8 @@ def summary(observation: dict, loose: bool = False) -> dict:
             "near": [(o["id"], o["direction"], o.get("in"), tuple(o.get("holds", ()))) for o in observation["near"]],
             "menu": [a["says"] for a in observation["actions"]],
             "weather": observation["weather"]["kind"], "phase": observation["time"]["phase"],
-            "season": (observation["time"]["season"], observation["time"]["season_day"])}
+            "season": (observation["time"]["season"], observation["time"]["season_day"]),
+            "skills": me.get("skills")}
 
 
 def visit(bridge: WorldBridge, show: bool = False) -> list:
@@ -137,7 +162,8 @@ def visit(bridge: WorldBridge, show: bool = False) -> list:
     state = bridge.state()
     steps.append(("state", {k: (v["name"], v["in"], v["held"], v["water"], v["at"] and [round(c, 1) for c in v["at"]],
                                 (v["plant"] or {}).get("species"))
-                            for k, v in state["state"]["objects"].items()}, state["state"]["made"]))
+                            for k, v in state["state"]["objects"].items()}, state["state"]["made"],
+                  state["state"]["skills"]))
     if show:
         last = bridge.observe()
         print(f"\n{render.describe(last)}\n\nevents so far: {state['seq']}")

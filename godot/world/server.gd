@@ -4,15 +4,16 @@ extends RefCounted
 
 const Rules := preload("res://world.gd")
 
-const SERVER := "godot-world/2"
-const PROTOCOL := 2
+const SERVER := "godot-world/3"
+const PROTOCOL := 3
 const MAX_LINE := 16384
 const MAX_WAIT := 60.0
 const OPS := ["hello", "observe", "act", "wait", "state", "subscribe", "bye"]
 const ROLES := ["agent", "spectator"]
 const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill",
-	"water"]
-const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water"]
+	"water", "throw", "balance", "practise", "set"]
+const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
+	"throw", "balance", "practise", "controller"]
 const SAVE_EVERY := 30.0
 const RECENT := 200
 
@@ -265,6 +266,17 @@ func _handle(s: Dictionary, m: Dictionary):
 			if typeof(value) != TYPE_STRING or id_pattern.search(value) == null:
 				return Rules.refuse("NO_TARGET", "bad %s" % key)
 			request[key] = value
+		var numbers = m.get("params")
+		if numbers != null:  # a controller's numbers, for "set"
+			if typeof(numbers) != TYPE_DICTIONARY or numbers.size() > 8:
+				return Rules.refuse("BAD_REQUEST", "params")
+			request["params"] = {}
+			for key in numbers:
+				var value = numbers[key]
+				if typeof(key) != TYPE_STRING or id_pattern.search(key) == null \
+						or not (typeof(value) in [TYPE_INT, TYPE_FLOAT]) or is_nan(value) or absf(value) > 1e6:
+					return Rules.refuse("BAD_REQUEST", "params")
+				request["params"][key] = float(value)
 		var result: Dictionary = rules.act(now(), request)
 		if result.has("error"):
 			event("refused", "", "aether", {"action": request, "error": result["error"]})

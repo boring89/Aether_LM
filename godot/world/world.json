@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "name": "the meadow",
   "seed": 4517,
   "size": 64,
@@ -9,91 +9,553 @@
   "reach": 1.6,
   "sight_day": 25,
   "sight_night": 8,
-  "spawn": [0, 0],
-  "hills": [
-    {"at": [14, -10], "radius": 11, "height": 4.0},
-    {"at": [-22, 20], "radius": 8, "height": 2.0}
+  "spawn": [
+    0,
+    0
   ],
-  "pond": {"at": [-10, 8], "radius": 5, "depth": 1.0},
+  "hills": [
+    {
+      "at": [
+        14,
+        -10
+      ],
+      "radius": 11,
+      "height": 4.0
+    },
+    {
+      "at": [
+        -22,
+        20
+      ],
+      "radius": 8,
+      "height": 2.0
+    }
+  ],
+  "pond": {
+    "at": [
+      -10,
+      8
+    ],
+    "radius": 5,
+    "depth": 1.0
+  },
   "weather_hours": 4,
   "season_days": 6,
   "seasons": [
-    {"name": "spring", "rise": 6, "set": 18, "temp": 0, "growth": 1.0,
-     "weather": ["clear", "clear", "cloudy", "cloudy", "rain", "rain", "fog", "windy"]},
-    {"name": "summer", "rise": 5, "set": 20, "temp": 6, "growth": 1.0,
-     "weather": ["clear", "clear", "clear", "clear", "cloudy", "rain", "windy"]},
-    {"name": "autumn", "rise": 6, "set": 18, "temp": -2, "growth": 0.5,
-     "weather": ["clear", "cloudy", "cloudy", "rain", "rain", "fog", "fog", "windy"]},
-    {"name": "winter", "rise": 7, "set": 17, "temp": -13, "growth": 0.0,
-     "weather": ["clear", "cloudy", "cloudy", "snow", "snow", "snow", "fog", "windy"]}
+    {
+      "name": "spring",
+      "rise": 6,
+      "set": 18,
+      "temp": 0,
+      "growth": 1.0,
+      "weather": [
+        "clear",
+        "clear",
+        "cloudy",
+        "cloudy",
+        "rain",
+        "rain",
+        "fog",
+        "windy"
+      ]
+    },
+    {
+      "name": "summer",
+      "rise": 5,
+      "set": 20,
+      "temp": 6,
+      "growth": 1.0,
+      "weather": [
+        "clear",
+        "clear",
+        "clear",
+        "clear",
+        "cloudy",
+        "rain",
+        "windy"
+      ]
+    },
+    {
+      "name": "autumn",
+      "rise": 6,
+      "set": 18,
+      "temp": -2,
+      "growth": 0.5,
+      "weather": [
+        "clear",
+        "cloudy",
+        "cloudy",
+        "rain",
+        "rain",
+        "fog",
+        "fog",
+        "windy"
+      ]
+    },
+    {
+      "name": "winter",
+      "rise": 7,
+      "set": 17,
+      "temp": -13,
+      "growth": 0.0,
+      "weather": [
+        "clear",
+        "cloudy",
+        "cloudy",
+        "snow",
+        "snow",
+        "snow",
+        "fog",
+        "windy"
+      ]
+    }
   ],
   "dry_growth": 0.25,
   "plant_gap": 1.5,
   "kinds": {
-    "seed": {"name": "an apple seed", "desc": "a small brown apple seed", "portable": true, "plants": "apple-tree"},
-    "twig": {"name": "a short stick", "desc": "half of a broken stick", "portable": true},
-    "hammer": {"name": "a stone hammer", "desc": "a stone bound to a stick; you made it", "portable": true},
-    "quill": {"name": "a quill", "desc": "a feather fixed to a short stick; you made it", "portable": true},
-    "cairn": {"name": "a small cairn", "desc": "two stones set one on the other; you built it", "portable": false,
-              "surface": true, "capacity": 1},
-    "apple": {"name": "an apple", "desc": "a fresh apple that fell from a tree you planted", "portable": true},
-    "plant": {"name": "a plant", "desc": "", "portable": false}
+    "seed": {
+      "name": "an apple seed",
+      "desc": "a small brown apple seed",
+      "portable": true,
+      "plants": "apple-tree"
+    },
+    "twig": {
+      "name": "a short stick",
+      "desc": "half of a broken stick",
+      "portable": true
+    },
+    "hammer": {
+      "name": "a stone hammer",
+      "desc": "a stone bound to a stick; you made it",
+      "portable": true
+    },
+    "quill": {
+      "name": "a quill",
+      "desc": "a feather fixed to a short stick; you made it",
+      "portable": true
+    },
+    "cairn": {
+      "name": "a small cairn",
+      "desc": "two stones set one on the other; you built it",
+      "portable": false,
+      "surface": true,
+      "capacity": 1,
+      "mark": true
+    },
+    "apple": {
+      "name": "an apple",
+      "desc": "a fresh apple that fell from a tree you planted",
+      "portable": true
+    },
+    "plant": {
+      "name": "a plant",
+      "desc": "",
+      "portable": false
+    }
   },
   "breaks": {
-    "apple": {"into": ["seed", "seed"], "says": "split {name} open for its seeds"},
-    "stick": {"into": ["twig", "twig"], "says": "break {name} in two"}
+    "apple": {
+      "into": [
+        "seed",
+        "seed"
+      ],
+      "says": "split {name} open for its seeds"
+    },
+    "stick": {
+      "into": [
+        "twig",
+        "twig"
+      ],
+      "says": "break {name} in two"
+    }
   },
   "recipes": [
-    {"hold": "stick", "with": "stone", "makes": "hammer"},
-    {"hold": "twig", "with": "feather", "makes": "quill"},
-    {"hold": "stone", "with": "stone", "makes": "cairn"}
+    {
+      "hold": "stick",
+      "with": "stone",
+      "makes": "hammer"
+    },
+    {
+      "hold": "twig",
+      "with": "feather",
+      "makes": "quill"
+    },
+    {
+      "hold": "stone",
+      "with": "stone",
+      "makes": "cairn"
+    }
   ],
   "plants": {
     "apple-tree": {
-      "stages": [[0, "a planted apple seed", "a small mound of earth with a seed under it"],
-                 [0.5, "an apple sprout", "two small leaves on a thin green stem"],
-                 [2, "an apple sapling", "a sapling as high as a knee"],
-                 [5, "a young apple tree", "a slender tree a little taller than you"],
-                 [9, "an apple tree", "an apple tree you planted, with a full crown"]],
-      "fruit": "apple", "fruit_seasons": ["autumn"], "fruit_days": 1.0, "fruit_max": 3
+      "stages": [
+        [
+          0,
+          "a planted apple seed",
+          "a small mound of earth with a seed under it"
+        ],
+        [
+          0.5,
+          "an apple sprout",
+          "two small leaves on a thin green stem"
+        ],
+        [
+          2,
+          "an apple sapling",
+          "a sapling as high as a knee"
+        ],
+        [
+          5,
+          "a young apple tree",
+          "a slender tree a little taller than you"
+        ],
+        [
+          9,
+          "an apple tree",
+          "an apple tree you planted, with a full crown"
+        ]
+      ],
+      "fruit": "apple",
+      "fruit_seasons": [
+        "autumn"
+      ],
+      "fruit_days": 1.0,
+      "fruit_max": 3
     }
   },
   "places": [
-    {"id": "meadow", "name": "the meadow", "at": [0, 0]},
-    {"id": "pond", "name": "the pond", "at": [-10, 8]},
-    {"id": "hill", "name": "the hilltop", "at": [14, -10]},
-    {"id": "oak", "name": "the old oak", "at": [6, 10]},
-    {"id": "cabin", "name": "the cabin", "at": [-12, -12]},
-    {"id": "stones", "name": "the stone circle", "at": [20, 14]}
+    {
+      "id": "meadow",
+      "name": "the meadow",
+      "at": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "pond",
+      "name": "the pond",
+      "at": [
+        -10,
+        8
+      ]
+    },
+    {
+      "id": "hill",
+      "name": "the hilltop",
+      "at": [
+        14,
+        -10
+      ]
+    },
+    {
+      "id": "oak",
+      "name": "the old oak",
+      "at": [
+        6,
+        10
+      ]
+    },
+    {
+      "id": "cabin",
+      "name": "the cabin",
+      "at": [
+        -12,
+        -12
+      ]
+    },
+    {
+      "id": "stones",
+      "name": "the stone circle",
+      "at": [
+        20,
+        14
+      ]
+    }
   ],
   "objects": [
-    {"id": "oak-tree", "kind": "tree", "name": "a wide oak tree", "at": [6, 10], "portable": false,
-     "desc": "a wide old oak with a low branch and rough grey bark"},
-    {"id": "apple-1", "kind": "apple", "name": "a red apple", "at": [6.8, 11.2], "portable": true,
-     "desc": "a small red apple, one side a little bruised"},
-    {"id": "apple-2", "kind": "apple", "name": "a green apple", "at": [5.1, 9.4], "portable": true,
-     "desc": "a hard green apple, not quite ripe"},
-    {"id": "stick", "kind": "stick", "name": "a long stick", "at": [3, 6], "portable": true,
-     "desc": "a straight dry stick about as long as an arm"},
-    {"id": "basket", "kind": "basket", "name": "a wicker basket", "at": [-1.5, 1], "portable": true,
-     "container": true, "capacity": 6, "desc": "a light wicker basket with a handle"},
-    {"id": "stone-1", "kind": "stone", "name": "a smooth white stone", "at": [-7, 4.5], "portable": true,
-     "desc": "a flat white pebble, smooth from water"},
-    {"id": "stone-2", "kind": "stone", "name": "a dark round stone", "at": [-12.5, 3.8], "portable": true,
-     "desc": "a round dark stone that fits in a hand"},
-    {"id": "big-rock", "kind": "rock", "name": "a big mossy rock", "at": [12, -6], "portable": false,
-     "surface": true, "capacity": 3, "desc": "a boulder as high as a knee, moss on its north side"},
-    {"id": "standing-stone", "kind": "rock", "name": "a tall standing stone", "at": [20, 14], "portable": false,
-     "desc": "a grey stone taller than a person, worn smooth at the top"},
-    {"id": "bench", "kind": "bench", "name": "a wooden bench", "at": [-8, 10.5], "portable": false,
-     "surface": true, "capacity": 3, "desc": "a plain wooden bench facing the pond"},
-    {"id": "table", "kind": "table", "name": "a wooden table", "at": [-12, -12], "portable": false,
-     "surface": true, "capacity": 4, "desc": "a small square table inside the cabin"},
-    {"id": "cup", "kind": "cup", "name": "a clay cup", "in": "table", "portable": true, "vessel": true,
-     "desc": "a brown clay cup"},
-    {"id": "lantern", "kind": "lantern", "name": "a brass lantern", "in": "table", "portable": true,
-     "desc": "a small brass lantern with a glass window"},
-    {"id": "feather", "kind": "feather", "name": "a grey feather", "at": [18.5, 12.5], "portable": true,
-     "desc": "a long grey feather with a white tip"}
-  ]
+    {
+      "id": "oak-tree",
+      "kind": "tree",
+      "name": "a wide oak tree",
+      "at": [
+        6,
+        10
+      ],
+      "portable": false,
+      "desc": "a wide old oak with a low branch and rough grey bark",
+      "mark": true
+    },
+    {
+      "id": "apple-1",
+      "kind": "apple",
+      "name": "a red apple",
+      "at": [
+        6.8,
+        11.2
+      ],
+      "portable": true,
+      "desc": "a small red apple, one side a little bruised"
+    },
+    {
+      "id": "apple-2",
+      "kind": "apple",
+      "name": "a green apple",
+      "at": [
+        5.1,
+        9.4
+      ],
+      "portable": true,
+      "desc": "a hard green apple, not quite ripe"
+    },
+    {
+      "id": "stick",
+      "kind": "stick",
+      "name": "a long stick",
+      "at": [
+        3,
+        6
+      ],
+      "portable": true,
+      "desc": "a straight dry stick about as long as an arm"
+    },
+    {
+      "id": "basket",
+      "kind": "basket",
+      "name": "a wicker basket",
+      "at": [
+        -1.5,
+        1
+      ],
+      "portable": true,
+      "container": true,
+      "capacity": 6,
+      "desc": "a light wicker basket with a handle"
+    },
+    {
+      "id": "stone-1",
+      "kind": "stone",
+      "name": "a smooth white stone",
+      "at": [
+        -7,
+        4.5
+      ],
+      "portable": true,
+      "desc": "a flat white pebble, smooth from water"
+    },
+    {
+      "id": "stone-2",
+      "kind": "stone",
+      "name": "a dark round stone",
+      "at": [
+        -12.5,
+        3.8
+      ],
+      "portable": true,
+      "desc": "a round dark stone that fits in a hand",
+      "mass": 0.6
+    },
+    {
+      "id": "big-rock",
+      "kind": "rock",
+      "name": "a big mossy rock",
+      "at": [
+        12,
+        -6
+      ],
+      "portable": false,
+      "surface": true,
+      "capacity": 3,
+      "desc": "a boulder as high as a knee, moss on its north side",
+      "mark": true
+    },
+    {
+      "id": "standing-stone",
+      "kind": "rock",
+      "name": "a tall standing stone",
+      "at": [
+        20,
+        14
+      ],
+      "portable": false,
+      "desc": "a grey stone taller than a person, worn smooth at the top",
+      "mark": true
+    },
+    {
+      "id": "bench",
+      "kind": "bench",
+      "name": "a wooden bench",
+      "at": [
+        -8,
+        10.5
+      ],
+      "portable": false,
+      "surface": true,
+      "capacity": 3,
+      "desc": "a plain wooden bench facing the pond",
+      "mark": true,
+      "stand": true
+    },
+    {
+      "id": "table",
+      "kind": "table",
+      "name": "a wooden table",
+      "at": [
+        -12,
+        -12
+      ],
+      "portable": false,
+      "surface": true,
+      "capacity": 4,
+      "desc": "a small square table inside the cabin"
+    },
+    {
+      "id": "cup",
+      "kind": "cup",
+      "name": "a clay cup",
+      "in": "table",
+      "portable": true,
+      "vessel": true,
+      "desc": "a brown clay cup"
+    },
+    {
+      "id": "lantern",
+      "kind": "lantern",
+      "name": "a brass lantern",
+      "in": "table",
+      "portable": true,
+      "desc": "a small brass lantern with a glass window"
+    },
+    {
+      "id": "feather",
+      "kind": "feather",
+      "name": "a grey feather",
+      "at": [
+        18.5,
+        12.5
+      ],
+      "portable": true,
+      "desc": "a long grey feather with a white tip"
+    }
+  ],
+  "body": {
+    "arm": 0.62,
+    "arm_inertia": 0.08,
+    "shoulder_torque": 12,
+    "shoulder_speed": 14,
+    "shoulder_height": 1.3,
+    "centre_height": 1.0,
+    "mass": 50,
+    "grip": 45,
+    "wet_grip": 0.6,
+    "impulse_limit": 45
+  },
+  "skills": {
+    "throw": {
+      "tries": 20,
+      "min_range": 3,
+      "max_range": 12,
+      "max_mass": 1.5,
+      "hit": 0.6,
+      "params": {
+        "wind": [
+          -2.6,
+          -0.8,
+          -1.2
+        ],
+        "release": [
+          -1.2,
+          0.4,
+          0.1
+        ],
+        "gain": [
+          0.5,
+          6,
+          2.0
+        ]
+      }
+    },
+    "balance": {
+      "tries": 20,
+      "seconds": 10,
+      "half_foot": 0.06,
+      "delay_ticks": 5,
+      "push": 0.1,
+      "fall_angle": 0.35,
+      "params": {
+        "kp": [
+          0,
+          1500,
+          300
+        ],
+        "kd": [
+          0,
+          300,
+          20
+        ],
+        "bias": [
+          -0.05,
+          0.05,
+          0.0
+        ]
+      }
+    }
+  },
+  "feel": {
+    "apple": [
+      0.15,
+      "waxy",
+      "firm"
+    ],
+    "stick": [
+      0.3,
+      "rough",
+      "hard"
+    ],
+    "twig": [
+      0.12,
+      "rough",
+      "hard"
+    ],
+    "stone": [
+      0.4,
+      "smooth",
+      "hard"
+    ],
+    "basket": [
+      0.5,
+      "woven",
+      "stiff"
+    ],
+    "cup": [
+      0.25,
+      "gritty",
+      "hard"
+    ],
+    "lantern": [
+      0.8,
+      "smooth",
+      "hard"
+    ],
+    "feather": [
+      0.002,
+      "soft",
+      "light as air"
+    ],
+    "seed": [
+      0.001,
+      "smooth",
+      "hard"
+    ],
+    "hammer": [
+      0.9,
+      "rough",
+      "hard"
+    ],
+    "quill": [
+      0.01,
+      "soft",
+      "light"
+    ]
+  }
 }

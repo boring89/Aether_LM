@@ -9,7 +9,7 @@
 set -euo pipefail
 HOST="${AETHER_G16:-ych@192.168.0.249}"
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-FILES=(project.godot main.tscn main.gd server.gd world.gd world.json)
+FILES=(project.godot main.tscn main.gd server.gd world.gd body.gd world.json)
 SSH=(ssh -o BatchMode=yes "$HOST")
 
 if [ "${1:-}" = "--stage" ]; then
@@ -28,5 +28,10 @@ fi
 
 (cd "$HERE/godot/world" && scp -q "${FILES[@]}" "$HOST:/srv/aether-world/world/")
 scp -q -p "$HERE/src/aether/world/relay.py" "$HOST:/srv/aether-world/relay.py"
-"${SSH[@]}" 'sudo -n /usr/bin/systemctl restart aether-world && sleep 3 && systemctl is-active aether-world && ss -ltn | grep -c ":7471 "'
+"${SSH[@]}" 'sudo -n /usr/bin/systemctl restart aether-world && sleep 4 && systemctl is-active aether-world && ss -ltn | grep -c ":7471 "'
+# a script that does not compile leaves the service "active" and deaf: look for it (M49 found this the hard way)
+if "${SSH[@]}" 'journalctl _PID=$(systemctl show -p MainPID --value aether-world) --no-pager 2>/dev/null | grep -m3 -E "SCRIPT ERROR|Parse Error"'; then
+  echo "deployed, but the world's scripts have errors (above): it is NOT serving" >&2
+  exit 1
+fi
 echo "deployed and restarted"

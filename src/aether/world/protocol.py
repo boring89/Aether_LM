@@ -20,21 +20,22 @@ from __future__ import annotations
 import json
 import re
 
-PROTOCOL = 2
+PROTOCOL = 3
 MAX_LINE = 16_384
 MAX_WAIT = 60.0
 DEFAULT_PORT = 7471
 
 OPS = ("hello", "observe", "act", "wait", "state", "subscribe", "bye")
 ROLES = ("agent", "spectator")
-ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill", "water")
+ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill", "water",
+           "throw", "balance", "practise", "set")
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 # error codes, the same on both sides
 ERRORS = ("BAD_REQUEST", "UNKNOWN_OP", "UNKNOWN_ACTION", "NO_HELLO", "BUSY", "NO_TARGET", "NOT_VISIBLE",
           "TOO_FAR", "NOT_PORTABLE", "HANDS_FULL", "NOT_HOLDING", "NOT_A_CONTAINER", "FULL", "WALKING",
           "ALREADY_THERE", "NOT_ALLOWED", "NOT_BREAKABLE", "NO_RECIPE", "NOT_PLANTABLE", "NO_ROOM", "NO_WATER",
-          "NOT_A_PLANT")
+          "NOT_A_PLANT", "NOT_THROWABLE", "OUT_OF_RANGE", "NOT_STANDABLE")
 
 
 class ProtocolError(Exception):
@@ -77,4 +78,14 @@ def check_act(params: dict) -> dict:
         if not isinstance(value, str) or not ID.match(value):
             raise ProtocolError("NO_TARGET", f"bad {key}")
         out[key] = value
+    numbers = params.get("params")
+    if numbers is not None:  # a controller's numbers, for "set"
+        if not isinstance(numbers, dict) or len(numbers) > 8:
+            raise ProtocolError("BAD_REQUEST", "params")
+        out["params"] = {}
+        for key, value in numbers.items():
+            if not isinstance(key, str) or not ID.match(key) or isinstance(value, bool) or \
+                    not isinstance(value, (int, float)) or value != value or abs(value) > 1e6:
+                raise ProtocolError("BAD_REQUEST", "params")
+            out["params"][key] = float(value)
     return out

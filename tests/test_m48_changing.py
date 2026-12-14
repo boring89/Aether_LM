@@ -285,7 +285,7 @@ class GrowingTest(unittest.TestCase):
     def test_an_old_state_is_set_aside(self):
         self.w.close()
         state = self.tmp / "state.json"
-        state.write_text(state.read_text().replace('"version": 2', '"version": 1'))
+        state.write_text(state.read_text().replace('"version": 3', '"version": 1'))
         w2 = FakeWorld(data_dir=self.tmp, clock=self.clock, sleep=self.clock.sleep)
         self.assertIn("apple-1", w2.rules.objects)
         self.assertTrue((self.tmp / "state.old.json").exists())

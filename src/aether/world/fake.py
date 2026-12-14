@@ -17,7 +17,7 @@ from typing import Callable
 from .protocol import MAX_LINE, MAX_WAIT, OPS, PROTOCOL, ROLES, ProtocolError, check_act, decode, encode
 from .rules import DAY, Rules, clock_text, load_definition
 
-SERVER = "fake-world/2"
+SERVER = "fake-world/3"
 
 
 class FakeWorld:
@@ -72,7 +72,8 @@ class FakeWorld:
                 self.subscribers.remove(push)
         return event
 
-    BODY = ("move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water")
+    BODY = ("move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
+            "throw", "balance", "practise", "controller")
 
     def flush(self) -> None:
         for e in self.rules.drain():

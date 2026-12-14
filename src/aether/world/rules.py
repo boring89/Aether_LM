@@ -16,6 +16,7 @@ import math
 from pathlib import Path
 
 from .protocol import ProtocolError
+from . import body as B
 
 DEFINITION = Path(__file__).resolve().parents[3] / "godot" / "world" / "world.json"
 DAY = 86400.0
@@ -103,12 +104,15 @@ class Rules:
             self.body = copy.deepcopy(state["body"])
             self.made = int(state["made"])
             self.grown = float(state["grown"])
+            self.skills = copy.deepcopy(state["skills"])
         else:
             self.epoch = float(now)
             self.start_world = float(definition.get("start_hour", 6)) * 3600.0
             self.objects = {}
             self.made = FIRST_MADE
             self.grown = self.start_world
+            self.skills = {name: {"params": B.defaults(spec), "tries": 0, "uses": 0, "best": None}
+                           for name, spec in sorted(definition["skills"].items())}
             for o in definition["objects"]:
                 self.objects[o["id"]] = self._thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
             self.body = {"at": [float(definition["spawn"][0]), float(definition["spawn"][1])], "holding": None,
@@ -127,6 +131,7 @@ class Rules:
                 "portable": bool(props.get("portable")), "container": bool(props.get("container")),
                 "surface": bool(props.get("surface")), "capacity": int(props.get("capacity", 0)),
                 "vessel": bool(props.get("vessel")), "water": False, "plant": None,
+                "mass": props.get("mass"), "mark": bool(props.get("mark")), "stand": bool(props.get("stand")),
                 "at": [float(at[0]), float(at[1])] if at is not None else None, "in": into, "held": False}
 
     def _make(self, kind: str, at=None, into=None) -> dict:
@@ -139,7 +144,8 @@ class Rules:
 
     def state(self) -> dict:
         return {"epoch": self.epoch, "start_world": self.start_world, "objects": copy.deepcopy(self.objects),
-                "body": copy.deepcopy(self.body), "made": self.made, "grown": self.grown}
+                "body": copy.deepcopy(self.body), "made": self.made, "grown": self.grown,
+                "skills": copy.deepcopy(self.skills)}
 
     def emit(self, event: str, text: str = "", /, **data) -> None:
         self.out.append({"kind": event, "text": text, "data": data})
@@ -363,7 +369,9 @@ class Rules:
                 "self": {"at": [r2(b["at"][0]), r2(b["at"][1])], "place": here["name"], "place_id": here["id"],
                          "facing": b["facing"], "doing": doing,
                          "holding": {"id": holding["id"], "name": holding["name"],
-                                     "water": holding["water"]} if holding else None},
+                                     "water": holding["water"]} if holding else None,
+                         "skills": {name: {"tries": k["tries"], "best": k["best"]}
+                                    for name, k in sorted(self.skills.items()) if k["tries"]}},
                 "sight": self.sight(now), "near": near, "places": places,
                 "actions": self.actions(now), "recent": list(recent or [])[-10:]}
 
@@ -390,12 +398,19 @@ class Rules:
                     out.append({"action": "place", "target": held["id"], "where": o["id"],
                                 "says": f"put {held['name']} {word} {o['name']}"})
             out.extend(self._hand_actions(now, held, close))
+            out.extend(self._throw_actions(now, held, seen))
             out.append({"action": "look_at", "target": held["id"],
                         "says": f"look closely at {held['name']} in your hand"})
         else:
             for o in close[:OFFER_NEAR]:
                 if o["portable"]:
                     out.append({"action": "pick_up", "target": o["id"], "says": f"pick up {o['name']}"})
+        for o in close:
+            if o["stand"]:
+                tries = int(self.d["skills"]["balance"]["tries"])
+                out.append({"action": "balance", "target": o["id"], "says": f"stand on {o['name']} and balance"})
+                out.append({"action": "practise", "target": o["id"],
+                            "says": f"practise balancing on {o['name']} ({tries} tries)"})
         for o in close[:OFFER_NEAR]:
             out.append({"action": "look_at", "target": o["id"], "says": f"look closely at {o['name']}"})
         loose = [o for o in far if not o["in"]]
@@ -498,6 +513,14 @@ class Rules:
                 raise ProtocolError("NOT_HOLDING", f"you are holding {held['name']}, not that")
             return {"break": self._break, "make": self._make_from, "plant": self._plant, "fill": self._fill,
                     "water": self._water}[action](now, held, where)
+        if action == "throw":
+            return self._throw(now, target, where)
+        if action == "balance":
+            return self._balance(now, target)
+        if action == "practise":
+            return self._practise(now, target, where)
+        if action == "set":
+            return self._set(target, request.get("params"))
         raise ProtocolError("UNKNOWN_ACTION", action)
 
     def _break(self, now: float, held: dict, where) -> dict:
@@ -581,6 +604,165 @@ class Rules:
         self.emit("water", f"you watered {plant['name']}", target=plant["id"], vessel=held["id"])
         return {"done": True, "text": f"you pour the water onto {plant['name']}; the soil is dark and wet"}
 
+    # ------------------------------------------------------------------ her body: touch, throwing, balance
+
+    def feel(self, now: float, o: dict) -> dict | None:
+        """What her hand can tell of a thing, as facts: weight, surface, hardness, how warm, whether wet."""
+        f = self.d["feel"].get(o["kind"])
+        if not f:
+            return None
+        w = self.weather(now)
+        return {"mass": float(o["mass"] if o["mass"] is not None else f[0]), "texture": f[1], "hard": f[2],
+                "temp_c": w["temp_c"], "wet": w["kind"] in ("rain", "snow") or bool(o["water"])}
+
+    @staticmethod
+    def feel_text(f: dict) -> str:
+        mass = f["mass"]
+        weight = f"{int(mass * 1000.0 + 0.5)} g" if mass < 1.0 else f"{mass:.1f} kg"
+        warmth = "cold" if f["temp_c"] < 8 else "cool" if f["temp_c"] < 18 else "warm"
+        return f"{weight}, {f['texture']}, {f['hard']}, {warmth}" + (", wet" if f["wet"] else "")
+
+    def _throwable(self, now: float, held: dict) -> dict | None:
+        f = self.feel(now, held)
+        if not f or f["mass"] > float(self.d["skills"]["throw"]["max_mass"]) or self.contents(held["id"]):
+            return None
+        return f
+
+    def _throw_actions(self, now: float, held: dict, seen: list[dict]) -> list[dict]:
+        spec = self.d["skills"]["throw"]
+        if not self._throwable(now, held):
+            return []
+        marks = [o for o in seen if o["mark"] and
+                 float(spec["min_range"]) <= self.distance(self.where(o)) <= float(spec["max_range"])][:2]
+        out = []
+        for o in marks:
+            d = self.distance(self.where(o))
+            out.append({"action": "throw", "target": held["id"], "where": o["id"],
+                        "says": f"throw {held['name']} at {o['name']} ({d:.0f} m)"})
+        if marks:
+            out.append({"action": "practise", "target": held["id"], "where": marks[0]["id"],
+                        "says": f"practise throwing {held['name']} at {marks[0]['name']} ({int(spec['tries'])} tries)"})
+        return out
+
+    def _throw_setup(self, now: float, target: str | None, where: str | None):
+        b = self.body
+        if not b["holding"]:
+            raise ProtocolError("NOT_HOLDING", "your hands are empty")
+        held = self.objects[b["holding"]]
+        if target and target != held["id"]:
+            raise ProtocolError("NOT_HOLDING", f"you are holding {held['name']}, not that")
+        f = self._throwable(now, held)
+        if not f:
+            raise ProtocolError("NOT_THROWABLE", f"{held['name']} is not something to throw")
+        mark = self._object(where)
+        self._seen(now, mark)
+        spec = self.d["skills"]["throw"]
+        d = self.distance(self.where(mark))
+        if d < float(spec["min_range"]) or d > float(spec["max_range"]):
+            raise ProtocolError("OUT_OF_RANGE", f"{mark['name']} is {d:.0f} m away; a throw is for "
+                                                f"{int(spec['min_range'])} to {int(spec['max_range'])} m")
+        grip = float(self.d["body"]["grip"]) * (float(self.d["body"]["wet_grip"]) if f["wet"] else 1.0)
+        return held, mark, f, d, grip
+
+    def _throw(self, now: float, target: str | None, where: str | None) -> dict:
+        held, mark, f, d, grip = self._throw_setup(now, target, where)
+        b = self.body
+        skill = self.skills["throw"]
+        r = B.throw(self.d["body"], skill["params"], f["mass"], grip, d, int(self.d["seed"]), 1000 + skill["uses"])
+        skill["uses"] += 1
+        to = self.where(mark)
+        ux, uz = (to[0] - b["at"][0]) / d, (to[1] - b["at"][1]) / d
+        flew = r["distance"]
+        hit = abs(flew - d) < float(self.d["skills"]["throw"]["hit"]) and \
+            abs(r["aside"]) < float(self.d["skills"]["throw"]["hit"])
+        along = d - 0.5 if hit else flew
+        edge = float(self.d["size"]) / 2.0 - 0.5
+        at = [B.clip(b["at"][0] + ux * along - uz * r["aside"], -edge, edge),
+              B.clip(b["at"][1] + uz * along + ux * r["aside"], -edge, edge)]
+        held["held"], held["at"] = False, at
+        b["holding"] = None
+        b["facing"] = direction(ux, uz)
+        if hit:
+            how = "hit it"
+        elif flew < d:
+            how = f"landed {d - flew:.1f} m short"
+        else:
+            how = f"landed {flew - d:.1f} m past it"
+        text = f"{held['name']} towards {mark['name']}: it flew {flew:.1f} m and {how}"
+        if r["slipped"]:
+            text += " (it slipped from your hand before you let go)"
+        self.emit("throw", "you threw " + text, target=held["id"], where=mark["id"], at=[r2(at[0]), r2(at[1])],
+                  distance=r2(flew), wanted=r2(d), hit=hit, slipped=r["slipped"], ticks=r["ticks"],
+                  release_speed=r2(r["release_speed"]), grip_peak=r2(r["grip_peak"]), grip_limit=r2(grip),
+                  landing_impulse=r2(r["landing_impulse"]))
+        return {"done": True, "text": "you throw " + text}
+
+    def _stand_setup(self, now: float, target: str | None) -> tuple[dict, float]:
+        o = self._object(target)
+        self._seen(now, o)
+        if not o["stand"]:
+            raise ProtocolError("NOT_STANDABLE", f"{o['name']} is not something to stand on")
+        if self.distance(self.where(o)) > float(self.d["reach"]):
+            raise ProtocolError("TOO_FAR", f"{o['name']} is out of reach")
+        return o, (0.5 if self.weather(now)["kind"] == "windy" else 0.0)
+
+    def _balance(self, now: float, target: str | None) -> dict:
+        o, wind = self._stand_setup(now, target)
+        spec = self.d["skills"]["balance"]
+        skill = self.skills["balance"]
+        r = B.balance(self.d["body"], spec, skill["params"], wind, int(self.d["seed"]), 1000 + skill["uses"])
+        skill["uses"] += 1
+        text = f"on {o['name']} and kept your balance for {r['seconds']:.1f} s"
+        text += ", then stepped down" if r["fell"] else ", the whole try"
+        self.emit("balance", "you stood " + text, target=o["id"], seconds=r2(r["seconds"]), fell=r["fell"],
+                  edge_ticks=r["edge_ticks"], effort=r2(r["effort"]), step_impulse=r2(r["step_impulse"]),
+                  impulse_over_limit=r["over_limit"], wind=wind)
+        return {"done": True, "text": "you stood " + text}
+
+    def _practise(self, now: float, target: str | None, where: str | None) -> dict:
+        b = self.body
+        seed = int(self.d["seed"])
+        if where or (b["holding"] and target == b["holding"]):
+            held, mark, f, d, grip = self._throw_setup(now, target, where)
+            name, spec = "throw", self.d["skills"]["throw"]
+            skill = self.skills[name]
+            r = B.practise(spec, skill["params"], int(spec["tries"]), seed, skill["tries"],
+                           lambda p, k: B.throw(self.d["body"], p, f["mass"], grip, d, seed, k))
+            first, best = r2(-r["first"]), r2(-r["best"])
+            text = (f"throwing {held['name']} at {mark['name']} {int(spec['tries'])} times: now {best:.1f} m off "
+                    f"on average (before: {first:.1f} m)")
+            data = {"target": held["id"], "where": mark["id"], "wanted": r2(d), "mass": f["mass"]}
+        else:
+            o, wind = self._stand_setup(now, target)
+            name, spec = "balance", self.d["skills"]["balance"]
+            skill = self.skills[name]
+            r = B.practise(spec, skill["params"], int(spec["tries"]), seed, skill["tries"],
+                           lambda p, k: B.balance(self.d["body"], spec, p, wind, seed, k))
+            first, best = r2(r["first"]), r2(r["best"])
+            text = (f"balancing on {o['name']} {int(spec['tries'])} times: now {best:.1f} s of "
+                    f"{float(spec['seconds']):.0f} on average (before: {first:.1f} s)")
+            data = {"target": o["id"], "wind": wind}
+        skill["params"] = r["params"]
+        skill["tries"] += int(spec["tries"])
+        skill["best"] = best
+        self.emit("practise", "you practised " + text, skill=name, tries=int(spec["tries"]), first=first, best=best,
+                  kept=r["kept"], params=dict(r["params"]), slipped=r["flags"]["slipped"], fell=r["flags"]["fell"],
+                  impulse_over_limit=r["flags"]["over_limit"], **data)
+        return {"done": True, "text": "you practise " + text}
+
+    def _set(self, target: str | None, numbers: dict | None) -> dict:
+        """Her own numbers for a controller (not on the menu; for when she writes controllers herself)."""
+        if target not in self.skills:
+            raise ProtocolError("NO_TARGET", "no such skill")
+        spec = self.d["skills"][target]["params"]
+        if not numbers or any(name not in spec for name in numbers):
+            raise ProtocolError("BAD_REQUEST", "numbers for: " + ", ".join(sorted(spec)))
+        params = self.skills[target]["params"]
+        for name in sorted(numbers):
+            params[name] = B.r4(B.clip(float(numbers[name]), float(spec[name][0]), float(spec[name][1])))
+        self.emit("controller", f"you set the numbers of your {target} controller", skill=target, params=dict(params))
+        return {"done": True, "text": f"you set the numbers of your {target} controller", "params": dict(params)}
+
     def _object(self, oid: str | None) -> dict:
         if not oid or oid not in self.objects:
             raise ProtocolError("NO_TARGET", f"no such thing: {oid}")
@@ -654,8 +836,9 @@ class Rules:
         was = o["in"]
         o["held"], o["in"], o["at"] = True, None, None
         b["holding"] = o["id"]
-        self.emit("pick_up", f"you picked up {o['name']}", target=o["id"], frm=was)
-        return {"done": True, "text": f"you pick up {o['name']}"}
+        feel = self.feel(now, o)
+        self.emit("pick_up", f"you picked up {o['name']}", target=o["id"], frm=was, feel=feel)
+        return {"done": True, "text": f"you pick up {o['name']}" + (f": {self.feel_text(feel)}" if feel else "")}
 
     def _place(self, now: float, target: str | None, where: str | None) -> dict:
         b = self.body

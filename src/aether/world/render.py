@@ -32,6 +32,14 @@ def describe(observation: dict) -> str:
              + (f" You are holding {me['holding']['name']}"
                + (" (full of water)." if me["holding"].get("water") else ".") if me.get("holding")
                else " Your hands are empty.")]
+    skills = me.get("skills") or {}
+    if skills:
+        said = []
+        if "throw" in skills:
+            said.append(f"throwing, {skills['throw']['tries']} tries, {skills['throw']['best']:.1f} m off at best")
+        if "balance" in skills:
+            said.append(f"balance, {skills['balance']['tries']} tries, {skills['balance']['best']:.1f} s at best")
+        lines.append("Practised so far: " + "; ".join(said) + ".")
     near = observation.get("near") or []
     if near:
         lines.append("What you see:")

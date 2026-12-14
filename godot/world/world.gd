@@ -5,6 +5,7 @@ extends RefCounted
 ## x is east, z is south (north is -z). `now` is real unix time, passed in. What cannot be done is
 ## answered as {"error": CODE, "message": ...}.
 
+const B := preload("res://body.gd")
 const DAY := 86400.0
 const COMPASS := ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
 const NEAR_MAX := 12
@@ -30,6 +31,7 @@ var last_hour = null
 var last_season = null
 var made := FIRST_MADE
 var grown := 0.0
+var skills: Dictionary = {}
 
 
 func _init(definition: Dictionary, now: float, state = null) -> void:
@@ -41,12 +43,18 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 		body = state["body"].duplicate(true)
 		made = int(state["made"])
 		grown = float(state["grown"])
+		skills = state["skills"].duplicate(true)
+		for k in skills.values():
+			k["tries"] = int(k["tries"])
+			k["uses"] = int(k["uses"])
 		for o in objects.values():
 			o["capacity"] = int(o["capacity"])
 	else:
 		epoch = now
 		start_world = float(d.get("start_hour", 6)) * 3600.0
 		grown = start_world
+		for name in d["skills"]:
+			skills[name] = {"params": B.defaults(d["skills"][name]), "tries": 0, "uses": 0, "best": null}
 		for o in d["objects"]:
 			objects[o["id"]] = _thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
 		body = {"at": [float(d["spawn"][0]), float(d["spawn"][1])], "holding": null, "facing": "north",
@@ -77,6 +85,7 @@ static func _thing(oid: String, kind: String, props: Dictionary, at = null, into
 		"portable": bool(props.get("portable", false)), "container": bool(props.get("container", false)),
 		"surface": bool(props.get("surface", false)), "capacity": int(props.get("capacity", 0)),
 		"vessel": bool(props.get("vessel", false)), "water": false, "plant": null,
+		"mass": props.get("mass"), "mark": bool(props.get("mark", false)), "stand": bool(props.get("stand", false)),
 		"at": place, "in": into, "held": false}
 
 
@@ -91,7 +100,7 @@ func _make(kind: String, at = null, into = null) -> Dictionary:
 
 func state() -> Dictionary:
 	return {"epoch": epoch, "start_world": start_world, "objects": objects.duplicate(true),
-		"body": body.duplicate(true), "made": made, "grown": grown}
+		"body": body.duplicate(true), "made": made, "grown": grown, "skills": skills.duplicate(true)}
 
 
 func emit(kind: String, text: String = "", data: Dictionary = {}) -> void:
@@ -417,9 +426,13 @@ func observe(now: float, recent: Array = []) -> Dictionary:
 	var doing = null
 	if body["walk"] != null:
 		doing = "walking to %s" % body["walk"]["name"]
+	var practised := {}
+	for name in skills:
+		if skills[name]["tries"] > 0:
+			practised[name] = {"tries": skills[name]["tries"], "best": skills[name]["best"]}
 	return {"time": time(now), "weather": weather(now),
 		"self": {"at": [r2(body["at"][0]), r2(body["at"][1])], "place": here["name"], "place_id": here["id"],
-			"facing": body["facing"], "doing": doing, "holding": holding},
+			"facing": body["facing"], "doing": doing, "holding": holding, "skills": practised},
 		"sight": sight(now), "near": near, "places": known, "actions": actions(now),
 		"recent": recent.slice(maxi(0, recent.size() - 10))}
 
@@ -432,7 +445,8 @@ func actions(now: float) -> Array:
 	var reach := float(d["reach"])
 	var close := []
 	var far := []
-	for o in visible(now):
+	var seen := visible(now)
+	for o in seen:
 		if distance(where(o)) <= reach:
 			close.append(o)
 		else:
@@ -447,12 +461,18 @@ func actions(now: float) -> Array:
 				menu.append({"action": "place", "target": held["id"], "where": o["id"],
 					"says": "put %s %s %s" % [held["name"], "in" if o["container"] else "on", o["name"]]})
 		menu.append_array(_hand_actions(held, close))
+		menu.append_array(_throw_actions(now, held, seen))
 		menu.append({"action": "look_at", "target": held["id"],
 			"says": "look closely at %s in your hand" % held["name"]})
 	else:
 		for o in close.slice(0, OFFER_NEAR):
 			if o["portable"]:
 				menu.append({"action": "pick_up", "target": o["id"], "says": "pick up %s" % o["name"]})
+	for o in close:
+		if o["stand"]:
+			menu.append({"action": "balance", "target": o["id"], "says": "stand on %s and balance" % o["name"]})
+			menu.append({"action": "practise", "target": o["id"], "says": "practise balancing on %s (%d tries)" % [
+				o["name"], int(d["skills"]["balance"]["tries"])]})
 	for o in close.slice(0, OFFER_NEAR):
 		menu.append({"action": "look_at", "target": o["id"], "says": "look closely at %s" % o["name"]})
 	var loose := far.filter(func(o): return o["in"] == null and o["plant"] != null)  # what she planted first
@@ -575,6 +595,14 @@ func act(now: float, request: Dictionary) -> Dictionary:
 				return _fill(held)
 			_:
 				return _water(now, held, place)
+	if action == "throw":
+		return _throw(now, target, place)
+	if action == "balance":
+		return _balance(now, target)
+	if action == "practise":
+		return _practise(now, target, place)
+	if action == "set":
+		return _set_controller(target, request.get("params"))
 	return refuse("UNKNOWN_ACTION", action)
 
 
@@ -672,6 +700,210 @@ func _water(now: float, held: Dictionary, place) -> Dictionary:
 	return {"done": true, "text": "you pour the water onto %s; the soil is dark and wet" % plant["name"]}
 
 
+# ---------------------------------------------------------------------- her body: touch, throwing, balance
+
+## What her hand can tell of a thing, as facts; null for what has no entry in `feel`.
+func feel(now: float, o: Dictionary):
+	if not d["feel"].has(o["kind"]):
+		return null
+	var f: Array = d["feel"][o["kind"]]
+	var w := weather(now)
+	return {"mass": float(o["mass"] if o["mass"] != null else f[0]), "texture": f[1], "hard": f[2],
+		"temp_c": w["temp_c"], "wet": w["kind"] in ["rain", "snow"] or bool(o["water"])}
+
+
+static func feel_text(f: Dictionary) -> String:
+	var mass: float = f["mass"]
+	var weight := ("%d g" % int(mass * 1000.0 + 0.5)) if mass < 1.0 else ("%.1f kg" % mass)
+	var warmth := "cold" if f["temp_c"] < 8 else ("cool" if f["temp_c"] < 18 else "warm")
+	return "%s, %s, %s, %s" % [weight, f["texture"], f["hard"], warmth] + (", wet" if f["wet"] else "")
+
+
+func _throwable(now: float, held: Dictionary):
+	var f = feel(now, held)
+	if f == null or f["mass"] > float(d["skills"]["throw"]["max_mass"]) or not contents(held["id"]).is_empty():
+		return null
+	return f
+
+
+func _throw_actions(now: float, held: Dictionary, seen: Array) -> Array:
+	var spec: Dictionary = d["skills"]["throw"]
+	var menu := []
+	if _throwable(now, held) == null:
+		return menu
+	var marks := []
+	for o in seen:
+		var dist := distance(where(o))
+		if o["mark"] and dist >= float(spec["min_range"]) and dist <= float(spec["max_range"]) and marks.size() < 2:
+			marks.append(o)
+	for o in marks:
+		menu.append({"action": "throw", "target": held["id"], "where": o["id"],
+			"says": "throw %s at %s (%.0f m)" % [held["name"], o["name"], distance(where(o))]})
+	if not marks.is_empty():
+		menu.append({"action": "practise", "target": held["id"], "where": marks[0]["id"],
+			"says": "practise throwing %s at %s (%d tries)" % [held["name"], marks[0]["name"], int(spec["tries"])]})
+	return menu
+
+
+## What a throw needs, or a refusal (a dictionary with "error").
+func _throw_setup(now: float, target, place) -> Dictionary:
+	if body["holding"] == null:
+		return refuse("NOT_HOLDING", "your hands are empty")
+	var held: Dictionary = objects[body["holding"]]
+	if target != null and target != "" and target != held["id"]:
+		return refuse("NOT_HOLDING", "you are holding %s, not that" % held["name"])
+	var f = _throwable(now, held)
+	if f == null:
+		return refuse("NOT_THROWABLE", "%s is not something to throw" % held["name"])
+	if place == null or not objects.has(place):
+		return _missing(place)
+	var mark: Dictionary = objects[place]
+	if _unseen(now, mark):
+		return refuse("NOT_VISIBLE", "you cannot see %s from here" % mark["name"])
+	var spec: Dictionary = d["skills"]["throw"]
+	var dist := distance(where(mark))
+	if dist < float(spec["min_range"]) or dist > float(spec["max_range"]):
+		return refuse("OUT_OF_RANGE", "%s is %.0f m away; a throw is for %d to %d m" % [mark["name"], dist,
+			int(spec["min_range"]), int(spec["max_range"])])
+	var grip := float(d["body"]["grip"]) * (float(d["body"]["wet_grip"]) if f["wet"] else 1.0)
+	return {"held": held, "mark": mark, "feel": f, "distance": dist, "grip": grip}
+
+
+func _throw(now: float, target, place) -> Dictionary:
+	var s := _throw_setup(now, target, place)
+	if s.has("error"):
+		return s
+	var held: Dictionary = s["held"]
+	var mark: Dictionary = s["mark"]
+	var dist: float = s["distance"]
+	var skill: Dictionary = skills["throw"]
+	var r: Dictionary = B.throw(d["body"], skill["params"], s["feel"]["mass"], s["grip"], dist, int(d["seed"]),
+		1000 + skill["uses"])
+	skill["uses"] += 1
+	var to := where(mark)
+	var ux: float = (to[0] - body["at"][0]) / dist
+	var uz: float = (to[1] - body["at"][1]) / dist
+	var flew: float = r["distance"]
+	var near := float(d["skills"]["throw"]["hit"])
+	var hit: bool = absf(flew - dist) < near and absf(r["aside"]) < near
+	var along := dist - 0.5 if hit else flew
+	var edge := float(d["size"]) / 2.0 - 0.5
+	var at := [B.clip(body["at"][0] + ux * along - uz * r["aside"], -edge, edge),
+		B.clip(body["at"][1] + uz * along + ux * r["aside"], -edge, edge)]
+	held["held"] = false
+	held["at"] = at
+	body["holding"] = null
+	body["facing"] = direction(ux, uz)
+	var how := "hit it"
+	if not hit:
+		how = ("landed %.1f m short" % (dist - flew)) if flew < dist else ("landed %.1f m past it" % (flew - dist))
+	var text := "%s towards %s: it flew %.1f m and %s" % [held["name"], mark["name"], flew, how]
+	if r["slipped"]:
+		text += " (it slipped from your hand before you let go)"
+	emit("throw", "you threw " + text, {"target": held["id"], "where": mark["id"], "at": [r2(at[0]), r2(at[1])],
+		"distance": r2(flew), "wanted": r2(dist), "hit": hit, "slipped": r["slipped"], "ticks": r["ticks"],
+		"release_speed": r2(r["release_speed"]), "grip_peak": r2(r["grip_peak"]), "grip_limit": r2(s["grip"]),
+		"landing_impulse": r2(r["landing_impulse"])})
+	return {"done": true, "text": "you throw " + text}
+
+
+func _stand_setup(now: float, target) -> Dictionary:
+	if target == null or not objects.has(target):
+		return _missing(target)
+	var o: Dictionary = objects[target]
+	if _unseen(now, o):
+		return refuse("NOT_VISIBLE", "you cannot see %s from here" % o["name"])
+	if not o["stand"]:
+		return refuse("NOT_STANDABLE", "%s is not something to stand on" % o["name"])
+	if distance(where(o)) > float(d["reach"]):
+		return refuse("TOO_FAR", "%s is out of reach" % o["name"])
+	return {"on": o, "wind": 0.5 if weather(now)["kind"] == "windy" else 0.0}
+
+
+func _balance(now: float, target) -> Dictionary:
+	var s := _stand_setup(now, target)
+	if s.has("error"):
+		return s
+	var o: Dictionary = s["on"]
+	var skill: Dictionary = skills["balance"]
+	var r: Dictionary = B.balance(d["body"], d["skills"]["balance"], skill["params"], s["wind"], int(d["seed"]),
+		1000 + skill["uses"])
+	skill["uses"] += 1
+	var text := "on %s and kept your balance for %.1f s" % [o["name"], r["seconds"]]
+	text += ", then stepped down" if r["fell"] else ", the whole try"
+	emit("balance", "you stood " + text, {"target": o["id"], "seconds": r2(r["seconds"]), "fell": r["fell"],
+		"edge_ticks": r["edge_ticks"], "effort": r2(r["effort"]), "step_impulse": r2(r["step_impulse"]),
+		"impulse_over_limit": r["over_limit"], "wind": s["wind"]})
+	return {"done": true, "text": "you stood " + text}
+
+
+func _practise(now: float, target, place) -> Dictionary:
+	var world_seed := int(d["seed"])
+	var name := "balance"
+	var data := {}
+	var text := ""
+	var r: Dictionary
+	var first: float
+	var best: float
+	if (place != null and place != "") or (body["holding"] != null and target == body["holding"]):
+		var s := _throw_setup(now, target, place)
+		if s.has("error"):
+			return s
+		name = "throw"
+		var spec: Dictionary = d["skills"]["throw"]
+		var mass: float = s["feel"]["mass"]
+		var grip: float = s["grip"]
+		var dist: float = s["distance"]
+		r = B.practise(spec, skills[name]["params"], int(spec["tries"]), world_seed, skills[name]["tries"],
+			func(p, k): return B.throw(d["body"], p, mass, grip, dist, world_seed, k))
+		first = r2(-r["first"])
+		best = r2(-r["best"])
+		text = "throwing %s at %s %d times: now %.1f m off on average (before: %.1f m)" % [s["held"]["name"],
+			s["mark"]["name"], int(spec["tries"]), best, first]
+		data = {"target": s["held"]["id"], "where": s["mark"]["id"], "wanted": r2(dist), "mass": mass}
+	else:
+		var s := _stand_setup(now, target)
+		if s.has("error"):
+			return s
+		var spec: Dictionary = d["skills"]["balance"]
+		var wind: float = s["wind"]
+		r = B.practise(spec, skills[name]["params"], int(spec["tries"]), world_seed, skills[name]["tries"],
+			func(p, k): return B.balance(d["body"], spec, p, wind, world_seed, k))
+		first = r2(r["first"])
+		best = r2(r["best"])
+		text = "balancing on %s %d times: now %.1f s of %.0f on average (before: %.1f s)" % [s["on"]["name"],
+			int(spec["tries"]), best, float(spec["seconds"]), first]
+		data = {"target": s["on"]["id"], "wind": wind}
+	var tries := int(d["skills"][name]["tries"])
+	skills[name]["params"] = r["params"]
+	skills[name]["tries"] += tries
+	skills[name]["best"] = best
+	data.merge({"skill": name, "tries": tries, "first": first, "best": best, "kept": r["kept"],
+		"params": r["params"].duplicate(), "slipped": r["flags"]["slipped"], "fell": r["flags"]["fell"],
+		"impulse_over_limit": r["flags"]["over_limit"]})
+	emit("practise", "you practised " + text, data)
+	return {"done": true, "text": "you practise " + text}
+
+
+## Her own numbers for a controller (not on the menu; for when she writes controllers herself).
+func _set_controller(target, numbers) -> Dictionary:
+	if target == null or not skills.has(target):
+		return refuse("NO_TARGET", "no such skill")
+	var spec: Dictionary = d["skills"][target]["params"]
+	var names: Array = spec.keys()
+	names.sort()
+	if typeof(numbers) != TYPE_DICTIONARY or numbers.is_empty():
+		return refuse("BAD_REQUEST", "numbers for: " + ", ".join(PackedStringArray(names)))
+	for name in numbers:
+		if not spec.has(name):
+			return refuse("BAD_REQUEST", "numbers for: " + ", ".join(PackedStringArray(names)))
+	var params: Dictionary = skills[target]["params"]
+	for name in numbers:
+		params[name] = B.r4(B.clip(float(numbers[name]), float(spec[name][0]), float(spec[name][1])))
+	emit("controller", "you set the numbers of your %s controller" % target, {"skill": target, "params": params.duplicate()})
+	return {"done": true, "text": "you set the numbers of your %s controller" % target, "params": params.duplicate()}
+
+
 func _missing(oid) -> Dictionary:
 	return refuse("NO_TARGET", "no such thing: %s" % str(oid))
 
@@ -767,8 +999,9 @@ func _pick_up(now: float, target) -> Dictionary:
 	o["in"] = null
 	o["at"] = null
 	body["holding"] = o["id"]
-	emit("pick_up", "you picked up %s" % o["name"], {"target": o["id"], "frm": was})
-	return {"done": true, "text": "you pick up %s" % o["name"]}
+	var felt = feel(now, o)
+	emit("pick_up", "you picked up %s" % o["name"], {"target": o["id"], "frm": was, "feel": felt})
+	return {"done": true, "text": "you pick up %s" % o["name"] + ((": " + feel_text(felt)) if felt != null else "")}
 
 
 func _place(now: float, target, place) -> Dictionary:
