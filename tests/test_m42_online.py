@@ -665,3 +665,13 @@ class VMNetScriptTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThreadTargetTest(unittest.TestCase):
+    """12-14 23:09, the live run: OnlineComponent defined _run(name, code, files), which shadowed the component
+    thread's own _run(generation), so the thread died at start and Online was quarantined after 5 restarts."""
+
+    def test_no_component_method_shadows_the_thread_loop(self):
+        from aether.vm.online import OnlineComponent
+        self.assertIs(OnlineComponent._run, AbstractComponent._run)
+

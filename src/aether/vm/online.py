@@ -223,7 +223,7 @@ class OnlineComponent(VMComponent):
         if name == "Online.Status":
             return self._status_request()
         if name == "Online.Run":
-            return self._run(params["name"], params["code"], params.get("files") or {})
+            return self._run_program(params["name"], params["code"], params.get("files") or {})
         return self.reject("INVALID_CAPABILITY", f"{name} is not the online VM's")
 
     # state --------------------------------------------------------------------------------------
@@ -325,7 +325,7 @@ class OnlineComponent(VMComponent):
                  "last": last, "untrusted": True, "source": "internet", "note": UNTRUSTED}
         return Result.completed(source=self.name, value=value)
 
-    def _run(self, name: str, code: str, files: dict) -> Result:
+    def _run_program(self, name: str, code: str, files: dict) -> Result:
         refused = self._program_refusal(name, code, files)
         if refused is not None:
             return refused
