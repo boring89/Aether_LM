@@ -1,0 +1,64 @@
+# M42 (docs/m42.md §2.8): the online VMs' only way out. Installed by net-setup.sh proxy as
+# /etc/systemd/system/aether-net.service. It listens on vsock port 3128 only (no TCP listener).
+[Unit]
+Description=Aether VM internet proxy (vsock 3128 -> public HTTP/HTTPS only)
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+# a crash loop stops the service (and the proxy counts its own restarts as an anomaly)
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=aethernet
+Group=aethernet
+ExecStart=/usr/bin/python3 -I /srv/aether-net/aether-netproxy serve --config /srv/aether-net/netproxy.json
+Restart=on-failure
+RestartSec=10
+UMask=0022
+
+# privileges
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+
+# filesystem: everything read-only but its own state and logs; the model and the VMs' files unreachable
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/aether-net /var/log/aether-net
+ReadOnlyPaths=-/srv/aether-vm/netflag -/etc/aether-net
+InaccessiblePaths=-/srv/aether -/srv/aether-vm/run -/srv/aether-vm/work -/srv/aether-vm/snapshots -/srv/aether-vm/images
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+
+# system calls and sockets (IPv4 only in M42: no IPv6 socket family)
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_VSOCK AF_NETLINK
+
+# kernel-level address filter (cgroup BPF), independent of the Python: no loopback (but the resolver stub),
+# no private, CGNAT, link-local, multicast, documentation or reserved ranges, no IPv6 at all
+IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4 ::/0
+IPAddressAllow=127.0.0.53/32 127.0.0.54/32
+
+# resources: the efficiency cores (the model server keeps the performance cores)
+AllowedCPUs=12-19
+MemoryMax=512M
+TasksMax=64
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

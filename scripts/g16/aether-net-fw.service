@@ -1,0 +1,15 @@
+# M42 (docs/m42.md §2.8, step A3, optional): loads /etc/aether-net/fw.nft (table inet aether_net).
+# Stopping or disabling it deletes the table again.
+[Unit]
+Description=Aether M42 firewall table (aethervm: no new outbound IP connections)
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/aether-net/fw.nft
+ExecStop=-/usr/sbin/nft delete table inet aether_net
+
+[Install]
+WantedBy=multi-user.target
