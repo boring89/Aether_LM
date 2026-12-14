@@ -5,6 +5,9 @@
     # 12-13, on the G16 as ych (docs/vm-g16-plan.md step 7): build images/golden.qcow2 for aether-vmctl
     PYTHONPATH=src python3 -m aether.vm.provision --backend qemu [--dry-run] [--max-mb 350]
 
+    # M42, on the G16 as ych (docs/m42.md §4): golden-net.qcow2 from the installed golden, no network, no download
+    PYTHONPATH=src python3 -m aether.vm.provision --backend qemu --net-image --ca /var/lib/aether-net/ca/ca.crt
+
 Steps (the only time the guest has a network):
 1. clone the image (APFS copy-on-write) to data/vm/disk.raw and grow it to 6 GB;
 2. point grub (on the FAT EFI partition, the only one macOS can write) at the
@@ -360,6 +363,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true",
                         help="qemu: boot twice without a network (clear root, then log in on the console), "
                              "download nothing, make no golden image")
+    parser.add_argument("--net-image", action="store_true",
+                        help="qemu (M42): make golden-net.qcow2 from the installed golden image, with the proxy's "
+                             "CA and the vsock forwarder; boots without a network and downloads nothing")
+    parser.add_argument("--ca", type=Path, default=None, help="--net-image: the proxy CA's certificate (PEM)")
+    parser.add_argument("--images", type=Path, default=Path("/srv/aether-vm/images"),
+                        help="--net-image: where the installed golden.qcow2 and golden.json are")
     args = parser.parse_args(argv)
 
     global boot_disk
@@ -368,6 +377,11 @@ def main(argv: list[str] | None = None) -> int:
         write_grub(args.grub_only)
         say(f"boot entry written to {args.grub_only}")
         return 0
+    if args.net_image:
+        if args.backend != "qemu":
+            say("--net-image is for the G16: add --backend qemu")
+            return 1
+        return main_net_image(args)
     if args.backend == "qemu":
         return main_qemu(args)
 
@@ -503,6 +517,155 @@ def main_qemu(args) -> int:
     say(f"golden image: {golden} ({golden.stat().st_size >> 20} MB on disk), manifest {directory / 'golden.json'}")
     say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
         f"{golden} {directory / 'golden.json'} /srv/aether-vm/images/")
+    return 0
+
+
+# ----------------------------------------------------------------------
+# M42 (docs/m42.md §4): golden-net.qcow2, the online VM's image. A copy of the installed golden image (checked
+# against golden.json first) with the proxy's CA in the system store, the forwarder 127.0.0.1:3128 -> vsock
+# (2, 3128), the proxy variables for login shells, and the current agent (py.run's proxy and profile). Two
+# boots without a network, like --update-agent: nothing is downloaded, and the workshop's golden.qcow2 stays
+# byte-identical. The CA's key never comes near it: only the certificate is read.
+# ----------------------------------------------------------------------
+
+NET_CA_PATH = "/usr/local/share/ca-certificates/aether-net.crt"
+PROXY_URL = "http://127.0.0.1:3128"
+CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+NET_UNITS = {
+    "aether-netfwd.service": """[Unit]
+Description=Aether: 127.0.0.1:3128 to the G16's filtering proxy (vsock 2:3128), the only way out
+After=network.target
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork,max-children=16 VSOCK-CONNECT:2:3128
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
+""",
+}
+PROXY_VARS = (("http_proxy", PROXY_URL), ("https_proxy", PROXY_URL), ("HTTP_PROXY", PROXY_URL),
+              ("HTTPS_PROXY", PROXY_URL), ("no_proxy", "localhost,127.0.0.1"), ("NO_PROXY", "localhost,127.0.0.1"),
+              ("SSL_CERT_FILE", CA_BUNDLE), ("REQUESTS_CA_BUNDLE", CA_BUNDLE), ("CURL_CA_BUNDLE", CA_BUNDLE),
+              ("PIP_CERT", CA_BUNDLE))
+# M42 (12-14, feasibility review): no apt or git proxy files. Root is locked and py.run runs as aether, so apt
+# never runs, and the image has no git (git over https would also need POST, which the proxy refuses by default).
+NET_FILES = {
+    "/etc/environment": "".join(f'{k}="{v}"\n' for k, v in PROXY_VARS),
+    "/etc/profile.d/aether-proxy.sh": "".join(f"export {k}={v}\n" for k, v in PROXY_VARS),
+}
+PEM_CERT = re.compile(rb"\A-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?\Z")
+
+
+def read_ca(path: Path) -> bytes:
+    """The CA certificate, exactly one PEM certificate and nothing else (never a key)."""
+    data = Path(path).read_bytes()
+    if len(data) > 16384 or not PEM_CERT.fullmatch(data) or b"PRIVATE" in data:
+        raise VMError("BAD_CA", f"{path} is not one PEM certificate")
+    return data
+
+
+def net_image(vm: VirtualMachine, ca: bytes) -> int:
+    """Boot 2 of --net-image (after boot_once): copy the CA, the forwarder, the proxy files and the agent in,
+    each checked by SHA256 in the guest, then lock root and power off. Root is locked again on any failure."""
+    write_grub(vm.disk)
+    vm.start(network=False)
+    try:
+        firstboot_and_login(vm)
+        say("logged in on the console (no network)")
+        check(vm, "test -z \"$(ip -br link | grep -v '^lo ')\"", 60)  # still no interface but lo
+        put_bytes(vm, NET_CA_PATH, ca)
+        check(vm, "update-ca-certificates >/dev/null 2>&1 && test -L /etc/ssl/certs/aether-net.pem")
+        for path, text in NET_FILES.items():
+            put_file(vm, path, text)
+        check(vm, "chmod 0644 /etc/environment /etc/profile.d/aether-proxy.sh")
+        for name, unit in NET_UNITS.items():
+            put_file(vm, f"/etc/systemd/system/{name}", unit)
+        check(vm, "socat -h | grep -qi vsock-connect")  # socat 1.8 (the golden image has it)
+        put_file(vm, "/opt/aether/agent.py", AGENT.read_text())
+        for name, unit in UNITS.items():
+            put_file(vm, f"/etc/systemd/system/{name}", unit)
+        check(vm, "python3 -c \"import ast; ast.parse(open('/opt/aether/agent.py').read())\"")
+        check(vm, "systemctl daemon-reload && systemctl enable -q " + " ".join(NET_UNITS) + " && "
+                  "systemctl is-enabled -q " + " ".join([*NET_UNITS, *UNITS]))
+        check(vm, "apt-get clean; passwd -l root >/dev/null")
+        say("root locked again; powering off")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except (VMError, subprocess.TimeoutExpired) as exc:
+        say(f"failed: {exc}")
+        try:  # never leave root without a password
+            check(vm, "passwd -l root >/dev/null", 60)
+            say("root locked again")
+        except VMError:
+            say("could not lock root: the disk is not used (no golden-net was made)")
+        return 1
+    finally:
+        vm.stop()
+    return 0
+
+
+def main_net_image(args) -> int:
+    """The G16, as ych: check the installed golden against golden.json, convert it to a raw disk in the build
+    folder, two boots without a network, then golden-net.qcow2 and golden-net.json, and the one sudo step."""
+    if os.geteuid() == 0:
+        say("run this as ych, not root: only the last step (installing golden-net.qcow2) takes sudo")
+        return 1
+    if args.ca is None:
+        say("--net-image needs --ca (the proxy's /var/lib/aether-net/ca/ca.crt, made by the user's step A1)")
+        return 1
+    directory = Path(args.dir or Path.home() / "aether-vm-build-net")
+    images = Path(args.images)
+    try:
+        ca = read_ca(args.ca)
+        manifest = json.loads((images / "golden.json").read_text())
+        golden = images / "golden.qcow2"
+        expected = manifest.get("golden_sha256")
+        say(f"checking {golden} against golden.json")
+        if not expected or file_sha256(golden) != expected:
+            raise VMError("BAD_IMAGE", f"{golden} does not match golden.json's golden_sha256")
+    except (OSError, ValueError, VMError) as exc:
+        say(f"failed: {exc}")
+        return 1
+    directory.mkdir(parents=True, exist_ok=True)
+    for stale in ("golden-net.qcow2", "golden-net.json", "disk.raw", "efi.vars"):
+        (directory / stale).unlink(missing_ok=True)
+    vm = QemuVM(directory)
+    say(f"converting {golden.name} to a raw disk in {directory}")
+    try:
+        run_tool(["qemu-img", "convert", "-q", "-f", "qcow2", "-O", "raw", str(golden), str(vm.disk)])
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    if not boot_once(vm):
+        return 1
+    if net_image(vm, ca):
+        return 1
+    made = directory / "golden-net.qcow2"
+    say("converting the disk to golden-net.qcow2")
+    try:
+        run_tool(["qemu-img", "convert", "-q", "-f", "raw", "-O", "qcow2", str(vm.disk), str(made)])
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    net_manifest = {
+        **manifest,
+        "made": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "golden_sha256": file_sha256(made),
+        "from_golden_sha256": expected,
+        "agent_sha256": hashlib.sha256(AGENT.read_bytes()).hexdigest(),
+        "ca_sha256": hashlib.sha256(ca).hexdigest(),
+        "units_sha256": {**manifest.get("units_sha256", {}),
+                         **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in UNITS.items()},
+                         **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in NET_UNITS.items()}},
+        "files_sha256": {path: hashlib.sha256(text.encode()).hexdigest() for path, text in NET_FILES.items()},
+    }
+    (directory / "golden-net.json").write_text(json.dumps(net_manifest, indent=1) + "\n")
+    vm.disk.unlink(missing_ok=True)  # 6 GB the G16 does not need to keep
+    say(f"golden-net image: {made} ({made.stat().st_size >> 20} MB on disk), manifest {directory / 'golden-net.json'}")
+    say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
+        f"{made} {directory / 'golden-net.json'} {images}/")
     return 0
 
 

@@ -282,6 +282,8 @@ class ReadingMixin:
                 self.inner["talk"].remove(topic)  # one reading per thing said, or one remark becomes an obsession
             elif why == "my reading goal" and doc is None and web is None and self.reading_goal():
                 self._toward_goal(self.reading_goal(), None, "", "")
+            if doc is None and web is None and hasattr(self, "want_online"):
+                self.want_online(why, topic)  # M42: the library and the allowlisted web had nothing
         if doc is None and web is None:
             why = "wandering"
             read = {r["id"] for r in self.inner["readings"]}

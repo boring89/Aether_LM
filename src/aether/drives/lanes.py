@@ -15,7 +15,8 @@ import threading
 from contextlib import contextmanager
 
 # The activities that may run in the background lane, in the order the drives consider them.
-BACKGROUND = ("making", "tend", "look", "draw", "listen", "compose", "watch", "play", "desktop", "experiment")
+BACKGROUND = ("making", "tend", "look", "draw", "listen", "compose", "watch", "play", "desktop", "online",
+              "experiment")
 BACKGROUND_THREAD = "aether-Drives.background"  # the model meter counts its calls as "Drives.background"
 
 

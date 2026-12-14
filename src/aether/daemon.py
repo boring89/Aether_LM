@@ -153,7 +153,7 @@ class Daemon:
                     "outlook": self._outlook(), "model_use": _model_use(),
                     "subconscious": self.app.drives.subconscious_report() if self.app.drives is not None else None,
                     "yield": self.yielder.status() if self.yielder is not None else None,
-                    "model": _model_where(self.app), "vm": _vm_state(self.app),
+                    "model": _model_where(self.app), "vm": _vm_state(self.app), "online": _online_state(self.app),
                     "visitor": self.visitor.status() if self.visitor is not None else None}
         if op == "wake":  # come back now from stepping aside; the model server takes a minute or two
             if self.yielder is None or not self.yielder.yielding:
@@ -288,6 +288,19 @@ def _vm_state(app) -> dict | None:
         return vm.running()
     except Exception as exc:  # noqa: BLE001 - a status question must not fail on the VM
         return {"alive": False, "host": "unknown", "error": str(exc)[:120]}
+
+
+def _online_state(app) -> dict:
+    """M42: the online VM and its proxy as the component last saw them (no ssh here): enabled, state (on, off,
+    cut, absent, unknown), today's numbers, the cut, and when it was asked. Without the component, only whether
+    AETHER_VM_NET is on (on with no component: AETHER_VM_HOST does not name the G16)."""
+    online = getattr(app, "online", None)
+    if online is None:
+        return {"enabled": bool(settings.VM_NET), "registered": False}
+    try:
+        return {**online.report(), "registered": True}
+    except Exception as exc:  # noqa: BLE001 - a status question must not fail on the online VM
+        return {"enabled": True, "registered": True, "state": "unknown", "error": str(exc)[:120]}
 
 
 def hosting_vm_running(app=None) -> bool:

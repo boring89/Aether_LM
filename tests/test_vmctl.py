@@ -73,7 +73,8 @@ class Root(unittest.TestCase):
 
     def make(self, host="g16", arch="x86_64"):
         return Ctl(self.root, self.runner, host=host, arch=arch, ovmf_code="/fake/OVMF_CODE.fd",
-                   ovmf_vars=str(self.vars))
+                   ovmf_vars=str(self.vars), net_state=self.root / "net-state", net_log=self.root / "net-log",
+                   root_flag=self.root / "etc-aether-net" / "OFF")
 
     def call(self, *words, environ=None, ctl=None):
         out = io.StringIO()
@@ -155,14 +156,16 @@ class NamesAndParsingTest(Root):
         self.assertEqual(self.call(environ={"SSH_ORIGINAL_COMMAND": "status  'w'"}), {"ok": True, "alive": False})
 
     def test_parse_grammar(self):
-        self.assertEqual(parse(["start", "w", "--fresh"]), ("start", ("w",), {"fresh": True}))
+        self.assertEqual(parse(["start", "w", "--fresh"]), ("start", ("w",), {"fresh": True, "net": False}))
         self.assertEqual(parse(["console", "w", "--tail", "20"]), ("console", ("w",), {"tail": 20}))
         self.assertEqual(parse(["drop-snapshot", "w", "s1"]), ("drop-snapshot", ("w", "s1"), {}))
         with self.assertRaises(CtlError):
             parse(["start", "w", "--fresh", "--fresh"])
 
     def test_info(self):
-        self.assertEqual(self.call("info"), {"ok": True, "arch": "x86_64", "golden": True, "version": 1})
+        # M42: two new keys; the version the live daemon checks stays 1
+        self.assertEqual(self.call("info"), {"ok": True, "arch": "x86_64", "golden": True, "version": 1,
+                                             "net": {"golden": False, "proxy": "absent"}, "features": ["net"]})
 
 
 class LifecycleTest(Root):

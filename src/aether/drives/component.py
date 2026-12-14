@@ -55,6 +55,7 @@ from .hearing import HearingMixin
 from .watching import WatchingMixin
 from .memoir import MemoirMixin
 from .making import MADE, MakingMixin
+from .online import OnlineMixin
 from .outlook import OutlookMixin
 from .play import PLAYED, PlayMixin
 from .quiz import QUIZZED, QuizMixin
@@ -88,7 +89,8 @@ PACES = {
     "light": ("reading_every", "quiz_every"),
     "senses": ("look_every", "listen_every", "watch_every", "draw_every", "compose_every", "tend_every",
                "experiment_every"),
-    "steady": ("play_cooldown", "making_cooldown", "muse_every", "desktop_every"),  # M39: the desktop uses the VM
+    "steady": ("play_cooldown", "making_cooldown", "muse_every", "desktop_every",  # M39: the desktop uses the VM
+               "online_every"),  # M42: so does going online
 }
 
 
@@ -166,7 +168,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
              SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
-             ExamMixin, DesktopMixin, AbstractComponent):
+             ExamMixin, DesktopMixin, OnlineMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -209,8 +211,12 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       # M31: what waits for the knowledge map; what it is looking at (for the dashboard)
                       "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": [], "watching": None,
                       # M39: using the computer (its ladder, and what it is doing now, for the dashboard)
-                      "desktop": None}
+                      "desktop": None,
+                      # M42: going online (what it wants to look up, its sessions)
+                      "online": None}
         self._load()
+        if isinstance(self.inner.get("online"), dict):
+            self.inner["online"]["now"] = None  # as the desktop's: a session cut off is not under way after a restart
         if isinstance(self.inner.get("desktop"), dict):
             # 12-13: a session is saved mid-way (every tick, and at a stop, while the lane waits on the model);
             # one cut off by a stop or a crash is not under way after a restart
@@ -497,6 +503,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             ("reading", self.should_read, self.read_something),
             ("play", self.should_play, self.play_something),
             ("desktop", self.should_desktop, self.use_the_computer),  # M39, only with AETHER_DESKTOP=1 (daemon)
+            ("online", self.should_go_online, self.go_online),  # M42, only with AETHER_VM_NET=1 (Online.Run)
             ("exam", self.should_exam, lambda: self.sit_exam() or True),  # M36: the same paper every day
             ("experiment", self.should_experiment, self.experiment),  # M31: when nothing else is due
         ]
@@ -685,7 +692,11 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                                        for s in g["steps"]]} for g in self.inner["goals"][-6:]],
                 "last_action": dict(self.inner["last_action"]),
                 # M39: its ladder at the computer, and the task under way if there is one
-                "desktop": {k: (self.inner.get("desktop") or {}).get(k) for k in ("level", "won", "tries", "now")}})
+                "desktop": {k: (self.inner.get("desktop") or {}).get(k) for k in ("level", "won", "tries", "now")},
+                # M42: going online: how many things wait to be looked up, its sessions, the one under way
+                "online": {"wants": len((self.inner.get("online") or {}).get("wants") or []),
+                           "today": len(self._online_today()) if self.inner.get("online") else 0,
+                           **{k: (self.inner.get("online") or {}).get(k) for k in ("found", "tries", "now")}}})
         if name == "Drives.Sleep":
             if not self.asleep():
                 self.fall_asleep()

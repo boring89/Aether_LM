@@ -35,6 +35,27 @@ def _eyes_note() -> str:
     return f"; eyes {known} known, {int(data.get('named_today') or 0)} named today"
 
 
+def online_line(online: dict | None, fresh=None, stale_after: float = 1800.0) -> str:
+    """M42: one line on the online VM's proxy. The daemon reports what its component last saw (it asks the G16
+    only when a run or Online.Status needs it); when that is older than ``stale_after`` (or never), the G16 is
+    asked here, read-only (``net-status``, as scripts/vm_net.py does)."""
+    from aether.vm.online import from_net_status, report_line
+    online = online if isinstance(online, dict) else {}
+    enabled = bool(online.get("enabled"))
+    report = online if online.get("registered") else None
+    if enabled and report is not None:
+        checked = report.get("checked")
+        if not isinstance(checked, (int, float)) or time.time() - checked > stale_after:
+            try:
+                if fresh is None:
+                    import vm_net
+                    fresh = vm_net.transport().run("net-status")
+                report = {**report, **from_net_status(fresh)}
+            except Exception:  # noqa: BLE001 - the daemon's own view stands, with its age
+                pass
+    return report_line(report, enabled)
+
+
 def run(*command: str) -> str:
     try:
         return subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.strip()
@@ -75,6 +96,7 @@ def main() -> int:
         if vm:
             lines.append(f"- workshop VM: {'up on ' + str(vm.get('host')) if vm.get('alive') else 'resting'}"
                          + ("; A STOP IS OWED: its qemu may still run on the G16" if vm.get("stop_owed") else ""))
+        lines.append("- " + online_line(status.get("online")))  # M42: the online VM's proxy
         if stepped.get("yielding"):
             lines.append(f"- STEPPED ASIDE since {time.strftime('%m-%d %H:%M', time.localtime(stepped['since']))}: "
                          f"something else is using the GPU ({stepped.get('gpu')}%); the model server is stopped "

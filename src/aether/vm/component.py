@@ -31,6 +31,9 @@ class VMComponent(AbstractComponent):
     hang_timeout = None  # M15: its work can take minutes; the model and devices have their own timeouts
     name = "VM"
     tick_interval = 2.0
+    status_name, alert_name = STATUS, ALERT  # M42: the online VM (vm/online.py) publishes its own
+    # boot failures that booted nothing and so do not count against the restart budget (12-13: the G16 away)
+    away_codes: tuple[str, ...] = ("VM_AWAY",)
 
     def __init__(self, vm: VMBackend, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
                  boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),),
@@ -214,7 +217,7 @@ class VMComponent(AbstractComponent):
             self.vm.stop()
             # 12-13 (review): VM_AWAY (the G16 away, AETHER_VM_FALLBACK=none) booted nothing, so it is not a
             # failed boot: a short outage must not rest the workshop for an hour after the G16 is back
-            if exc.code != "VM_AWAY":
+            if exc.code not in self.away_codes:
                 self._restarts.append(now)
                 if len(self._restarts) >= self.max_restarts_per_hour:
                     self._given_up = True
@@ -276,14 +279,14 @@ class VMComponent(AbstractComponent):
             self._given_up = True
             self.vm.stop()
             self.log.error("VM keeps failing (%s); leaving it stopped", fault)
-            self.push(ALERT, {"reason": fault, "action": "stopped"})
+            self.push(self.alert_name, {"reason": fault, "action": "stopped"})
             return
         if not getattr(self.vm, "unreachable", False):
             # 12-13 (review): the G16 not answering is not a VM that keeps failing (as VM_AWAY in _ensure_up):
             # a Wi-Fi drop must not rest the workshop for an hour
             self._restarts.append(now)
         self.restarts += 1
-        self.push(ALERT, {"reason": fault, "action": "restarted"})
+        self.push(self.alert_name, {"reason": fault, "action": "restarted"})
         try:
             self.vm.stop()
             self._boot()
@@ -324,7 +327,7 @@ class VMComponent(AbstractComponent):
         return state
 
     def _publish(self) -> None:
-        self.push(STATUS, self.status())
+        self.push(self.status_name, self.status())
 
     SYNC_PROGRAM = ".aether-sync.py"
 
@@ -359,19 +362,28 @@ class VMComponent(AbstractComponent):
             self.vm.drop_snapshot(old)
         return Result.completed(source=self.name, message=f"checkpoint {name}", value={"snapshot": name})
 
-    def _run_program(self, name: str, code: str, files: dict | None = None) -> Result:
+    def _program_refusal(self, name: str, code: str, files: dict) -> Result | None:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}\.py", name) or len(code) > 20000:
             return self.reject("INVALID_PARAMS", "a short .py name and at most 20000 characters")
-        files = files or {}
         if len(files) > 80 or sum(len(str(v)) for v in files.values()) > 600_000 or not all(
                 re.fullmatch(r"[a-z][a-z0-9_]{0,40}\.py", str(k)) for k in files):
             return self.reject("INVALID_PARAMS", "at most 80 files like word_count.py, 600 kB in all")
-        self.vm.call("fs.mkdir", path=WORKSHOP)
+        return None
+
+    def _put_program(self, folder: str, name: str, code: str, files: dict) -> None:
+        self.vm.call("fs.mkdir", path=folder)
         for other, source in files.items():  # its own modules (the toolbox): the VM forgets them at every boot
             if other != name:
-                self.vm.call("fs.write", path=f"{WORKSHOP}/{other}",
+                self.vm.call("fs.write", path=f"{folder}/{other}",
                              data=base64.b64encode(str(source).encode()).decode("ascii"))
-        self.vm.call("fs.write", path=f"{WORKSHOP}/{name}", data=base64.b64encode(code.encode()).decode("ascii"))
+        self.vm.call("fs.write", path=f"{folder}/{name}", data=base64.b64encode(code.encode()).decode("ascii"))
+
+    def _run_program(self, name: str, code: str, files: dict | None = None) -> Result:
+        files = files or {}
+        refused = self._program_refusal(name, code, files)
+        if refused is not None:
+            return refused
+        self._put_program(WORKSHOP, name, code, files)
         self._programs_boot = self.boots  # M39: a program may have written anywhere aether can, so no terminal now
         value = self.vm.call("py.run", path=f"{WORKSHOP}/{name}")
         return Result.completed(source=self.name, message=f"ran {name}: exit {value.get('code')}", value=value)
