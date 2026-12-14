@@ -17,7 +17,7 @@ from typing import Callable
 from .protocol import MAX_LINE, MAX_WAIT, OPS, PROTOCOL, ROLES, ProtocolError, check_act, decode, encode
 from .rules import DAY, Rules, clock_text, load_definition
 
-SERVER = "fake-world/1"
+SERVER = "fake-world/2"
 
 
 class FakeWorld:
@@ -37,15 +37,19 @@ class FakeWorld:
             path = self.data_dir / "state.json"
             if path.exists():
                 state = json.loads(path.read_text("utf-8"))
-                self.seq = int(state.get("seq", 0))
+                if int(state.get("version", 0)) != int(self.definition["version"]):
+                    path.replace(self.data_dir / "state.old.json")  # another world's state: start anew
+                    state = None
+                else:
+                    self.seq = int(state.get("seq", 0))
         now = clock()
         self.rules = Rules(self.definition, now, state)
         away = now - float(state["saved"]) if state else None
-        self.rules.tick(now)
-        self.rules.drain()
+        self.rules.tick(now)  # what grew or fell while the server was down is logged after "start"
         self._event("start", "the world server started" if state is None else
                     f"the world server came back; {away:.0f} s passed meanwhile", server=SERVER,
                     away=None if away is None else round(away, 1))
+        self.flush()
         self.save()
 
     # ------------------------------------------------------------------ events and state
@@ -68,7 +72,7 @@ class FakeWorld:
                 self.subscribers.remove(push)
         return event
 
-    BODY = ("move", "arrive", "stop", "pick_up", "place", "look_at")
+    BODY = ("move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water")
 
     def flush(self) -> None:
         for e in self.rules.drain():

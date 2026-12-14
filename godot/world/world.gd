@@ -10,6 +10,7 @@ const COMPASS := ["north", "north-east", "east", "south-east", "south", "south-w
 const NEAR_MAX := 12
 const OFFER_NEAR := 6
 const OFFER_FAR := 4
+const FIRST_MADE := 100
 const AHEAD := {
 	"north": [0.0, -0.5], "north-east": [0.35, -0.35], "east": [0.5, 0.0], "south-east": [0.35, 0.35],
 	"south": [0.0, 0.5], "south-west": [-0.35, 0.35], "west": [-0.5, 0.0], "north-west": [-0.35, -0.35]}
@@ -26,6 +27,9 @@ var out: Array = []
 var last_phase = null
 var last_spell = null
 var last_hour = null
+var last_season = null
+var made := FIRST_MADE
+var grown := 0.0
 
 
 func _init(definition: Dictionary, now: float, state = null) -> void:
@@ -35,20 +39,16 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 		start_world = float(state["start_world"])
 		objects = state["objects"].duplicate(true)
 		body = state["body"].duplicate(true)
+		made = int(state["made"])
+		grown = float(state["grown"])
 		for o in objects.values():
 			o["capacity"] = int(o["capacity"])
 	else:
 		epoch = now
 		start_world = float(d.get("start_hour", 6)) * 3600.0
+		grown = start_world
 		for o in d["objects"]:
-			var at = null
-			if o.has("at"):
-				at = [float(o["at"][0]), float(o["at"][1])]
-			objects[o["id"]] = {
-				"id": o["id"], "kind": o["kind"], "name": o["name"], "desc": o.get("desc", ""),
-				"portable": bool(o.get("portable", false)), "container": bool(o.get("container", false)),
-				"surface": bool(o.get("surface", false)), "capacity": int(o.get("capacity", 0)),
-				"at": at, "in": o.get("in"), "held": false}
+			objects[o["id"]] = _thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
 		body = {"at": [float(d["spawn"][0]), float(d["spawn"][1])], "holding": null, "facing": "north",
 			"walk": null}
 	for p in d["places"]:
@@ -69,9 +69,29 @@ static func r1(x: float) -> float:
 
 # ---------------------------------------------------------------------- state
 
+static func _thing(oid: String, kind: String, props: Dictionary, at = null, into = null) -> Dictionary:
+	var place = null
+	if at != null:
+		place = [float(at[0]), float(at[1])]
+	return {"id": oid, "kind": kind, "name": props["name"], "desc": props.get("desc", ""),
+		"portable": bool(props.get("portable", false)), "container": bool(props.get("container", false)),
+		"surface": bool(props.get("surface", false)), "capacity": int(props.get("capacity", 0)),
+		"vessel": bool(props.get("vessel", false)), "water": false, "plant": null,
+		"at": place, "in": into, "held": false}
+
+
+## A new thing of a kind from the definition's `kinds`, with the next id.
+func _make(kind: String, at = null, into = null) -> Dictionary:
+	var oid := "%s-%d" % [kind, made]
+	made += 1
+	var obj := _thing(oid, kind, d["kinds"][kind], at, into)
+	objects[oid] = obj
+	return obj
+
+
 func state() -> Dictionary:
 	return {"epoch": epoch, "start_world": start_world, "objects": objects.duplicate(true),
-		"body": body.duplicate(true)}
+		"body": body.duplicate(true), "made": made, "grown": grown}
 
 
 func emit(kind: String, text: String = "", data: Dictionary = {}) -> void:
@@ -86,12 +106,12 @@ func drain() -> Array:
 
 # ---------------------------------------------------------------------- time and weather
 
-static func phase(hour: float) -> String:
-	if hour < 5.0 or hour >= 20.0:
+static func phase(hour: float, rise: float = 6.0, sunset: float = 18.0) -> String:
+	if hour < rise - 1.0 or hour >= sunset + 2.0:
 		return "night"
-	if hour < 7.0:
+	if hour < rise + 1.0:
 		return "dawn"
-	if hour < 18.0:
+	if hour < sunset:
 		return "day"
 	return "dusk"
 
@@ -105,20 +125,22 @@ static func weather_kind(spell: int, world_seed: int, kinds: Array) -> String:
 	return kinds[x % kinds.size()]
 
 
-static func sun(hour: float) -> float:
-	return sin(PI * (hour - 6.0) / 12.0)
+static func sun(hour: float, rise: float = 6.0, sunset: float = 18.0) -> float:
+	return sin(PI * (hour - rise) / (sunset - rise))
 
 
-static func light(hour: float, kind: String) -> float:
-	var level := sqrt(maxf(0.0, sun(hour)))
-	level *= float({"cloudy": 0.8, "rain": 0.6, "fog": 0.7}.get(kind, 1.0))
+static func light(hour: float, kind: String, rise: float = 6.0, sunset: float = 18.0) -> float:
+	var level := 0.0
+	if hour > rise and hour < sunset:
+		level = sqrt(maxf(0.0, sun(hour, rise, sunset)))
+	level *= float({"cloudy": 0.8, "rain": 0.6, "fog": 0.7, "snow": 0.7}.get(kind, 1.0))
 	return r2(maxf(0.05, level))
 
 
-static func temperature(hour: float, kind: String) -> int:
-	var t := 15.0 + 6.0 * sin(PI * (hour - 9.0) / 12.0)
-	t -= float({"rain": 3.0, "windy": 1.0, "fog": 1.0}.get(kind, 0.0))
-	return int(round(t))
+static func temperature(hour: float, kind: String, offset: float = 0.0) -> int:
+	var t := 15.0 + offset + 6.0 * sin(PI * (hour - 9.0) / 12.0)
+	t -= float({"rain": 3.0, "windy": 1.0, "fog": 1.0, "snow": 2.0}.get(kind, 0.0))
+	return int(floor(t + 0.5))
 
 
 static func clock_text(world_seconds: float) -> String:
@@ -145,24 +167,51 @@ func spell(now: float) -> int:
 	return int(floor(world_seconds(now) / (float(d["weather_hours"]) * 3600.0)))
 
 
+func season_index(ws: float) -> int:
+	return int(floor(ws / (float(d["season_days"]) * DAY))) % d["seasons"].size()
+
+
+func season(now: float) -> Dictionary:
+	var ws := world_seconds(now)
+	var length := float(d["season_days"]) * DAY
+	var s: Dictionary = d["seasons"][season_index(ws)]
+	return {"name": s["name"], "day": int(floor(fmod(ws, length) / DAY)) + 1, "days": int(d["season_days"]),
+		"year": int(floor(ws / (length * d["seasons"].size()))) + 1}
+
+
+func _season(now: float) -> Dictionary:
+	return d["seasons"][season_index(world_seconds(now))]
+
+
+## The weather of a spell: a function of the seed, the spell and the season it starts in.
+func spell_kind(s: int) -> String:
+	var start := s * float(d["weather_hours"]) * 3600.0
+	return weather_kind(s, int(d["seed"]), d["seasons"][season_index(start)]["weather"])
+
+
 func weather(now: float) -> Dictionary:
 	var s := spell(now)
-	var kind := weather_kind(s, int(d["seed"]), d["weather_kinds"])
-	return {"kind": kind, "temp_c": temperature(hour(now), kind),
+	var kind := spell_kind(s)
+	return {"kind": kind, "temp_c": temperature(hour(now), kind, float(_season(now)["temp"])),
 		"since": clock_text(s * float(d["weather_hours"]) * 3600.0)}
 
 
 func time(now: float) -> Dictionary:
 	var ws := world_seconds(now)
 	var h := hour(now)
-	return {"day": int(floor(ws / DAY)) + 1, "clock": clock_text(ws), "phase": phase(h),
-		"light": light(h, weather(now)["kind"]), "world_seconds": int(ws), "scale": d["time_scale"]}
+	var s := _season(now)
+	var named := season(now)
+	return {"day": int(floor(ws / DAY)) + 1, "clock": clock_text(ws),
+		"phase": phase(h, float(s["rise"]), float(s["set"])),
+		"light": light(h, weather(now)["kind"], float(s["rise"]), float(s["set"])),
+		"season": named["name"], "season_day": named["day"], "season_days": named["days"], "year": named["year"],
+		"world_seconds": int(ws), "scale": d["time_scale"]}
 
 
 func sight(now: float) -> float:
 	var kind: String = weather(now)["kind"]
-	var far := float(d["sight_night"]) + (float(d["sight_day"]) - float(d["sight_night"])) * light(hour(now), kind)
-	if kind == "fog":
+	var far := float(d["sight_night"]) + (float(d["sight_day"]) - float(d["sight_night"])) * float(time(now)["light"])
+	if kind == "fog" or kind == "snow":
 		far *= 0.5
 	return r1(far)
 
@@ -171,9 +220,11 @@ func sight(now: float) -> float:
 
 func tick(now: float) -> void:
 	_walk(now)
+	grow(now)
 	var ws := world_seconds(now)
 	var h := int(floor(ws / 3600.0))
-	var p := phase(hour(now))
+	var p: String = time(now)["phase"]
+	var named := season(now)
 	var s := spell(now)
 	if last_hour != null and h != last_hour:
 		emit("hour", "", {"day": int(floor(ws / DAY)) + 1, "clock": clock_text(ws)})
@@ -182,9 +233,83 @@ func tick(now: float) -> void:
 	if last_spell != null and s != last_spell:
 		var w := weather(now)
 		emit("weather", "the weather turned: %s" % w["kind"], w)
+	if last_season != null and named["name"] != last_season:
+		emit("season", "%s has come" % named["name"], {"season": named["name"], "year": named["year"]})
 	last_hour = h
 	last_phase = p
 	last_spell = s
+	last_season = named["name"]
+
+
+# ---------------------------------------------------------------------- growing
+
+func plants() -> Array:
+	var ids := objects.keys()
+	ids.sort()
+	var result := []
+	for id in ids:
+		if objects[id]["plant"] != null:
+			result.append(objects[id])
+	return result
+
+
+func _stage(species: Dictionary, growth: float) -> int:
+	var index := 0
+	for i in species["stages"].size():
+		if growth >= float(species["stages"][i][0]):
+			index = i
+	return index
+
+
+## Bring every plant up to now, one weather spell at a time (see rules.py: grow).
+func grow(now: float) -> void:
+	var ws := world_seconds(now)
+	var step := float(d["weather_hours"]) * 3600.0
+	var t := grown
+	while t < ws:
+		var s := int(floor(t / step))
+		var end := minf(ws, (s + 1) * step)
+		var current: Dictionary = d["seasons"][season_index(t)]
+		var rain := spell_kind(s) == "rain"
+		var days := (end - t) / DAY
+		for o in plants():
+			var p: Dictionary = o["plant"]
+			var species: Dictionary = d["plants"][p["species"]]
+			if rain:
+				p["moist_until"] = maxf(float(p["moist_until"]), end + DAY)
+			var rate := float(current["growth"]) * (1.0 if t < float(p["moist_until"]) else float(d["dry_growth"]))
+			var before := _stage(species, float(p["growth"]))
+			p["growth"] = float(p["growth"]) + days * rate
+			var after := _stage(species, float(p["growth"]))
+			if after != before:
+				var was: String = o["name"]
+				o["name"] = species["stages"][after][1]
+				o["desc"] = species["stages"][after][2]
+				emit("grow", "%s has grown into %s" % [was, o["name"]],
+					{"target": o["id"], "stage": after, "world_seconds": int(end)})
+			if after == species["stages"].size() - 1 and current["name"] in species["fruit_seasons"]:
+				p["ripening"] = float(p["ripening"]) + days
+				if float(p["ripening"]) >= float(species["fruit_days"]):
+					p["ripening"] = 0.0
+					_fruit(o, species, int(end))
+		t = end
+	grown = maxf(grown, ws)
+
+
+func _fruit(tree: Dictionary, species: Dictionary, ws: int) -> void:
+	var near := 0
+	for o in objects.values():
+		if o["kind"] == species["fruit"] and o["at"] != null \
+				and Vector2(o["at"][0] - tree["at"][0], o["at"][1] - tree["at"][1]).length() <= 2.0:
+			near += 1
+	if near >= int(species["fruit_max"]):
+		return
+	var p: Dictionary = tree["plant"]
+	var angle := deg_to_rad(fmod(float(p["bore"]) * 137.5, 360.0))
+	p["bore"] = int(p["bore"]) + 1
+	var fruit := _make(species["fruit"], [tree["at"][0] + 1.2 * cos(angle), tree["at"][1] + 1.2 * sin(angle)])
+	emit("fruit", "%s fell from %s" % [fruit["name"], tree["name"]],
+		{"target": fruit["id"], "tree": tree["id"], "world_seconds": ws})
 
 
 func _walk(now: float) -> void:
@@ -266,6 +391,8 @@ func _describe(o: Dictionary) -> Dictionary:
 		entry["in"] = o["in"]
 	if o["container"] or o["surface"]:
 		entry["holds"] = contents(o["id"])
+	if o["water"]:
+		entry["water"] = true
 	return entry
 
 
@@ -276,7 +403,7 @@ func observe(now: float, recent: Array = []) -> Dictionary:
 	var holding = null
 	if body["holding"] != null:
 		var held: Dictionary = objects[body["holding"]]
-		holding = {"id": held["id"], "name": held["name"]}
+		holding = {"id": held["id"], "name": held["name"], "water": held["water"]}
 	var near := []
 	for o in visible(now).slice(0, NEAR_MAX):
 		near.append(_describe(o))
@@ -319,6 +446,7 @@ func actions(now: float) -> Array:
 					and contents(o["id"]).size() < int(o["capacity"]):
 				menu.append({"action": "place", "target": held["id"], "where": o["id"],
 					"says": "put %s %s %s" % [held["name"], "in" if o["container"] else "on", o["name"]]})
+		menu.append_array(_hand_actions(held, close))
 		menu.append({"action": "look_at", "target": held["id"],
 			"says": "look closely at %s in your hand" % held["name"]})
 	else:
@@ -327,7 +455,8 @@ func actions(now: float) -> Array:
 				menu.append({"action": "pick_up", "target": o["id"], "says": "pick up %s" % o["name"]})
 	for o in close.slice(0, OFFER_NEAR):
 		menu.append({"action": "look_at", "target": o["id"], "says": "look closely at %s" % o["name"]})
-	var loose := far.filter(func(o): return o["in"] == null)
+	var loose := far.filter(func(o): return o["in"] == null and o["plant"] != null)  # what she planted first
+	loose.append_array(far.filter(func(o): return o["in"] == null and o["plant"] == null))
 	for o in loose.slice(0, OFFER_NEAR):
 		menu.append({"action": "go_to", "target": o["id"],
 			"says": "walk to %s (%.0f m)" % [o["name"], distance(where(o))]})
@@ -342,6 +471,64 @@ func actions(now: float) -> Array:
 			menu.append({"action": "go_to", "target": p["id"], "says": "walk to %s (%.0f m)" % [p["name"], dist]})
 	for o in far.slice(0, OFFER_FAR):
 		menu.append({"action": "look_at", "target": o["id"], "says": "look closely at %s" % o["name"]})
+	return menu
+
+
+func _recipe(held: Dictionary, other: Dictionary) -> Dictionary:
+	for r in d["recipes"]:
+		if r["hold"] == held["kind"] and r["with"] == other["kind"]:
+			return r
+	for r in d["recipes"]:
+		if r["with"] == held["kind"] and r["hold"] == other["kind"]:
+			return r
+	return {}
+
+
+func _at_water() -> bool:
+	var pond: Dictionary = d["pond"]
+	return distance(pond["at"]) <= float(pond["radius"]) + float(d["reach"])
+
+
+func _ahead() -> Array:
+	var ahead: Array = AHEAD.get(body["facing"], [0.0, 0.0])
+	return [body["at"][0] + ahead[0], body["at"][1] + ahead[1]]
+
+
+func _soil_problem(at: Array) -> String:
+	var pond: Dictionary = d["pond"]
+	if Vector2(at[0] - pond["at"][0], at[1] - pond["at"][1]).length() <= float(pond["radius"]):
+		return "the ground is under water here"
+	for o in plants():
+		if Vector2(at[0] - o["at"][0], at[1] - o["at"][1]).length() < float(d["plant_gap"]):
+			return "too close to %s" % o["name"]
+	return ""
+
+
+## What the thing in her hand makes possible: breaking, making, planting, filling, watering.
+func _hand_actions(held: Dictionary, close: Array) -> Array:
+	var menu := []
+	var kinds: Dictionary = d["kinds"]
+	if d["breaks"].has(held["kind"]) and contents(held["id"]).is_empty():
+		var says: String = d["breaks"][held["kind"]]["says"]
+		menu.append({"action": "break", "target": held["id"], "says": says.replace("{name}", held["name"])})
+	for o in close:
+		if o["id"] == held["id"] or o["in"] != null or not contents(o["id"]).is_empty():
+			continue
+		var r := _recipe(held, o)
+		if not r.is_empty():
+			menu.append({"action": "make", "target": held["id"], "where": o["id"],
+				"says": "make %s from %s and %s" % [kinds[r["makes"]]["name"], held["name"], o["name"]]})
+	if kinds.get(held["kind"], {}).get("plants") != null and _soil_problem(_ahead()) == "":
+		menu.append({"action": "plant", "target": held["id"], "says": "plant %s here" % held["name"]})
+	if held["vessel"]:
+		if not held["water"] and _at_water():
+			menu.append({"action": "fill", "target": held["id"],
+				"says": "fill %s with water from the pond" % held["name"]})
+		if held["water"]:
+			for o in close:
+				if o["plant"] != null:
+					menu.append({"action": "water", "target": held["id"], "where": o["id"],
+						"says": "water %s from %s" % [o["name"], held["name"]]})
 	return menu
 
 
@@ -371,7 +558,118 @@ func act(now: float, request: Dictionary) -> Dictionary:
 		return _pick_up(now, target)
 	if action == "place":
 		return _place(now, target, place)
+	if action in ["break", "make", "plant", "fill", "water"]:
+		if body["holding"] == null:
+			return refuse("NOT_HOLDING", "your hands are empty")
+		var held: Dictionary = objects[body["holding"]]
+		if target != null and target != "" and target != held["id"]:
+			return refuse("NOT_HOLDING", "you are holding %s, not that" % held["name"])
+		match action:
+			"break":
+				return _break(held)
+			"make":
+				return _make_from(now, held, place)
+			"plant":
+				return _plant(now, held)
+			"fill":
+				return _fill(held)
+			_:
+				return _water(now, held, place)
 	return refuse("UNKNOWN_ACTION", action)
+
+
+func _break(held: Dictionary) -> Dictionary:
+	if not d["breaks"].has(held["kind"]):
+		return refuse("NOT_BREAKABLE", "%s does not break" % held["name"])
+	if not contents(held["id"]).is_empty():
+		return refuse("NOT_BREAKABLE", "%s is not empty" % held["name"])
+	var into: Array = d["breaks"][held["kind"]]["into"]
+	objects.erase(held["id"])
+	body["holding"] = null
+	var ids := []
+	var names := []
+	for i in into.size():
+		var piece := _make(into[i], [body["at"][0] + 0.3 * (i - (into.size() - 1) / 2.0), body["at"][1] + 0.3])
+		ids.append(piece["id"])
+		names.append(piece["name"])
+	var listed := " and ".join(PackedStringArray(names))
+	emit("break", "you broke %s: %s" % [held["name"], listed], {"target": held["id"], "kind": held["kind"], "into": ids})
+	return {"done": true, "text": "%s is now %s, on the ground" % [held["name"], listed]}
+
+
+func _make_from(now: float, held: Dictionary, place) -> Dictionary:
+	if place == null or not objects.has(place):
+		return _missing(place)
+	var other: Dictionary = objects[place]
+	if _unseen(now, other):
+		return refuse("NOT_VISIBLE", "you cannot see %s from here" % other["name"])
+	if other["id"] == held["id"] or other["held"]:
+		return refuse("NO_RECIPE", "it takes two things")
+	if distance(where(other)) > float(d["reach"]):
+		return refuse("TOO_FAR", "%s is out of reach" % other["name"])
+	var r := _recipe(held, other)
+	if r.is_empty() or other["in"] != null or not contents(other["id"]).is_empty() or not contents(held["id"]).is_empty():
+		return refuse("NO_RECIPE", "nothing comes of %s and %s" % [held["name"], other["name"]])
+	var at: Array = [other["at"][0], other["at"][1]]
+	objects.erase(held["id"])
+	objects.erase(other["id"])
+	body["holding"] = null
+	var thing := _make(r["makes"], at)
+	emit("make", "you made %s from %s and %s" % [thing["name"], held["name"], other["name"]],
+		{"target": thing["id"], "kind": thing["kind"], "frm": [held["id"], other["id"]], "at": [r2(at[0]), r2(at[1])]})
+	return {"done": true, "text": "you made %s; it lies where %s was" % [thing["name"], other["name"]]}
+
+
+func _plant(now: float, held: Dictionary) -> Dictionary:
+	var species_name = d["kinds"].get(held["kind"], {}).get("plants")
+	if species_name == null:
+		return refuse("NOT_PLANTABLE", "%s will not grow" % held["name"])
+	var at := _ahead()
+	var problem := _soil_problem(at)
+	if problem != "":
+		return refuse("NO_ROOM", problem)
+	var species: Dictionary = d["plants"][species_name]
+	objects.erase(held["id"])
+	body["holding"] = null
+	var plant := _make("plant", at)
+	plant["name"] = species["stages"][0][1]
+	plant["desc"] = species["stages"][0][2]
+	var ws := world_seconds(now)
+	plant["plant"] = {"species": species_name, "growth": 0.0, "moist_until": ws, "ripening": 0.0, "bore": 0,
+		"planted": int(ws)}
+	emit("plant", "you planted %s" % held["name"], {"target": plant["id"], "seed": held["id"],
+		"species": species_name, "at": [r2(at[0]), r2(at[1])]})
+	return {"done": true, "text": "you planted %s in the ground in front of you" % held["name"]}
+
+
+func _fill(held: Dictionary) -> Dictionary:
+	if not held["vessel"]:
+		return refuse("NO_WATER", "%s cannot hold water" % held["name"])
+	if held["water"]:
+		return refuse("NO_WATER", "%s is already full" % held["name"])
+	if not _at_water():
+		return refuse("TOO_FAR", "there is no water within reach")
+	held["water"] = true
+	emit("fill", "you filled %s at the pond" % held["name"], {"target": held["id"]})
+	return {"done": true, "text": "%s is full of water" % held["name"]}
+
+
+func _water(now: float, held: Dictionary, place) -> Dictionary:
+	if not held["vessel"] or not held["water"]:
+		return refuse("NO_WATER", "there is no water in %s" % held["name"])
+	if place == null or not objects.has(place):
+		return _missing(place)
+	var plant: Dictionary = objects[place]
+	if plant["plant"] == null:
+		return refuse("NOT_A_PLANT", "%s is not something you planted" % plant["name"])
+	if _unseen(now, plant):
+		return refuse("NOT_VISIBLE", "you cannot see %s from here" % plant["name"])
+	if distance(where(plant)) > float(d["reach"]):
+		return refuse("TOO_FAR", "%s is out of reach" % plant["name"])
+	held["water"] = false
+	plant["plant"]["moist_until"] = maxf(float(plant["plant"]["moist_until"]), world_seconds(now) + DAY)
+	emit("water", "you watered %s" % plant["name"], {"target": plant["id"], "vessel": held["id"]})
+	return {"done": true, "text": "you pour the water onto %s; the soil is dark and wet" % plant["name"]}
 
 
 func _missing(oid) -> Dictionary:
@@ -434,6 +732,11 @@ func _look_at(now: float, target) -> Dictionary:
 	detail["desc"] = o["desc"]
 	if time(now)["light"] < 0.2 and not o["held"] and distance(at) > 2.0:
 		detail["desc"] = "too dark to make out more than its shape"
+	if o["plant"] != null:
+		var moist: bool = world_seconds(now) < float(o["plant"]["moist_until"])
+		detail["desc"] += "; the soil around it is " + ("moist" if moist else "dry")
+	if o["vessel"]:
+		detail["desc"] += ", full of water" if o["water"] else ", empty"
 	if o["held"]:
 		detail["held"] = true
 	if o["container"] or o["surface"]:
@@ -475,8 +778,7 @@ func _place(now: float, target, place) -> Dictionary:
 	if target != null and target != "" and target != held["id"]:
 		return refuse("NOT_HOLDING", "you are holding %s, not that" % held["name"])
 	if place == null or place == "" or place == "here":
-		var ahead: Array = AHEAD.get(body["facing"], [0.0, 0.0])
-		held["at"] = [body["at"][0] + ahead[0], body["at"][1] + ahead[1]]
+		held["at"] = _ahead()
 		held["in"] = null
 		held["held"] = false
 		body["holding"] = null

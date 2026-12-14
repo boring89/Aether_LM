@@ -69,7 +69,7 @@ class RulesTest(unittest.TestCase):
                           direction(0.1, 0.1)], ["north", "east", "south", "west", "north-east", "here"])
         self.assertGreater(light(12, "clear"), light(12, "rain"))
         self.assertEqual(light(0, "clear"), 0.05)
-        kinds = load_definition()["weather_kinds"]
+        kinds = load_definition()["seasons"][0]["weather"]
         seen = {weather_kind(s, 4517, kinds) for s in range(60)}
         self.assertEqual(seen, set(kinds))  # every kind comes up
         self.assertEqual(weather_kind(3, 4517, kinds), weather_kind(3, 4517, kinds))

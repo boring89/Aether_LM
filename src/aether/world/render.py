@@ -14,7 +14,7 @@ DO = re.compile(r"^\s*(?:DO|ACTION)?\s*[:：]?\s*\[?(\d{1,2})\]?\s*[.。)]?\s*$"
 LEAVE = re.compile(r"^\s*LEAVE\b", re.IGNORECASE)
 WHY = re.compile(r"^\s*WHY\s*[:：]\s*(.+)$", re.IGNORECASE)
 
-WEATHER = {"clear": "clear sky", "cloudy": "cloudy", "rain": "raining", "fog": "foggy", "windy": "windy"}
+WEATHER = {"clear": "clear sky", "cloudy": "cloudy", "rain": "raining", "fog": "foggy", "windy": "windy", "snow": "snowing"}
 
 
 def offered(observation: dict) -> list[dict]:
@@ -24,11 +24,14 @@ def offered(observation: dict) -> list[dict]:
 
 def describe(observation: dict) -> str:
     t, w, me = observation["time"], observation["weather"], observation["self"]
-    lines = [f"Day {t['day']}, {t['clock']} ({t['phase']}). Weather: {WEATHER.get(w['kind'], w['kind'])}, "
+    lines = [f"Day {t['day']}, {t['clock']} ({t['phase']}). {t['season'].capitalize()}, day {t['season_day']} of "
+             f"{t['season_days']}, year {t['year']}. Weather: {WEATHER.get(w['kind'], w['kind'])}, "
              f"{w['temp_c']} °C. You can see about {observation['sight']:.0f} m.",
              f"You are at {me['place']}, facing {me['facing']}."
              + (f" You are {me['doing']}." if me.get("doing") else "")
-             + (f" You are holding {me['holding']['name']}." if me.get("holding") else " Your hands are empty.")]
+             + (f" You are holding {me['holding']['name']}"
+               + (" (full of water)." if me["holding"].get("water") else ".") if me.get("holding")
+               else " Your hands are empty.")]
     near = observation.get("near") or []
     if near:
         lines.append("What you see:")
@@ -39,6 +42,8 @@ def describe(observation: dict) -> str:
                 extra += f", on or in {_name(near, o['in'])}"
             if o.get("holds"):
                 extra += ", holding " + ", ".join(_name(near, i) for i in o["holds"])
+            if o.get("water"):
+                extra += ", full of water"
             if o.get("reach"):
                 extra += " (within reach)"
             lines.append(f"- {o['name']}: {where}{extra}")

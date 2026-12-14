@@ -20,20 +20,21 @@ from __future__ import annotations
 import json
 import re
 
-PROTOCOL = 1
+PROTOCOL = 2
 MAX_LINE = 16_384
 MAX_WAIT = 60.0
 DEFAULT_PORT = 7471
 
 OPS = ("hello", "observe", "act", "wait", "state", "subscribe", "bye")
 ROLES = ("agent", "spectator")
-ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop")
+ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill", "water")
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 # error codes, the same on both sides
 ERRORS = ("BAD_REQUEST", "UNKNOWN_OP", "UNKNOWN_ACTION", "NO_HELLO", "BUSY", "NO_TARGET", "NOT_VISIBLE",
           "TOO_FAR", "NOT_PORTABLE", "HANDS_FULL", "NOT_HOLDING", "NOT_A_CONTAINER", "FULL", "WALKING",
-          "ALREADY_THERE", "NOT_ALLOWED")
+          "ALREADY_THERE", "NOT_ALLOWED", "NOT_BREAKABLE", "NO_RECIPE", "NOT_PLANTABLE", "NO_ROOM", "NO_WATER",
+          "NOT_A_PLANT")
 
 
 class ProtocolError(Exception):

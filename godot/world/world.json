@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "the meadow",
   "seed": 4517,
   "size": 64,
@@ -15,8 +15,49 @@
     {"at": [-22, 20], "radius": 8, "height": 2.0}
   ],
   "pond": {"at": [-10, 8], "radius": 5, "depth": 1.0},
-  "weather_kinds": ["clear", "clear", "cloudy", "cloudy", "rain", "fog", "windy"],
   "weather_hours": 4,
+  "season_days": 6,
+  "seasons": [
+    {"name": "spring", "rise": 6, "set": 18, "temp": 0, "growth": 1.0,
+     "weather": ["clear", "clear", "cloudy", "cloudy", "rain", "rain", "fog", "windy"]},
+    {"name": "summer", "rise": 5, "set": 20, "temp": 6, "growth": 1.0,
+     "weather": ["clear", "clear", "clear", "clear", "cloudy", "rain", "windy"]},
+    {"name": "autumn", "rise": 6, "set": 18, "temp": -2, "growth": 0.5,
+     "weather": ["clear", "cloudy", "cloudy", "rain", "rain", "fog", "fog", "windy"]},
+    {"name": "winter", "rise": 7, "set": 17, "temp": -13, "growth": 0.0,
+     "weather": ["clear", "cloudy", "cloudy", "snow", "snow", "snow", "fog", "windy"]}
+  ],
+  "dry_growth": 0.25,
+  "plant_gap": 1.5,
+  "kinds": {
+    "seed": {"name": "an apple seed", "desc": "a small brown apple seed", "portable": true, "plants": "apple-tree"},
+    "twig": {"name": "a short stick", "desc": "half of a broken stick", "portable": true},
+    "hammer": {"name": "a stone hammer", "desc": "a stone bound to a stick; you made it", "portable": true},
+    "quill": {"name": "a quill", "desc": "a feather fixed to a short stick; you made it", "portable": true},
+    "cairn": {"name": "a small cairn", "desc": "two stones set one on the other; you built it", "portable": false,
+              "surface": true, "capacity": 1},
+    "apple": {"name": "an apple", "desc": "a fresh apple that fell from a tree you planted", "portable": true},
+    "plant": {"name": "a plant", "desc": "", "portable": false}
+  },
+  "breaks": {
+    "apple": {"into": ["seed", "seed"], "says": "split {name} open for its seeds"},
+    "stick": {"into": ["twig", "twig"], "says": "break {name} in two"}
+  },
+  "recipes": [
+    {"hold": "stick", "with": "stone", "makes": "hammer"},
+    {"hold": "twig", "with": "feather", "makes": "quill"},
+    {"hold": "stone", "with": "stone", "makes": "cairn"}
+  ],
+  "plants": {
+    "apple-tree": {
+      "stages": [[0, "a planted apple seed", "a small mound of earth with a seed under it"],
+                 [0.5, "an apple sprout", "two small leaves on a thin green stem"],
+                 [2, "an apple sapling", "a sapling as high as a knee"],
+                 [5, "a young apple tree", "a slender tree a little taller than you"],
+                 [9, "an apple tree", "an apple tree you planted, with a full crown"]],
+      "fruit": "apple", "fruit_seasons": ["autumn"], "fruit_days": 1.0, "fruit_max": 3
+    }
+  },
   "places": [
     {"id": "meadow", "name": "the meadow", "at": [0, 0]},
     {"id": "pond", "name": "the pond", "at": [-10, 8]},
@@ -48,8 +89,8 @@
      "surface": true, "capacity": 3, "desc": "a plain wooden bench facing the pond"},
     {"id": "table", "kind": "table", "name": "a wooden table", "at": [-12, -12], "portable": false,
      "surface": true, "capacity": 4, "desc": "a small square table inside the cabin"},
-    {"id": "cup", "kind": "cup", "name": "a clay cup", "in": "table", "portable": true,
-     "desc": "a brown clay cup, empty"},
+    {"id": "cup", "kind": "cup", "name": "a clay cup", "in": "table", "portable": true, "vessel": true,
+     "desc": "a brown clay cup"},
     {"id": "lantern", "kind": "lantern", "name": "a brass lantern", "in": "table", "portable": true,
      "desc": "a small brass lantern with a glass window"},
     {"id": "feather", "kind": "feather", "name": "a grey feather", "at": [18.5, 12.5], "portable": true,

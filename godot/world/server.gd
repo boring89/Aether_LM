@@ -4,14 +4,15 @@ extends RefCounted
 
 const Rules := preload("res://world.gd")
 
-const SERVER := "godot-world/1"
-const PROTOCOL := 1
+const SERVER := "godot-world/2"
+const PROTOCOL := 2
 const MAX_LINE := 16384
 const MAX_WAIT := 60.0
 const OPS := ["hello", "observe", "act", "wait", "state", "subscribe", "bye"]
 const ROLES := ["agent", "spectator"]
-const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop"]
-const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at"]
+const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill",
+	"water"]
+const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water"]
 const SAVE_EVERY := 30.0
 const RECENT := 200
 
@@ -48,14 +49,14 @@ func _init(world_definition: Dictionary, dir: String) -> void:
 			seq = int(state.get("seq", 0))
 	var t := now()
 	rules = Rules.new(definition, t, state)
-	rules.tick(t)
-	rules.drain()
+	rules.tick(t)  # what grew or fell while the server was down is logged after "start"
 	if state == null:
 		event("start", "the world server started", "world", {"server": SERVER, "away": null})
 	else:
 		var away := t - float(state["saved"])
 		event("start", "the world server came back; %.0f s passed meanwhile" % away, "world",
 			{"server": SERVER, "away": snappedf(away, 0.1)})
+	flush()
 	save()
 
 

@@ -14,7 +14,9 @@ const COLOURS := {
 	"tree": Color(0.2, 0.45, 0.2), "apple": Color(0.8, 0.15, 0.15), "stick": Color(0.55, 0.4, 0.25),
 	"basket": Color(0.75, 0.6, 0.35), "stone": Color(0.8, 0.8, 0.8), "rock": Color(0.45, 0.47, 0.45),
 	"bench": Color(0.5, 0.35, 0.2), "table": Color(0.5, 0.35, 0.2), "cup": Color(0.6, 0.4, 0.3),
-	"lantern": Color(0.85, 0.7, 0.3), "feather": Color(0.7, 0.7, 0.75)}
+	"lantern": Color(0.85, 0.7, 0.3), "feather": Color(0.7, 0.7, 0.75), "seed": Color(0.4, 0.25, 0.1),
+	"twig": Color(0.55, 0.4, 0.25), "hammer": Color(0.5, 0.5, 0.5), "quill": Color(0.9, 0.9, 0.95),
+	"cairn": Color(0.6, 0.6, 0.6), "plant": Color(0.3, 0.65, 0.25)}
 
 var server
 var definition: Dictionary
@@ -118,14 +120,6 @@ func _build() -> void:
 	water.position = Vector3(pond["at"][0], -0.3, pond["at"][1])
 	add_child(water)
 
-	for o in definition["objects"]:
-		var node := MeshInstance3D.new()
-		node.name = o["id"]
-		node.mesh = _shape(o["kind"])
-		node.material_override = _material(COLOURS.get(o["kind"], Color.GRAY))
-		add_child(node)
-		nodes[o["id"]] = node
-
 	body_node = MeshInstance3D.new()
 	body_node.name = "Aether"
 	var capsule := CapsuleMesh.new()
@@ -189,21 +183,45 @@ func _sync() -> void:
 	var rules = server.rules
 	var at: Array = rules.body["at"]
 	body_node.position = Vector3(at[0], height(at[0], at[1]) + 0.8, at[1])
-	for id in nodes:
+	for id in nodes.keys():
+		if not rules.objects.has(id):  # broken, used up or planted
+			nodes[id].queue_free()
+			nodes.erase(id)
+	for id in rules.objects:
 		var o: Dictionary = rules.objects[id]
+		if not nodes.has(id):  # there from the start, or made, fallen or grown since
+			var node := MeshInstance3D.new()
+			node.name = id
+			node.material_override = _material(COLOURS.get(o["kind"], Color.GRAY))
+			add_child(node)
+			nodes[id] = node
 		var p: Array = rules.where(o)
 		var y := height(p[0], p[1])
+		var tall := 0.0
+		if o["plant"] != null:
+			tall = clampf(float(o["plant"]["growth"]) / 9.0, 0.05, 1.0) * 4.0
+			if nodes[id].get_meta("tall", -1.0) != snappedf(tall, 0.1):
+				var crown := SphereMesh.new()
+				crown.radius = maxf(0.08, tall * 0.4)
+				crown.height = maxf(0.16, tall)
+				nodes[id].mesh = crown
+				nodes[id].set_meta("tall", snappedf(tall, 0.1))
+		elif nodes[id].mesh == null:
+			nodes[id].mesh = _shape(o["kind"])
 		if o["held"]:
 			y += 1.0
 		elif o["in"] != null:
 			y += 0.8
 		elif o["kind"] == "tree":
 			y += 3.0
+		elif o["plant"] != null:
+			y += tall / 2.0
 		else:
 			y += 0.1
 		nodes[id].position = Vector3(p[0], y, p[1])
 	var hour: float = rules.hour(server.now())
-	sun.rotation = Vector3(-PI * (hour - 6.0) / 12.0, 0.4, 0.0)
+	var season: Dictionary = rules._season(server.now())
+	sun.rotation = Vector3(-PI * (hour - float(season["rise"])) / (float(season["set"]) - float(season["rise"])), 0.4, 0.0)
 	var light: float = rules.time(server.now())["light"]
 	sun.light_energy = light
 	environment.ambient_light_energy = 0.2 + 0.8 * light

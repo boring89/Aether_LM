@@ -20,7 +20,10 @@ from .protocol import ProtocolError
 DEFINITION = Path(__file__).resolve().parents[3] / "godot" / "world" / "world.json"
 DAY = 86400.0
 COMPASS = ("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")
+AHEAD = {"north": (0.0, -0.5), "north-east": (0.35, -0.35), "east": (0.5, 0.0), "south-east": (0.35, 0.35),
+         "south": (0.0, 0.5), "south-west": (-0.35, 0.35), "west": (-0.5, 0.0), "north-west": (-0.35, -0.35)}
 NEAR_MAX = 12  # objects in an observation
+FIRST_MADE = 100  # ids of things that come into being: seed-100, plant-101, ...
 OFFER_NEAR = 6  # of each kind of action on the menu
 OFFER_FAR = 4
 
@@ -29,12 +32,12 @@ def load_definition(path: Path | None = None) -> dict:
     return json.loads(Path(path or DEFINITION).read_text("utf-8"))
 
 
-def phase(hour: float) -> str:
-    if hour < 5 or hour >= 20:
+def phase(hour: float, rise: float = 6.0, sunset: float = 18.0) -> str:
+    if hour < rise - 1 or hour >= sunset + 2:
         return "night"
-    if hour < 7:
+    if hour < rise + 1:
         return "dawn"
-    if hour < 18:
+    if hour < sunset:
         return "day"
     return "dusk"
 
@@ -52,20 +55,22 @@ def weather_kind(spell: int, seed: int, kinds: list[str]) -> str:
     return kinds[x % len(kinds)]
 
 
-def sun(hour: float) -> float:
-    return math.sin(math.pi * (hour - 6.0) / 12.0)
+def sun(hour: float, rise: float = 6.0, sunset: float = 18.0) -> float:
+    return math.sin(math.pi * (hour - rise) / (sunset - rise))
 
 
-def light(hour: float, kind: str) -> float:
-    level = math.sqrt(max(0.0, sun(hour)))  # the sky is bright well before the sun is high
-    level *= {"cloudy": 0.8, "rain": 0.6, "fog": 0.7}.get(kind, 1.0)
+def light(hour: float, kind: str, rise: float = 6.0, sunset: float = 18.0) -> float:
+    level = 0.0
+    if rise < hour < sunset:
+        level = math.sqrt(max(0.0, sun(hour, rise, sunset)))  # the sky is bright well before the sun is high
+    level *= {"cloudy": 0.8, "rain": 0.6, "fog": 0.7, "snow": 0.7}.get(kind, 1.0)
     return round(max(0.05, level), 2)
 
 
-def temperature(hour: float, kind: str) -> int:
-    t = 15.0 + 6.0 * math.sin(math.pi * (hour - 9.0) / 12.0)
-    t -= {"rain": 3.0, "windy": 1.0, "fog": 1.0}.get(kind, 0.0)
-    return int(round(t))
+def temperature(hour: float, kind: str, offset: float = 0.0) -> int:
+    t = 15.0 + offset + 6.0 * math.sin(math.pi * (hour - 9.0) / 12.0)
+    t -= {"rain": 3.0, "windy": 1.0, "fog": 1.0, "snow": 2.0}.get(kind, 0.0)
+    return int(math.floor(t + 0.5))
 
 
 def clock_text(world_seconds: float) -> str:
@@ -96,29 +101,45 @@ class Rules:
             self.start_world = float(state["start_world"])
             self.objects = copy.deepcopy(state["objects"])
             self.body = copy.deepcopy(state["body"])
+            self.made = int(state["made"])
+            self.grown = float(state["grown"])
         else:
             self.epoch = float(now)
             self.start_world = float(definition.get("start_hour", 6)) * 3600.0
             self.objects = {}
+            self.made = FIRST_MADE
+            self.grown = self.start_world
             for o in definition["objects"]:
-                obj = {"id": o["id"], "kind": o["kind"], "name": o["name"], "desc": o.get("desc", ""),
-                       "portable": bool(o.get("portable")), "container": bool(o.get("container")),
-                       "surface": bool(o.get("surface")), "capacity": int(o.get("capacity", 0)),
-                       "at": [float(o["at"][0]), float(o["at"][1])] if "at" in o else None,
-                       "in": o.get("in"), "held": False}
-                self.objects[obj["id"]] = obj
+                self.objects[o["id"]] = self._thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
             self.body = {"at": [float(definition["spawn"][0]), float(definition["spawn"][1])], "holding": None,
                          "facing": "north", "walk": None}
         self.places = {p["id"]: p for p in definition["places"]}
         self.last_phase = None
         self.last_spell = None
         self.last_hour = None
+        self.last_season = None
 
     # ------------------------------------------------------------------ state
 
+    @staticmethod
+    def _thing(oid: str, kind: str, props: dict, at=None, into=None) -> dict:
+        return {"id": oid, "kind": kind, "name": props["name"], "desc": props.get("desc", ""),
+                "portable": bool(props.get("portable")), "container": bool(props.get("container")),
+                "surface": bool(props.get("surface")), "capacity": int(props.get("capacity", 0)),
+                "vessel": bool(props.get("vessel")), "water": False, "plant": None,
+                "at": [float(at[0]), float(at[1])] if at is not None else None, "in": into, "held": False}
+
+    def _make(self, kind: str, at=None, into=None) -> dict:
+        """A new thing of a kind from the definition's ``kinds``, with the next id."""
+        oid = f"{kind}-{self.made}"
+        self.made += 1
+        obj = self._thing(oid, kind, self.d["kinds"][kind], at, into)
+        self.objects[oid] = obj
+        return obj
+
     def state(self) -> dict:
         return {"epoch": self.epoch, "start_world": self.start_world, "objects": copy.deepcopy(self.objects),
-                "body": copy.deepcopy(self.body)}
+                "body": copy.deepcopy(self.body), "made": self.made, "grown": self.grown}
 
     def emit(self, event: str, text: str = "", /, **data) -> None:
         self.out.append({"kind": event, "text": text, "data": data})
@@ -135,25 +156,48 @@ class Rules:
     def hour(self, now: float) -> float:
         return (self.world_seconds(now) % DAY) / 3600.0
 
+    def season_index(self, world_seconds: float) -> int:
+        return int(world_seconds // (float(self.d["season_days"]) * DAY)) % len(self.d["seasons"])
+
+    def season(self, now: float) -> dict:
+        ws = self.world_seconds(now)
+        length = float(self.d["season_days"]) * DAY
+        s = self.d["seasons"][self.season_index(ws)]
+        return {"name": s["name"], "day": int((ws % length) // DAY) + 1, "days": int(self.d["season_days"]),
+                "year": int(ws // (length * len(self.d["seasons"]))) + 1}
+
+    def _season(self, now: float) -> dict:
+        return self.d["seasons"][self.season_index(self.world_seconds(now))]
+
+    def spell_kind(self, spell: int) -> str:
+        """The weather of a spell: a function of the seed, the spell and the season it starts in."""
+        start = spell * float(self.d["weather_hours"]) * 3600.0
+        kinds = self.d["seasons"][self.season_index(start)]["weather"]
+        return weather_kind(spell, int(self.d["seed"]), kinds)
+
     def weather(self, now: float) -> dict:
         ws = self.world_seconds(now)
         hours = float(self.d["weather_hours"])
         spell = weather_spell(ws, hours)
-        kind = weather_kind(spell, int(self.d["seed"]), self.d["weather_kinds"])
-        h = self.hour(now)
-        return {"kind": kind, "temp_c": temperature(h, kind), "since": clock_text(spell * hours * 3600)}
+        kind = self.spell_kind(spell)
+        return {"kind": kind, "temp_c": temperature(self.hour(now), kind, float(self._season(now)["temp"])),
+                "since": clock_text(spell * hours * 3600)}
 
     def time(self, now: float) -> dict:
         ws = self.world_seconds(now)
         h = self.hour(now)
-        kind = self.weather(now)["kind"]
-        return {"day": int(ws // DAY) + 1, "clock": clock_text(ws), "phase": phase(h), "light": light(h, kind),
+        s = self._season(now)
+        season = self.season(now)
+        return {"day": int(ws // DAY) + 1, "clock": clock_text(ws), "phase": phase(h, s["rise"], s["set"]),
+                "light": light(h, self.weather(now)["kind"], s["rise"], s["set"]),
+                "season": season["name"], "season_day": season["day"], "season_days": season["days"],
+                "year": season["year"],
                 "world_seconds": int(ws), "scale": self.d["time_scale"]}
 
     def sight(self, now: float) -> float:
         t = self.time(now)
         far = float(self.d["sight_night"]) + (float(self.d["sight_day"]) - float(self.d["sight_night"])) * t["light"]
-        if self.weather(now)["kind"] == "fog":
+        if self.weather(now)["kind"] in ("fog", "snow"):
             far *= 0.5
         return round(far, 1)
 
@@ -162,9 +206,11 @@ class Rules:
     def tick(self, now: float) -> None:
         """Move the body, and note the hour, the phase of the day and the weather turning."""
         self._walk(now)
+        self.grow(now)
         ws = self.world_seconds(now)
         hour = int(ws // 3600)
-        p = phase(self.hour(now))
+        p = self.time(now)["phase"]
+        season = self.season(now)
         spell = weather_spell(ws, float(self.d["weather_hours"]))
         if self.last_hour is not None and hour != self.last_hour:
             self.emit("hour", "", day=int(ws // DAY) + 1, clock=clock_text(ws))
@@ -174,7 +220,68 @@ class Rules:
         if self.last_spell is not None and spell != self.last_spell:
             w = self.weather(now)
             self.emit("weather", f"the weather turned: {w['kind']}", **w)
-        self.last_hour, self.last_phase, self.last_spell = hour, p, spell
+        if self.last_season is not None and season["name"] != self.last_season:
+            self.emit("season", f"{season['name']} has come", season=season["name"], year=season["year"])
+        self.last_hour, self.last_phase, self.last_spell, self.last_season = hour, p, spell, season["name"]
+
+    # ------------------------------------------------------------------ growing
+
+    def plants(self) -> list[dict]:
+        return [self.objects[i] for i in sorted(self.objects) if self.objects[i]["plant"]]
+
+    def _stage(self, species: dict, growth: float) -> int:
+        index = 0
+        for i, stage in enumerate(species["stages"]):
+            if growth >= float(stage[0]):
+                index = i
+        return index
+
+    def grow(self, now: float) -> None:
+        """Bring every plant up to now, one weather spell at a time: rain keeps the soil moist for a day,
+        a plant grows at the season's rate (a quarter of it in dry soil), and a grown tree drops fruit in its
+        season. The same steps whether the server ran all along or was down for a week."""
+        ws = self.world_seconds(now)
+        step = float(self.d["weather_hours"]) * 3600.0
+        t = self.grown
+        while t < ws:
+            spell = int(t // step)
+            end = min(ws, (spell + 1) * step)
+            season = self.d["seasons"][self.season_index(t)]
+            rain = self.spell_kind(spell) == "rain"
+            days = (end - t) / DAY
+            for o in self.plants():
+                p = o["plant"]
+                species = self.d["plants"][p["species"]]
+                if rain:
+                    p["moist_until"] = max(p["moist_until"], end + DAY)
+                rate = float(season["growth"]) * (1.0 if t < p["moist_until"] else float(self.d["dry_growth"]))
+                before = self._stage(species, p["growth"])
+                p["growth"] += days * rate
+                after = self._stage(species, p["growth"])
+                if after != before:
+                    was = o["name"]
+                    o["name"], o["desc"] = species["stages"][after][1], species["stages"][after][2]
+                    self.emit("grow", f"{was} has grown into {o['name']}", target=o["id"], stage=after,
+                              world_seconds=int(end))
+                if after == len(species["stages"]) - 1 and season["name"] in species["fruit_seasons"]:
+                    p["ripening"] += days
+                    if p["ripening"] >= float(species["fruit_days"]):
+                        p["ripening"] = 0.0
+                        self._fruit(o, species, int(end))
+            t = end
+        self.grown = max(self.grown, ws)
+
+    def _fruit(self, tree: dict, species: dict, world_seconds: int) -> None:
+        near = [o for o in self.objects.values() if o["kind"] == species["fruit"] and o["at"] is not None
+                and math.hypot(o["at"][0] - tree["at"][0], o["at"][1] - tree["at"][1]) <= 2.0]
+        if len(near) >= int(species["fruit_max"]):
+            return
+        p = tree["plant"]
+        angle = math.radians((p["bore"] * 137.5) % 360.0)
+        p["bore"] += 1
+        fruit = self._make(species["fruit"], [tree["at"][0] + 1.2 * math.cos(angle), tree["at"][1] + 1.2 * math.sin(angle)])
+        self.emit("fruit", f"{fruit['name']} fell from {tree['name']}", target=fruit["id"], tree=tree["id"],
+                  world_seconds=world_seconds)
 
     def _walk(self, now: float) -> None:
         walk = self.body["walk"]
@@ -233,6 +340,8 @@ class Rules:
             entry["in"] = o["in"]
         if o["container"] or o["surface"]:
             entry["holds"] = self.contents(o["id"])
+        if o["water"]:
+            entry["water"] = True
         return entry
 
     # ------------------------------------------------------------------ what she perceives
@@ -253,7 +362,8 @@ class Rules:
         return {"time": self.time(now), "weather": self.weather(now),
                 "self": {"at": [r2(b["at"][0]), r2(b["at"][1])], "place": here["name"], "place_id": here["id"],
                          "facing": b["facing"], "doing": doing,
-                         "holding": {"id": holding["id"], "name": holding["name"]} if holding else None},
+                         "holding": {"id": holding["id"], "name": holding["name"],
+                                     "water": holding["water"]} if holding else None},
                 "sight": self.sight(now), "near": near, "places": places,
                 "actions": self.actions(now), "recent": list(recent or [])[-10:]}
 
@@ -279,6 +389,7 @@ class Rules:
                     word = "in" if o["container"] else "on"
                     out.append({"action": "place", "target": held["id"], "where": o["id"],
                                 "says": f"put {held['name']} {word} {o['name']}"})
+            out.extend(self._hand_actions(now, held, close))
             out.append({"action": "look_at", "target": held["id"],
                         "says": f"look closely at {held['name']} in your hand"})
         else:
@@ -287,7 +398,9 @@ class Rules:
                     out.append({"action": "pick_up", "target": o["id"], "says": f"pick up {o['name']}"})
         for o in close[:OFFER_NEAR]:
             out.append({"action": "look_at", "target": o["id"], "says": f"look closely at {o['name']}"})
-        for o in [o for o in far if not o["in"]][:OFFER_NEAR]:
+        loose = [o for o in far if not o["in"]]
+        loose = [o for o in loose if o["plant"]] + [o for o in loose if not o["plant"]]  # what she planted first
+        for o in loose[:OFFER_NEAR]:
             d = self.distance(self.where(o))
             out.append({"action": "go_to", "target": o["id"], "says": f"walk to {o['name']} ({d:.0f} m)"})
         for p in sorted(self.places.values(), key=lambda p: (self.distance(p["at"]), p["id"])):
@@ -296,6 +409,58 @@ class Rules:
                 out.append({"action": "go_to", "target": p["id"], "says": f"walk to {p['name']} ({d:.0f} m)"})
         for o in far[:OFFER_FAR]:
             out.append({"action": "look_at", "target": o["id"], "says": f"look closely at {o['name']}"})
+        return out
+
+    def _recipe(self, held: dict, other: dict) -> dict | None:
+        for r in self.d["recipes"]:
+            if r["hold"] == held["kind"] and r["with"] == other["kind"]:
+                return r
+        for r in self.d["recipes"]:
+            if r["with"] == held["kind"] and r["hold"] == other["kind"]:
+                return r
+        return None
+
+    def _at_water(self) -> bool:
+        pond = self.d["pond"]
+        return self.distance(pond["at"]) <= float(pond["radius"]) + float(self.d["reach"])
+
+    def _ahead(self) -> list[float]:
+        dx, dz = AHEAD.get(self.body["facing"], (0.0, 0.0))
+        return [self.body["at"][0] + dx, self.body["at"][1] + dz]
+
+    def _soil_problem(self, at: list[float]) -> str:
+        pond = self.d["pond"]
+        if math.hypot(at[0] - pond["at"][0], at[1] - pond["at"][1]) <= float(pond["radius"]):
+            return "the ground is under water here"
+        for o in self.plants():
+            if math.hypot(at[0] - o["at"][0], at[1] - o["at"][1]) < float(self.d["plant_gap"]):
+                return f"too close to {o['name']}"
+        return ""
+
+    def _hand_actions(self, now: float, held: dict, close: list[dict]) -> list[dict]:
+        """What the thing in her hand makes possible: breaking, making, planting, filling, watering."""
+        out = []
+        kinds = self.d["kinds"]
+        if held["kind"] in self.d["breaks"] and not self.contents(held["id"]):
+            says = self.d["breaks"][held["kind"]]["says"].replace("{name}", held["name"])
+            out.append({"action": "break", "target": held["id"], "says": says})
+        for o in close:
+            if o["id"] == held["id"] or o["in"] or self.contents(o["id"]):
+                continue
+            r = self._recipe(held, o)
+            if r:
+                out.append({"action": "make", "target": held["id"], "where": o["id"],
+                            "says": f"make {kinds[r['makes']]['name']} from {held['name']} and {o['name']}"})
+        if kinds.get(held["kind"], {}).get("plants") and not self._soil_problem(self._ahead()):
+            out.append({"action": "plant", "target": held["id"], "says": f"plant {held['name']} here"})
+        if held["vessel"]:
+            if not held["water"] and self._at_water():
+                out.append({"action": "fill", "target": held["id"], "says": f"fill {held['name']} with water from the pond"})
+            if held["water"]:
+                for o in close:
+                    if o["plant"]:
+                        out.append({"action": "water", "target": held["id"], "where": o["id"],
+                                    "says": f"water {o['name']} from {held['name']}"})
         return out
 
     # ------------------------------------------------------------------ what she may do
@@ -325,7 +490,96 @@ class Rules:
             return self._pick_up(now, target)
         if action == "place":
             return self._place(now, target, where)
+        if action in ("break", "make", "plant", "fill", "water"):
+            if not b["holding"]:
+                raise ProtocolError("NOT_HOLDING", "your hands are empty")
+            held = self.objects[b["holding"]]
+            if target and target != held["id"]:
+                raise ProtocolError("NOT_HOLDING", f"you are holding {held['name']}, not that")
+            return {"break": self._break, "make": self._make_from, "plant": self._plant, "fill": self._fill,
+                    "water": self._water}[action](now, held, where)
         raise ProtocolError("UNKNOWN_ACTION", action)
+
+    def _break(self, now: float, held: dict, where) -> dict:
+        how = self.d["breaks"].get(held["kind"])
+        if not how:
+            raise ProtocolError("NOT_BREAKABLE", f"{held['name']} does not break")
+        if self.contents(held["id"]):
+            raise ProtocolError("NOT_BREAKABLE", f"{held['name']} is not empty")
+        b = self.body
+        del self.objects[held["id"]]
+        b["holding"] = None
+        pieces = []
+        for i, kind in enumerate(how["into"]):
+            piece = self._make(kind, [b["at"][0] + 0.3 * (i - (len(how["into"]) - 1) / 2.0), b["at"][1] + 0.3])
+            pieces.append(piece)
+        names = " and ".join(p["name"] for p in pieces)
+        self.emit("break", f"you broke {held['name']}: {names}", target=held["id"], kind=held["kind"],
+                  into=[p["id"] for p in pieces])
+        return {"done": True, "text": f"{held['name']} is now {names}, on the ground"}
+
+    def _make_from(self, now: float, held: dict, where) -> dict:
+        other = self._object(where)
+        self._seen(now, other)
+        if other["id"] == held["id"] or other["held"]:
+            raise ProtocolError("NO_RECIPE", "it takes two things")
+        if self.distance(self.where(other)) > float(self.d["reach"]):
+            raise ProtocolError("TOO_FAR", f"{other['name']} is out of reach")
+        r = self._recipe(held, other)
+        if not r or other["in"] or self.contents(other["id"]) or self.contents(held["id"]):
+            raise ProtocolError("NO_RECIPE", f"nothing comes of {held['name']} and {other['name']}")
+        at = list(other["at"])
+        del self.objects[held["id"]], self.objects[other["id"]]
+        self.body["holding"] = None
+        made = self._make(r["makes"], at)
+        self.emit("make", f"you made {made['name']} from {held['name']} and {other['name']}", target=made["id"],
+                  kind=made["kind"], frm=[held["id"], other["id"]], at=[r2(at[0]), r2(at[1])])
+        return {"done": True, "text": f"you made {made['name']}; it lies where {other['name']} was"}
+
+    def _plant(self, now: float, held: dict, where) -> dict:
+        species_name = self.d["kinds"].get(held["kind"], {}).get("plants")
+        if not species_name:
+            raise ProtocolError("NOT_PLANTABLE", f"{held['name']} will not grow")
+        at = self._ahead()
+        problem = self._soil_problem(at)
+        if problem:
+            raise ProtocolError("NO_ROOM", problem)
+        species = self.d["plants"][species_name]
+        del self.objects[held["id"]]
+        self.body["holding"] = None
+        plant = self._make("plant", at)
+        plant["name"], plant["desc"] = species["stages"][0][1], species["stages"][0][2]
+        ws = self.world_seconds(now)
+        plant["plant"] = {"species": species_name, "growth": 0.0, "moist_until": ws, "ripening": 0.0, "bore": 0,
+                          "planted": int(ws)}
+        self.emit("plant", f"you planted {held['name']}", target=plant["id"], seed=held["id"], species=species_name,
+                  at=[r2(at[0]), r2(at[1])])
+        return {"done": True, "text": f"you planted {held['name']} in the ground in front of you"}
+
+    def _fill(self, now: float, held: dict, where) -> dict:
+        if not held["vessel"]:
+            raise ProtocolError("NO_WATER", f"{held['name']} cannot hold water")
+        if held["water"]:
+            raise ProtocolError("NO_WATER", f"{held['name']} is already full")
+        if not self._at_water():
+            raise ProtocolError("TOO_FAR", "there is no water within reach")
+        held["water"] = True
+        self.emit("fill", f"you filled {held['name']} at the pond", target=held["id"])
+        return {"done": True, "text": f"{held['name']} is full of water"}
+
+    def _water(self, now: float, held: dict, where) -> dict:
+        if not held["vessel"] or not held["water"]:
+            raise ProtocolError("NO_WATER", f"there is no water in {held['name']}")
+        plant = self._object(where)
+        if not plant["plant"]:
+            raise ProtocolError("NOT_A_PLANT", f"{plant['name']} is not something you planted")
+        self._seen(now, plant)
+        if self.distance(self.where(plant)) > float(self.d["reach"]):
+            raise ProtocolError("TOO_FAR", f"{plant['name']} is out of reach")
+        held["water"] = False
+        plant["plant"]["moist_until"] = max(plant["plant"]["moist_until"], self.world_seconds(now) + DAY)
+        self.emit("water", f"you watered {plant['name']}", target=plant["id"], vessel=held["id"])
+        return {"done": True, "text": f"you pour the water onto {plant['name']}; the soil is dark and wet"}
 
     def _object(self, oid: str | None) -> dict:
         if not oid or oid not in self.objects:
@@ -373,6 +627,11 @@ class Rules:
         detail["desc"] = o["desc"]
         if self.time(now)["light"] < 0.2 and not o["held"] and self.distance(at) > 2.0:
             detail["desc"] = "too dark to make out more than its shape"
+        if o["plant"]:
+            moist = self.world_seconds(now) < o["plant"]["moist_until"]
+            detail["desc"] += "; the soil around it is " + ("moist" if moist else "dry")
+        if o["vessel"]:
+            detail["desc"] += ", full of water" if o["water"] else ", empty"
         if o["held"]:
             detail["held"] = True
         if o["container"] or o["surface"]:
@@ -407,10 +666,7 @@ class Rules:
             raise ProtocolError("NOT_HOLDING", f"you are holding {held['name']}, not that")
         where = where or "here"
         if where == "here":
-            ahead = {"north": (0, -0.5), "north-east": (0.35, -0.35), "east": (0.5, 0), "south-east": (0.35, 0.35),
-                     "south": (0, 0.5), "south-west": (-0.35, 0.35), "west": (-0.5, 0), "north-west": (-0.35, -0.35)}
-            dx, dz = ahead.get(b["facing"], (0, 0))
-            held["at"] = [b["at"][0] + dx, b["at"][1] + dz]
+            held["at"] = self._ahead()
             held["in"], held["held"], b["holding"] = None, False, None
             self.emit("place", f"you put {held['name']} down", target=held["id"], where="here",
                       at=[r2(held["at"][0]), r2(held["at"][1])])
