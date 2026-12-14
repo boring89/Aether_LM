@@ -1,0 +1,16 @@
+{
+ "what": "M41 round 2, arm B (12-14): Qwen3-VL-2B-Instruct int4 (OpenVINO IR) through openvino_genai.VLMPipeline on the G16's Arc iGPU, asked as M40's Namer asks. Fixed before any crop was asked.",
+ "primary": "namer",
+ "prompts": {
+  "namer": "Name this small screen icon in 1-3 English words (e.g. close, search, folder). Only the words.",
+  "context": "This is a small picture from a computer screen (a button or icon). Name this small screen icon in 1-3 English words (e.g. close, search, folder). Only the words."
+ },
+ "cleaning": "src/aether/perception/eyes/namer.py clean_answer, applied on the Mac to the raw answer; an answer it rejects is no name",
+ "generation": {
+  "do_sample": false,
+  "max_new_tokens": 12,
+  "note": "greedy (the 9B was asked at temperature 0.2); 12 tokens hold any answer clean_answer could keep (3 words, 24 characters) and one past it"
+ },
+ "image": "the set's own crop (tests/fixtures/seer/*.png, the seer's input), decoded to RGB uint8 and given as is; the pipeline's Qwen2VL preprocessing resizes it",
+ "device": "GPU.0 via seer_service.pick_device (Intel iGPU only), the pipeline's default precision for the GPU"
+}
