@@ -121,6 +121,79 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result["groups"]["gui"]["right"], 3)
         self.assertEqual(result["all"]["false"], 0)
 
+    def test_a_digit_read_in_words_is_still_itself(self):
+        two = next(i for i in seer_eval.load_labels(SET / "labels.json") if i["dh"] == "3060060614706040")
+        result = seer_eval.score([two], {two["dh"]: "number two"})
+        self.assertEqual(result["rows"][0]["verdict"], "accepted")
+
+
+BSPEC = importlib.util.spec_from_file_location("seer_baseline", ROOT / "scripts" / "seer_baseline.py")
+seer_baseline = importlib.util.module_from_spec(BSPEC)
+BSPEC.loader.exec_module(seer_baseline)
+
+
+class TheBaseline(unittest.TestCase):
+    """The 9B asked as the Namer asks (12-14): tests/fixtures/seer/baseline_9b.json (the Namer's own 128 px crop)
+    and baseline_9b_set.json (the set's 64 px crop, the seer's input)."""
+
+    def setUp(self):
+        self.labels = seer_eval.load_labels(SET / "labels.json")
+
+    def test_every_picture_asked_once_and_the_name_is_the_namers(self):
+        from aether.perception.eyes.namer import clean_answer
+
+        for name, crop in (("baseline_9b.json", "namer"), ("baseline_9b_set.json", "set")):
+            rows = json.loads((SET / name).read_text())
+            with self.subTest(name):
+                self.assertEqual(sorted(r["dh"] for r in rows), sorted(i["dh"] for i in self.labels))
+                for r in rows:
+                    self.assertEqual(r["crop"], crop)
+                    self.assertEqual(r["name"], None if r["error"] else clean_answer(r["raw"]))
+                    self.assertLess(r["seconds"], 30.0)
+
+    def test_the_9b_misses_the_go_bar(self):
+        result = seer_eval.score(self.labels, seer_eval.answers_by_key(json.loads((SET / "baseline_9b.json")
+                                                                                  .read_text())))
+        gui = result["groups"]["gui"]
+        self.assertEqual((gui["pictures"], gui["right"], gui["false"]), (22, 11, 11))
+        self.assertFalse(result["go"])
+        verdicts = {r["dh"]: (r["verdict"], r["answer"]) for r in result["rows"]}
+        self.assertEqual(verdicts["0001032323030101"], ("false", "gallery"), "maximise, as in the live trial")
+
+    def test_asking_is_one_at_a_time_and_kept_raw(self):
+        class Fake:
+            def __init__(self):
+                self.asked, self.busy = [], False
+
+            def available(self):
+                return True
+
+            def describe(self, path, question):
+                assert not self.busy, "never two calls at once"
+                self.busy = True
+                self.asked.append((Path(path).read_bytes(), question))
+                self.busy = False
+                if len(self.asked) == 2:
+                    raise TimeoutError("slow")
+                return "The close button." if len(self.asked) == 1 else "a very long answer of many words"
+
+        labels = self.labels[:4]
+        crops = {i["dh"]: (SET / i["file"]).read_bytes() for i in labels}
+        fake = Fake()
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            rows = seer_baseline.ask(crops, labels, fake, "set", pause=0.0, limit=3)
+        self.assertEqual(len(rows), 3, "the limit holds")
+        from aether.perception.eyes.namer import QUESTION
+        self.assertEqual([q for _, q in fake.asked], [QUESTION] * 3)
+        self.assertEqual(fake.asked[0][0], crops[labels[0]["dh"]])
+        self.assertEqual((rows[0]["raw"], rows[0]["name"]), ("The close button.", "the close button"))
+        self.assertEqual((rows[1]["raw"], rows[1]["name"]), (None, None))
+        self.assertIn("TimeoutError", rows[1]["error"])
+        self.assertEqual(rows[2]["name"], None)
+
 
 if __name__ == "__main__":
     unittest.main()

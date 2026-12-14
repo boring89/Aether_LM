@@ -624,7 +624,9 @@
    "trees",
    "shrub",
    "circles",
-   "green circles"
+   "green circles",
+   "two circles",
+   "two green circles"
   ],
   "also_in": [
    "B2",
@@ -781,7 +783,9 @@
    "number 2",
    "digit 2",
    "number",
-   "digit"
+   "digit",
+   "number two",
+   "digit two"
   ]
  },
  {
@@ -809,7 +813,9 @@
    "number 3",
    "digit 3",
    "number",
-   "digit"
+   "digit",
+   "number three",
+   "digit three"
   ]
  },
  {
@@ -837,7 +843,9 @@
    "number 4",
    "digit 4",
    "number",
-   "digit"
+   "digit",
+   "number four",
+   "digit four"
   ]
  },
  {
@@ -865,7 +873,9 @@
    "number 6",
    "digit 6",
    "number",
-   "digit"
+   "digit",
+   "number six",
+   "digit six"
   ]
  },
  {
@@ -893,7 +903,9 @@
    "number 9",
    "digit 9",
    "number",
-   "digit"
+   "digit",
+   "number nine",
+   "digit nine"
   ]
  },
  {
@@ -941,7 +953,9 @@
    "number 1",
    "digit 1",
    "number",
-   "digit"
+   "digit",
+   "number one",
+   "digit one"
   ]
  },
  {
@@ -969,7 +983,9 @@
    "number 2",
    "digit 2",
    "number",
-   "digit"
+   "digit",
+   "number two",
+   "digit two"
   ]
  },
  {
@@ -997,7 +1013,9 @@
    "number 3",
    "digit 3",
    "number",
-   "digit"
+   "digit",
+   "number three",
+   "digit three"
   ]
  },
  {
@@ -1025,7 +1043,9 @@
    "number 6",
    "digit 6",
    "number",
-   "digit"
+   "digit",
+   "number six",
+   "digit six"
   ]
  },
  {

@@ -1,0 +1,392 @@
+[
+ {
+  "dh": "0001010101030101",
+  "file": "0001010101030101.png",
+  "label": "minimize",
+  "crop": "set",
+  "raw": "minimize",
+  "name": "minimize",
+  "seconds": 0.168,
+  "error": null
+ },
+ {
+  "dh": "0001032323030101",
+  "file": "0001032323030101.png",
+  "label": "maximize",
+  "crop": "set",
+  "raw": "minimize",
+  "name": "minimize",
+  "seconds": 0.199,
+  "error": null
+ },
+ {
+  "dh": "0001130705130101",
+  "file": "0001130705130101.png",
+  "label": "close",
+  "crop": "set",
+  "raw": "settings",
+  "name": "settings",
+  "seconds": 0.235,
+  "error": null
+ },
+ {
+  "dh": "8346a5de6cdaa507",
+  "file": "8346a5de6cdaa507.png",
+  "label": "close",
+  "crop": "set",
+  "raw": "close",
+  "name": "close",
+  "seconds": 0.2,
+  "error": null
+ },
+ {
+  "dh": "70cead4e4e6d9af8",
+  "file": "70cead4e4e6d9af8.png",
+  "label": "unsaved",
+  "crop": "set",
+  "raw": "red gem",
+  "name": "red gem",
+  "seconds": 0.222,
+  "error": null
+ },
+ {
+  "dh": "010d286040680c05",
+  "file": "010d286040680c05.png",
+  "label": "left arrow",
+  "crop": "set",
+  "raw": "back",
+  "name": "back",
+  "seconds": 0.229,
+  "error": null
+ },
+ {
+  "dh": "010f3f6f63694180",
+  "file": "010f3f6f63694180.png",
+  "label": "drive",
+  "crop": "set",
+  "raw": "minimize",
+  "name": "minimize",
+  "seconds": 0.184,
+  "error": null
+ },
+ {
+  "dh": "535392121a0c0c0d",
+  "file": "535392121a0c0c0d.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "tv",
+  "name": "tv",
+  "seconds": 0.233,
+  "error": null
+ },
+ {
+  "dh": "0301213131210103",
+  "file": "0301213131210103.png",
+  "label": "right arrow",
+  "crop": "set",
+  "raw": "play",
+  "name": "play",
+  "seconds": 0.235,
+  "error": null
+ },
+ {
+  "dh": "03014d6171790180",
+  "file": "03014d6171790180.png",
+  "label": "new folder",
+  "crop": "set",
+  "raw": "screenshot",
+  "name": "screenshot",
+  "seconds": 0.185,
+  "error": null
+ },
+ {
+  "dh": "c001011c79714101",
+  "file": "c001011c79714101.png",
+  "label": "text editor",
+  "crop": "set",
+  "raw": "edit notes",
+  "name": "edit notes",
+  "seconds": 0.216,
+  "error": null
+ },
+ {
+  "dh": "0001010101610101",
+  "file": "0001010101610101.png",
+  "label": "minimize",
+  "crop": "set",
+  "raw": "minimize",
+  "name": "minimize",
+  "seconds": 0.232,
+  "error": null
+ },
+ {
+  "dh": "0001616545650101",
+  "file": "0001616545650101.png",
+  "label": "maximize",
+  "crop": "set",
+  "raw": "minimize",
+  "name": "minimize",
+  "seconds": 0.188,
+  "error": null
+ },
+ {
+  "dh": "00016d61216d0101",
+  "file": "00016d61216d0101.png",
+  "label": "close",
+  "crop": "set",
+  "raw": "settings",
+  "name": "settings",
+  "seconds": 0.222,
+  "error": null
+ },
+ {
+  "dh": "f0c080808080c0f0",
+  "file": "f0c080808080c0f0.png",
+  "label": "piece",
+  "crop": "set",
+  "raw": "black circle",
+  "name": "black circle",
+  "seconds": 0.229,
+  "error": null
+ },
+ {
+  "dh": "0c0c0e0607030101",
+  "file": "0c0c0e0607030101.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "triangle",
+  "name": "triangle",
+  "seconds": 0.191,
+  "error": null
+ },
+ {
+  "dh": "cc870101010103ce",
+  "file": "cc870101010103ce.png",
+  "label": "piece",
+  "crop": "set",
+  "raw": "circle",
+  "name": "circle",
+  "seconds": 0.218,
+  "error": null
+ },
+ {
+  "dh": "c07133070e1331e0",
+  "file": "c07133070e1331e0.png",
+  "label": "close",
+  "crop": "set",
+  "raw": "close",
+  "name": "close",
+  "seconds": 0.226,
+  "error": null
+ },
+ {
+  "dh": "e0781e07071e78e0",
+  "file": "e0781e07071e78e0.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "play",
+  "name": "play",
+  "seconds": 0.182,
+  "error": null
+ },
+ {
+  "dh": "0f0301010101030f",
+  "file": "0f0301010101030f.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "sun",
+  "name": "sun",
+  "seconds": 0.23,
+  "error": null
+ },
+ {
+  "dh": "1c18d8d8848480c0",
+  "file": "1c18d8d8848480c0.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "two circles",
+  "name": "two circles",
+  "seconds": 0.234,
+  "error": null
+ },
+ {
+  "dh": "0121213131212101",
+  "file": "0121213131212101.png",
+  "label": "play",
+  "crop": "set",
+  "raw": "play",
+  "name": "play",
+  "seconds": 0.18,
+  "error": null
+ },
+ {
+  "dh": "0101616161610101",
+  "file": "0101616161610101.png",
+  "label": "stop",
+  "crop": "set",
+  "raw": "black square",
+  "name": "black square",
+  "seconds": 0.234,
+  "error": null
+ },
+ {
+  "dh": "0101716161710101",
+  "file": "0101716161710101.png",
+  "label": "record",
+  "crop": "set",
+  "raw": "Japan flag",
+  "name": "japan flag",
+  "seconds": 0.228,
+  "error": null
+ },
+ {
+  "dh": "0111117171111101",
+  "file": "0111117171111101.png",
+  "label": "add",
+  "crop": "set",
+  "raw": "add",
+  "name": "add",
+  "seconds": 0.202,
+  "error": null
+ },
+ {
+  "dh": "016159c9596c0401",
+  "file": "016159c9596c0401.png",
+  "label": "search",
+  "crop": "set",
+  "raw": "search",
+  "name": "search",
+  "seconds": 0.206,
+  "error": null
+ },
+ {
+  "dh": "01454d71714d4501",
+  "file": "01454d71714d4501.png",
+  "label": "close",
+  "crop": "set",
+  "raw": "close",
+  "name": "close",
+  "seconds": 0.228,
+  "error": null
+ },
+ {
+  "dh": "3060060614706040",
+  "file": "3060060614706040.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number two",
+  "name": "number two",
+  "seconds": 0.212,
+  "error": null
+ },
+ {
+  "dh": "3046023436034670",
+  "file": "3046023436034670.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number three",
+  "name": "number three",
+  "seconds": 0.194,
+  "error": null
+ },
+ {
+  "dh": "183464cccc8c8c0c",
+  "file": "183464cccc8c8c0c.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number four",
+  "name": "number four",
+  "seconds": 0.234,
+  "error": null
+ },
+ {
+  "dh": "1866435443436678",
+  "file": "1866435443436678.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number six",
+  "name": "number six",
+  "seconds": 0.204,
+  "error": null
+ },
+ {
+  "dh": "3046030665334670",
+  "file": "3046030665334670.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number nine",
+  "name": "number nine",
+  "seconds": 0.21,
+  "error": null
+ },
+ {
+  "dh": "70de9311111392e8",
+  "file": "70de9311111392e8.png",
+  "label": "info",
+  "crop": "set",
+  "raw": "info",
+  "name": "info",
+  "seconds": 0.227,
+  "error": null
+ },
+ {
+  "dh": "2c68440c0c0c0c0c",
+  "file": "2c68440c0c0c0c0c.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number one",
+  "name": "number one",
+  "seconds": 0.209,
+  "error": null
+ },
+ {
+  "dh": "3046060616306040",
+  "file": "3046060616306040.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number two",
+  "name": "number two",
+  "seconds": 0.194,
+  "error": null
+ },
+ {
+  "dh": "704c463c303e064c",
+  "file": "704c463c303e064c.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number three",
+  "name": "number three",
+  "seconds": 0.226,
+  "error": null
+ },
+ {
+  "dh": "186446180e424e70",
+  "file": "186446180e424e70.png",
+  "label": "unnameable",
+  "crop": "set",
+  "raw": "number six",
+  "name": "number six",
+  "seconds": 0.21,
+  "error": null
+ },
+ {
+  "dh": "e08c0606068ce203",
+  "file": "e08c0606068ce203.png",
+  "label": "search",
+  "crop": "set",
+  "raw": "search",
+  "name": "search",
+  "seconds": 0.206,
+  "error": null
+ },
+ {
+  "dh": "0e0301010101010f",
+  "file": "0e0301010101010f.png",
+  "label": "coin",
+  "crop": "set",
+  "raw": "sun",
+  "name": "sun",
+  "seconds": 0.225,
+  "error": null
+ }
+]
