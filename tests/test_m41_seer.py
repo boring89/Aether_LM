@@ -1036,3 +1036,36 @@ class LongrunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PickDeviceTest(unittest.TestCase):
+    """The seer runs on the Intel iGPU and never on the RTX 4060 that serves the 9B."""
+
+    def _core(self, devices):
+        class Core:
+            available_devices = list(devices)
+
+            def get_property(self, dev, key):
+                return devices[dev]
+        return Core()
+
+    def _pick(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("seer_service_pick", ROOT / "deploy" / "seer" / "seer_service.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.pick_device
+
+    def test_the_intel_gpu_is_picked_even_after_the_nvidia_one(self):
+        pick = self._pick()
+        core = self._core({"CPU": "Intel(R) Core(TM) Ultra 9 185H", "GPU.0": "NVIDIA GeForce RTX 4060 Laptop GPU (dGPU)",
+                           "GPU.1": "Intel(R) Arc(TM) Graphics (iGPU)"})
+        self.assertEqual(pick(core, "GPU"), "GPU.1")
+
+    def test_only_the_nvidia_gpu_is_refused(self):
+        pick = self._pick()
+        core = self._core({"CPU": "x", "GPU": "NVIDIA GeForce RTX 4060 Laptop GPU (dGPU)"})
+        with self.assertRaises(RuntimeError):
+            pick(core, "GPU")
+        with self.assertRaises(RuntimeError):
+            pick(core, "GPU")

@@ -42,7 +42,8 @@ LOG = logging.getLogger("aether-seer")
 SOCKET = os.environ.get("SEER_SOCKET", "/run/aether-seer/seer.sock")
 MODEL_DIR = os.environ.get("SEER_MODEL_DIR", "/var/lib/aether-seer/ir")
 CACHE_DIR = os.environ.get("SEER_CACHE_DIR", "/var/cache/aether-seer")
-DEVICE = os.environ.get("SEER_DEVICE", "GPU")
+DEVICE = os.environ.get("SEER_DEVICE", "GPU")  # "GPU" means the Intel iGPU, chosen by pick_device
+
 MAX_BODY = 8 * 1024 * 1024
 MAX_ITEMS = 256
 MAX_PNG = 1024 * 1024
@@ -57,8 +58,28 @@ GENERATION_KEYS = ("decoder_start_token_id", "eos_token_id", "pad_token_id", "fo
                    "forced_eos_token_id", "no_repeat_ngram_size", "min_length", "max_new_tokens")
 
 
-# ---------------------------------------------------------------------------- tokens to text (stdlib)
+def pick_device(core, want: str) -> str:
+    """The device to run on. A bare "GPU" means the integrated Intel GPU, never a discrete one.
 
+    On the G16, NVIDIA's OpenCL ICD makes the RTX 4060, which serves the 9B, show as an OpenVINO GPU too.
+    The seer must never take it, so a GPU is accepted only if its name says Intel and does not say (dGPU).
+    If none qualifies the service refuses to start, rather than falling back to some other GPU.
+    """
+    if want != "GPU":
+        if want.startswith("GPU"):
+            name = str(core.get_property(want, "FULL_DEVICE_NAME"))
+            if "Intel" not in name or "dGPU" in name:
+                raise RuntimeError(f"{want} is {name!r}, not the integrated Intel GPU")
+        return want
+    for dev in core.available_devices:
+        if dev.startswith("GPU"):
+            name = str(core.get_property(dev, "FULL_DEVICE_NAME"))
+            if "Intel" in name and "dGPU" not in name:
+                return dev
+    raise RuntimeError("no integrated Intel GPU: install intel-opencl-icd (the RTX 4060 is never used)")
+
+
+# ---------------------------------------------------------------------------- tokens to text (stdlib)
 
 def bytes_to_unicode() -> dict[int, str]:
     """The byte-level BPE alphabet (GPT-2, BART): every byte as a printable character."""
@@ -185,6 +206,8 @@ class Engine:
             except Exception as exc:  # noqa: BLE001 - a cache is only faster
                 LOG.warning("no kernel cache: %s", exc)
         config = {"PERFORMANCE_HINT": "LATENCY"}
+        self.device = pick_device(core, self.device)
+        LOG.warning("device %s: %s", self.device, core.get_property(self.device, "FULL_DEVICE_NAME"))
         self.encoder = core.compile_model(str(self.model_dir / "encoder.xml"), self.device, config)
         self.decoder = core.compile_model(str(self.model_dir / "decoder.xml"), self.device, config)
         tokenizer = json.loads((self.model_dir / "tokenizer.json").read_text(encoding="utf-8"))
