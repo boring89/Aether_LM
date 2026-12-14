@@ -245,7 +245,8 @@ func _handle(s: Dictionary, m: Dictionary):
 		return {}
 	if op == "state":
 		var t := now()
-		return {"state": rules.state(), "time": rules.time(t), "weather": rules.weather(t), "seq": seq}
+		return {"state": rules.state(), "time": rules.time(t), "weather": rules.weather(t), "seq": seq,
+			"agent": null if agent == null else agent["name"]}
 	if op == "subscribe":
 		s["subscribed"] = true
 		return {"seq": seq}

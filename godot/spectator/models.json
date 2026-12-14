@@ -1,0 +1,41 @@
+{
+  "comment": "Which model stands for which kind of thing, and how tall it is drawn (metres). No model: a coloured primitive.",
+  "kinds": {
+    "tree": {"file": "nature/tree_oak.glb", "autumn": "nature/tree_oak_fall.glb", "winter": "nature/tree_oak_dark.glb", "height": 7.0},
+    "stone": {"file": "nature/stone_smallA.glb", "height": 0.18},
+    "rock": {"file": "nature/rock_largeA.glb", "height": 0.7},
+    "stick": {"file": "survival/tree-log-small.glb", "height": 0.12},
+    "twig": {"file": "survival/tree-log-small.glb", "height": 0.07},
+    "basket": {"file": "survival/box-open.glb", "height": 0.35},
+    "bench": {"file": "nature/log_large.glb", "height": 0.45},
+    "table": {"file": "survival/workbench.glb", "height": 0.8},
+    "cup": {"file": "nature/pot_small.glb", "height": 0.16},
+    "hammer": {"file": "survival/tool-hammer.glb", "height": 0.3},
+    "cairn": {"file": "nature/stone_smallTopA.glb", "height": 0.5}
+  },
+  "named": {
+    "standing-stone": {"file": "nature/stone_tallB.glb", "height": 2.2}
+  },
+  "plant_stages": [
+    {"file": "nature/crops_dirtSingle.glb", "height": 0.1},
+    {"file": "nature/crops_leafsStageA.glb", "height": 0.25},
+    {"file": "nature/tree_small.glb", "autumn": "nature/tree_small_fall.glb", "winter": "nature/tree_small_dark.glb", "height": 0.7},
+    {"file": "nature/tree_thin.glb", "autumn": "nature/tree_thin_fall.glb", "winter": "nature/tree_thin_dark.glb", "height": 2.2},
+    {"file": "nature/tree_default.glb", "autumn": "nature/tree_default_fall.glb", "winter": "nature/tree_default_dark.glb", "height": 4.5}
+  ],
+  "body": {"file": "characters/character-female-a.glb", "scale": 2.2},
+  "scenery": {
+    "cabin": {"file": "nature/tent_detailedOpen.glb", "height": 2.6},
+    "circle": ["nature/stone_tallD.glb", "nature/stone_tallG.glb"],
+    "grass": ["nature/grass.glb", "nature/grass_large.glb", "nature/plant_bushSmall.glb"],
+    "flowers": ["nature/flower_redA.glb", "nature/flower_yellowA.glb", "nature/flower_purpleA.glb"],
+    "mushrooms": ["nature/mushroom_red.glb", "nature/mushroom_tan.glb"],
+    "lilies": ["nature/lily_large.glb", "nature/lily_small.glb"],
+    "stump": "nature/stump_round.glb"
+  },
+  "colours": {
+    "apple": [0.8, 0.15, 0.15], "seed": [0.4, 0.25, 0.1], "lantern": [0.9, 0.75, 0.3], "feather": [0.75, 0.75, 0.8],
+    "quill": [0.95, 0.95, 1.0]
+  },
+  "ground": {"spring": [0.36, 0.58, 0.3], "summer": [0.3, 0.52, 0.24], "autumn": [0.55, 0.5, 0.26], "winter": [0.85, 0.88, 0.9]}
+}

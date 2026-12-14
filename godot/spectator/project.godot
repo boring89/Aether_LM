@@ -1,0 +1,17 @@
+; The spectator for Aether's world (M47). Start it with scripts/world_spectate.py.
+config_version=5
+
+[application]
+
+config/name="Aether World - Spectator"
+run/main_scene="res://main.tscn"
+run/max_fps=60
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=800
+
+[rendering]
+
+anti_aliasing/quality/msaa_3d=2

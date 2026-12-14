@@ -164,7 +164,7 @@ class FakeSession:
                 w.tick()
                 now = w.clock()
                 return {"state": w.rules.state(), "time": w.rules.time(now), "weather": w.rules.weather(now),
-                        "seq": w.seq}
+                        "seq": w.seq, "agent": None if w.agent is None else w.agent.name}
         if op == "subscribe":
             if self.push is None:
                 raise ProtocolError("NOT_ALLOWED", "no way to push here")
