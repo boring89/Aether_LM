@@ -2285,3 +2285,20 @@ class G16FilesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpstreamAlpnTest(unittest.TestCase):
+    """12-15 05:07, her first session online: all 9 requests to en.wikipedia.org got 403. Python's TLS hello with
+    ALPN "http/1.1" is refused by Wikimedia; without ALPN it is served (measured on the G16, 3 of 3 each way)."""
+
+    def test_the_upstream_context_offers_no_alpn(self):
+        calls = []
+        real = ssl.SSLContext.set_alpn_protocols
+        with mock.patch.object(ssl.SSLContext, "set_alpn_protocols",
+                               lambda self, protocols: (calls.append(protocols), real(self, protocols))):
+            context = np.default_upstream_context()
+        self.assertEqual(calls, [])
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+

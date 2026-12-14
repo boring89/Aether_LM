@@ -841,7 +841,10 @@ class CertStore:
 def default_upstream_context() -> ssl.SSLContext:
     context = ssl.create_default_context()   # the system store, check_hostname, CERT_REQUIRED
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.set_alpn_protocols(["http/1.1"])
+    # No ALPN upstream (12-15, live): with Python's TLS hello plus ALPN "http/1.1", Wikimedia answers every
+    # request 403 ("Please respect our robot policy"); the same hello without ALPN gets 200, as do curl and the
+    # Mac. Without ALPN a server cannot pick h2, so the reply is HTTP/1.1 all the same. The guest-facing side
+    # (_server_context) keeps ALPN http/1.1 only.
     return context
 
 
