@@ -53,6 +53,7 @@ from .lanes import BACKGROUND, BACKGROUND_THREAD, LaneLock, LockedModel, Releasi
 from .lab import LabMixin
 from .hearing import HearingMixin
 from .watching import WatchingMixin
+from .world import WorldMixin
 from .memoir import MemoirMixin
 from .making import MADE, MakingMixin
 from .outlook import OutlookMixin
@@ -166,7 +167,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
              SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
-             ExamMixin, DesktopMixin, AbstractComponent):
+             ExamMixin, DesktopMixin, WorldMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
     hang_timeout = None  # reflections, dreams and self-change proposals wait for the model
@@ -497,6 +498,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             ("reading", self.should_read, self.read_something),
             ("play", self.should_play, self.play_something),
             ("desktop", self.should_desktop, self.use_the_computer),  # M39, only with AETHER_DESKTOP=1 (daemon)
+            ("world", self.should_visit_world, self.visit_world),  # M45, only with AETHER_WORLD=1
             ("exam", self.should_exam, lambda: self.sit_exam() or True),  # M36: the same paper every day
             ("experiment", self.should_experiment, self.experiment),  # M31: when nothing else is due
         ]

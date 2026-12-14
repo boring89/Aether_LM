@@ -221,6 +221,8 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "VM.Story")  # M30: text adventures
         .allow("Drives", Operation.EXEC, "VM.Chess")  # M30: chess against Stockfish
         .allow("Drives", Operation.EXEC, "VM.Desktop")  # M39 (12-13): using the workshop's desktop
+        .allow("Drives", Operation.EXEC, "World.*")  # M45: the 3D world (exists only with AETHER_WORLD=1)
+        .allow("User", Operation.EXEC, "World.*")
         .allow("AetherLM", Operation.EXEC, "Library.*")
         .allow("Cognition", Operation.EXEC, "Library.*")
         .allow("User", Operation.EXEC, "Library.*")
@@ -382,6 +384,7 @@ class Application:
         web: bool | None = None,
         video: bool | None = None,
         craft: bool | None = None,
+        world=None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -569,6 +572,19 @@ class Application:
             ears = (lambda: hearing_component.kit) if hearing_component is not None else None  # the same ears
             self.video = VideoComponent(videos, base / "video_frames", base / "animations", ears=ears)
             components.append(self.video)
+
+        self.world = None
+        if world is None:  # M45: the 3D world, off unless AETHER_WORLD=1; a callable gives the transport (tests)
+            from aether import world as world_settings
+            world = world_settings.WORLD and data_dir != ":memory:"
+        if world:
+            from aether import world as world_settings
+            from aether.world.bridge import connect as world_connect
+            from aether.world.component import WorldComponent
+            self.world = WorldComponent(world if callable(world) else (lambda: world_connect(
+                world_settings.WORLD_ADDR, world_settings.WORLD_SSH_KEY, world_settings.WORLD_SSH_KNOWN_HOSTS,
+                world_settings.WORLD_SSH_COMMAND)))
+            components.append(self.world)
 
         self.knowledge = None
         if knowledge is None:  # M31: the knowledge map (on unless AETHER_KNOWLEDGE=0)

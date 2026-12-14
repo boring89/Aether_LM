@@ -1,0 +1,13 @@
+; Aether's world (M45). Run headless: godot --headless --path godot/world -- --port 7471 --data <dir>
+config_version=5
+
+[application]
+
+config/name="Aether World"
+run/main_scene="res://main.tscn"
+run/max_fps=20
+run/low_processor_mode=true
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
