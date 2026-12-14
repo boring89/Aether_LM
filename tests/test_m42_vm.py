@@ -221,6 +221,11 @@ class NetStartTest(G16Root):
         self.assertIn("golden-net.qcow2", str(caught.exception))
 
 
+# runtime-v2 as it ran before M42 was merged (the branch was cut here): a fixed commit, since the branch name
+# moves on with the merge.
+PRE_M42 = "f9b9ab6"
+
+
 class InfoTest(G16Root):
     def test_info_says_the_proxys_state_and_stays_version_1(self):
         self.assertEqual(self.call("info"), {"ok": True, "arch": "x86_64", "golden": True, "version": 1,
@@ -237,12 +242,12 @@ class InfoTest(G16Root):
         """The daemon running today checks info with remote.py as it is on runtime-v2: the new keys must not
         make it think the G16 cannot boot the workshop."""
         try:
-            source = subprocess.run(["git", "-C", str(ROOT_DIR), "show", "runtime-v2:src/aether/vm/remote.py"],
+            source = subprocess.run(["git", "-C", str(ROOT_DIR), "show", f"{PRE_M42}:src/aether/vm/remote.py"],
                                     capture_output=True, text=True, timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             self.skipTest("no git")
         if source.returncode != 0:
-            self.skipTest("runtime-v2 is not in this checkout")
+            self.skipTest("the pre-M42 commit is not in this checkout")
         path = self.tmp / "remote_runtime_v2.py"
         path.write_text(source.stdout)
         spec = importlib.util.spec_from_file_location("aether.vm.remote_runtime_v2", path)
