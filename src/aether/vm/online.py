@@ -55,10 +55,18 @@ OFF_BY = {"own_address_unknown": "it has not learned the household's public addr
           "own_address_stale": "what it knows of the household's public address is too old; it keeps asking"}
 
 
-def own_address_line(own, now: float | None = None) -> str:
+def own_address_paused(state, off_by) -> bool:
+    """True when another switch (a flag, the root flag, a cut, a full log) is what keeps the proxy closed: the
+    learner then asks nobody by design (off means nothing leaves), so an unknown or stale own address is no fault
+    of its own and no reason to warn. A state or off_by this does not know counts as not paused (it warns)."""
+    return state == "cut" or (state == "off" and isinstance(off_by, str) and off_by not in OFF_BY)
+
+
+def own_address_line(own, now: float | None = None, paused: bool = False) -> str:
     """"own address: known, learned 3 min ago, 4 of 4 services agreed", from the proxy's status. The proxy
     learns the household's public address by itself and denies it (docs/m42.md §2.2); the address itself is in
-    no file and never comes here: only its state, times and counts."""
+    no file and never comes here: only its state, times and counts. ``paused``: another switch keeps the proxy
+    closed (own_address_paused), so an unknown or stale state only means that nobody is being asked."""
     if not isinstance(own, dict) or own.get("state") not in ("known", "unknown", "stale"):
         return "own address: not reported (an older proxy?)"
     now = time.time() if now is None else now
@@ -71,13 +79,24 @@ def own_address_line(own, now: float | None = None) -> str:
     learned, checked = number("learned"), number("checked")
     votes = f"{int(number('agreed') or 0)} of {int(number('asked') or 0)} services agreed"
     failed = int(number("failures") or 0)
-    if own["state"] == "known":
+    doubted, blind = int(number("doubted") or 0), int(number("blind") or 0)
+    if paused and own["state"] in ("unknown", "stale"):
+        text = ("not asked while the network is off or cut ("
+                + (f"learned {ago(learned)}" if learned is not None else "not learned yet")
+                + "); it asks at once when the network is on again")
+    elif own["state"] == "known":
         text = f"known, learned {ago(learned)}, {votes}" if learned is not None else "known"
         if failed:
             text += f"; {failed} round(s) without an agreement since"
     elif own["state"] == "stale":
+        why = ""
+        if doubted:
+            why += f"; {doubted} answer(s) named another address with no agreement (it may have changed)"
+        if blind:
+            why += f"; {blind} service(s) not asked: their names resolve to a learned address"
         text = ("STALE: " + (f"learned {ago(learned)}, " if learned is not None else "")
-                + f"{failed} round(s) without an agreement since; nothing is served until two services agree again")
+                + f"{failed} round(s) without an agreement since{why}; nothing is served until two services "
+                "agree again")
     else:
         text = ("UNKNOWN: " + (f"asked {ago(checked)}, {int(number('answered') or 0)} of {int(number('asked') or 0)}"
                                " services answered, no two agreed" if checked is not None else "not asked yet")
@@ -134,7 +153,8 @@ def report_line(report: dict | None, enabled: bool) -> str:
     warning = ("; WARNING: the proxy is absent while AETHER_VM_NET=1 (is aether-net.service running?)"
                if state == "absent" else "")
     own = report.get("own_address") if isinstance(report.get("own_address"), dict) else None
-    if state != "absent" and own and own.get("state") in ("unknown", "stale"):
+    if state != "absent" and own and own.get("state") in ("unknown", "stale") \
+            and not own_address_paused(state, report.get("off_by")):
         # 12-14: the proxy serves nothing while it does not know the household's public address
         warning += f"; WARNING: the proxy's own address is {own['state']} (docs/m42.md §2.2)"
     return f"online: {head}{numbers}{runs}{seen}{warning}"

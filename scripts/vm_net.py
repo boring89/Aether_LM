@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from aether.config import settings  # noqa: E402
 from aether.vm.machine import VMError  # noqa: E402
-from aether.vm.online import from_net_status, own_address_line, report_line  # noqa: E402
+from aether.vm.online import from_net_status, own_address_line, own_address_paused, report_line  # noqa: E402
 from aether.vm.remote import SSH_OPTIONS, SSHTransport, parse_reply  # noqa: E402
 
 PLIST = Path.home() / "Library" / "LaunchAgents" / "com.aether.daemon.plist"
@@ -99,8 +99,10 @@ def lift_hints(net: dict, host: str) -> list[str]:
         hints.append(f"netflag: {flags.get('netflag')} (the proxy counts it as off)")
     if not net.get("golden"):
         hints.append("no golden-net image yet (docs/m42.md §8 B)")
-    if status:   # 12-14: the proxy learns the household's public address itself; the address is never shown
-        hints.append(own_address_line(status.get("own_address")))
+    if status and net.get("proxy") != "absent":   # 12-14: the proxy learns the household's public address
+        # itself; the address is never shown. Not for a stopped proxy: its status is what it last wrote.
+        hints.append(own_address_line(status.get("own_address"),
+                                      paused=own_address_paused(net.get("proxy"), status.get("off_by"))))
     return hints
 
 

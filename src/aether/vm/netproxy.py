@@ -20,9 +20,11 @@ store. Every request is logged.
 
 The household's own public (WAN) address is learned, not configured (12-14: it is a dynamic address): the proxy
 asks a few plain-text IP-echo services over verified HTTPS, takes an address only when two of them agree, asks
-again every few minutes, and denies every address it learned (OWN_ADDRESS). Until it knows the address, and
-when what it knows is older than an hour, it serves nothing (503, off_by own_address_unknown / own_address_stale).
-The address is kept in memory only: it is never written to the log, the status, the state or stderr.
+again every few minutes, and denies every address it learned (OWN_ADDRESS). Until it knows the address, when
+what it knows is older than an hour, when nobody was asked for two refreshes, and when an answer without an
+agreement names another address, it serves nothing (503, off_by own_address_unknown / own_address_stale).
+The address is kept in memory only: the proxy never writes it to the log, the status, the state or stderr; a
+guest's request that spells it (dotted or dashed, in a name, a path or a header) is refused or blanked.
 
 Limits (response size, daily volume, request rates, per-host politeness, connections), four off switches
 (the Mac's AETHER_VM_NET, the netflag folder, the root-owned /etc/aether-net/OFF, stopping the service) and an
@@ -853,13 +855,18 @@ class OwnAddress:
     A round asks every service of ``own_address_services`` at once (Proxy.own_fetch: the proxy's normal upstream
     path, with nothing of the guest's in it). An address that at least OWN_AGREE services gave in the same round
     is learned: ``denies`` is true for it from then on (OWN_ADDRESS), for ``own_address_keep_days``. A liar
-    alone learns nothing; two that agree on a wrong address only add one more address to deny, since the right
-    one is still learned whenever two honest services answer.
+    alone learns nothing; two that agree on a wrong address can add one more address to deny, or close the
+    proxy, but never hide the right one: it is learned whenever two honest services answer, and a service that
+    is not asked because its name resolves to a learned address makes the round count as no agreement.
 
     It fails closed: ``problem`` names why nothing may be served, "own_address_unknown" until the first
     agreement and "own_address_stale" once the last one is older than ``own_address_max_age`` (or the clock went
-    back). While a switch is off or a cut holds, nothing is asked (off means that nothing leaves); the next
-    round comes at once when the network is on again.
+    back), once no round at all was finished for two refreshes (the network was off, the machine slept), once a
+    round without an agreement brought an answer that is no address it knows (the address may have changed:
+    ``doubt``), and once a service could not be asked because its name resolves to a learned address
+    (``blind``). The last two last until the next round with an agreement in which every service was asked.
+    While a switch is off or a cut holds, nothing is asked (off means that nothing leaves); the next round comes
+    at once when the network is on again.
 
     The addresses live in this object only. They are never logged, never in the status or the state file and
     never on stderr; a restart learns again before it serves anything (docs/m42.md §11)."""
@@ -876,6 +883,8 @@ class OwnAddress:
         self.round_lock = threading.Lock()
         self.kept: dict = {}             # IPv4Address -> when a round last agreed on it
         self.current: frozenset = frozenset()
+        self.doubt: dict = {}            # IPv4Address -> when: answers no round agreed on, while none agreed
+        self.blind = 0                   # services the last round could not ask (OWN_ADDRESS on their own name)
         self.agreed_at = None            # the last round with an agreement
         self.checked_at = None           # the last round
         self.agreed = self.answered = self.asked = 0
@@ -898,9 +907,10 @@ class OwnAddress:
             return ip in self.kept
 
     def texts(self) -> list:
-        """The learned addresses as text, for Proxy.log to blank them out of what a guest sent."""
+        """The learned addresses (and the doubted ones, which may be the new address) as text, for Proxy.log
+        to blank them out of what a guest sent, and for Proxy._not_own_text."""
         with self.lock:
-            return [str(ip) for ip in self.kept]
+            return [str(ip) for ip in self.kept] + [str(ip) for ip in self.doubt if ip not in self.kept]
 
     def problem(self):
         now = self.proxy.clock()
@@ -909,6 +919,12 @@ class OwnAddress:
                 return "own_address_unknown"
             age = now - self.agreed_at
             if age > self.max_age or age < -OWN_CLOCK_SLACK:
+                return "own_address_stale"
+            # 12-14 (review): no round finished for two refreshes (off, cut, sleep, a stuck thread): what is
+            # known may be old, so the first rounds after it come before anything is served
+            if now - self.checked_at > 2 * self.refresh_every + OWN_ROUND_SECONDS + 2:
+                return "own_address_stale"
+            if self.doubt or self.blind:
                 return "own_address_stale"
         return None
 
@@ -920,7 +936,7 @@ class OwnAddress:
                     "learned": _rounded(self.agreed_at), "checked": _rounded(self.checked_at),
                     "agreed": self.agreed, "answered": self.answered, "asked": self.asked,
                     "failures": self.failures, "kept": len(self.kept), "changes": self.changes,
-                    "changed": _rounded(self.changed_at)}
+                    "changed": _rounded(self.changed_at), "doubted": len(self.doubt), "blind": self.blind}
 
     # -- life ----------------------------------------------------------
     def start(self) -> None:
@@ -962,25 +978,30 @@ class OwnAddress:
         """One round: ask every service at once, wait for their budgets, count. True when two agreed."""
         with self.round_lock:
             answers: dict = {}
+            blind: set = set()
             with self.lock:
                 ask = [service for service in self.services if service[0] not in self.busy]
                 self.busy.update(host for host, _ in ask)
-            threads = [threading.Thread(target=self._ask, args=(service, answers), daemon=True,
+            threads = [threading.Thread(target=self._ask, args=(service, answers, blind), daemon=True,
                                         name="netproxy-own-ask") for service in ask]
             for thread in threads:
                 thread.start()
             end = time.monotonic() + OWN_ROUND_SECONDS + 1
             for thread in threads:
                 thread.join(max(0.0, end - time.monotonic()))
-            return self._count(answers, len(ask))
+            with self.lock:
+                blinded = len(blind)
+            return self._count(answers, len(ask), blinded)
 
-    def _ask(self, service, answers: dict) -> None:
+    def _ask(self, service, answers: dict, blind: set) -> None:
         host, path = service
         ip = None
         try:
             ip = self.proxy.own_fetch(host, path, OWN_ROUND_SECONDS)
-        except Refuse:
-            pass
+        except Refuse as exc:
+            if exc.code == "OWN_ADDRESS":   # its name resolves to a learned address: it could not be asked
+                with self.lock:
+                    blind.add(host)
         except Exception as exc:
             sys.stderr.write(f"aether-netproxy: own address: {host}: {type(exc).__name__}\n")
         with self.lock:
@@ -988,7 +1009,7 @@ class OwnAddress:
             if ip is not None:
                 answers[host] = ip
 
-    def _count(self, answers: dict, asked: int) -> bool:
+    def _count(self, answers: dict, asked: int, blind: int = 0) -> bool:
         now = self.proxy.clock()
         before = self.problem()
         with self.lock:
@@ -999,19 +1020,30 @@ class OwnAddress:
             self.checked_at = now
             self.rounds += 1
             self.asked, self.answered = asked, sum(votes.values())
-            if not winners:
+            self.blind = blind
+            if not winners or blind:
+                # No agreement, or one with services left out (two that agree could be hiding the rest): it does
+                # not count as fresh. What two agreed on is still denied (one more address denied is harmless).
+                # An answer that is no address this learner knows means the address may have changed: doubt,
+                # and the proxy closes (problem) until a whole round agrees. A doubted address is not denied (a
+                # liar alone denies nothing), only blanked in the log.
+                for ip in winners:
+                    self.kept[ip] = now
+                self._trim(now, winners | self.current)
+                for ip in votes:
+                    if ip not in self.kept:
+                        self.doubt[ip] = now
+                for ip in sorted(self.doubt, key=self.doubt.get)[:max(0, len(self.doubt) - OWN_KEEP_MAX)]:
+                    del self.doubt[ip]
                 self.failures += 1
                 return False
+            self.doubt.clear()
             changed = bool(self.current) and winners != self.current
             for ip in winners:
                 self.kept[ip] = now
             self.current, self.agreed_at, self.failures = winners, now, 0
             self.agreed = max(votes[ip] for ip in winners)
-            for ip in [ip for ip, seen in self.kept.items() if now - seen > self.keep and ip not in winners]:
-                del self.kept[ip]
-            for ip in sorted(self.kept, key=self.kept.get)[:max(0, len(self.kept) - OWN_KEEP_MAX)]:
-                if ip not in winners:
-                    del self.kept[ip]
+            self._trim(now, winners)
             if changed:
                 self.changes += 1
                 self.changed_at = now
@@ -1023,6 +1055,15 @@ class OwnAddress:
         self.was = None
         return True
 
+    def _trim(self, now: float, keep) -> None:
+        """Forget what is older than ``own_address_keep_days`` and all but the newest OWN_KEEP_MAX (never
+        ``keep``). Called with the lock held."""
+        for ip in [ip for ip, seen in self.kept.items() if now - seen > self.keep and ip not in keep]:
+            del self.kept[ip]
+        for ip in sorted(self.kept, key=self.kept.get)[:max(0, len(self.kept) - OWN_KEEP_MAX)]:
+            if ip not in keep:
+                del self.kept[ip]
+
 
 def _rounded(t):
     return None if t is None else round(t, 3)
@@ -1032,12 +1073,14 @@ OWN_BLANK = "<own-address>"
 
 
 def _blank(text: str, hidden: list) -> str:
-    """``text`` with every hidden address blanked where it stands as a whole dotted quad (203.0.113.7 inside
-    1203.0.113.70 is another address; inside x.203.0.113.7.example.org or ?ip=203.0.113.7 it is this one)."""
-    if not any(address in text for address in hidden):
+    """``text`` with every hidden address blanked where it stands as a whole dotted quad, or in the dashed form
+    of wildcard-DNS names (203-0-113-7.example.org): 203.0.113.7 inside 1203.0.113.70 is another address; inside
+    x.203.0.113.7.example.org or ?ip=203.0.113.7 it is this one. Other spellings (hex, one integer, percent
+    escapes) are not recognised (docs/m42.md §2.2)."""
+    forms = [form for address in hidden for form in {address, address.replace(".", "-")}]
+    if not any(form in text for form in forms):
         return text
-    return re.sub("(?<![0-9])(?:" + "|".join(re.escape(address) for address in hidden) + ")(?![0-9])",
-                  OWN_BLANK, text)
+    return re.sub("(?<![0-9])(?:" + "|".join(re.escape(form) for form in forms) + ")(?![0-9])", OWN_BLANK, text)
 
 
 # ----------------------------------------------------------------------
@@ -1763,6 +1806,12 @@ class Proxy:
     def _not_reserved(self, host: str) -> None:
         if self.learner.reserved(host):   # before any lookup, certificate or connection
             raise Refuse("RESERVED_HOST", f"{host} is kept for the proxy's own use")
+        # 12-14 (review): a name that spells the household's address (x.<address>.nip.io, <a-b-c-d>.sslip.io) is
+        # refused here, before any lookup, certificate or state entry, so the address reaches no file; the
+        # message carries the name with the address blanked
+        shown = _blank(host, self.learner.texts() + self.deny_texts)
+        if shown != host:
+            raise Refuse("OWN_ADDRESS", f"{shown} names the household's own public address")
 
     def _absolute_target(self, target: str, rec: dict):
         low = target[:8].lower()

@@ -718,7 +718,7 @@ class Ctl:
 
 
 OWN_ADDRESS_NUMBERS = ("learned", "checked", "agreed", "answered", "asked", "failures", "kept", "changes",
-                       "changed", "manual")
+                       "changed", "manual", "doubted", "blind")
 
 
 def _own_address(found) -> dict | None:

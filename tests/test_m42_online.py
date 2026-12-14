@@ -20,7 +20,7 @@ from aether.drives.component import PACES, Drives
 from aether.drives.lanes import BACKGROUND
 from aether.drives.online import (ONLINE_PROMPT, WRAP_CLOSE, OnlineMixin, parse_reply, wrap)
 from aether.security import Budgets, Risk
-from aether.vm.online import from_net_status, own_address_line, report_line
+from aether.vm.online import from_net_status, own_address_line, own_address_paused, report_line
 from test_m22 import Clock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -440,6 +440,43 @@ class ReportTest(unittest.TestCase):
         fine = {**NET, "status": {**NET["status"], "own_address": own}}
         self.assertNotIn("WARNING", report_line(from_net_status(fine), True))
         self.assertEqual(from_net_status(fine)["own_address"], own)
+        unknown_off = {**off, "status": {**off["status"], "off_by": "own_address_unknown",
+                                         "own_address": {**own, "state": "unknown"}}}
+        self.assertIn("WARNING: the proxy's own address is unknown", report_line(from_net_status(unknown_off), True))
+        # 12-14 (review): why it is stale: an answer that named another address, services that could not be asked
+        why = own_address_line({**own, "state": "stale", "failures": 1, "doubted": 1, "blind": 2}, now)
+        self.assertIn("1 answer(s) named another address with no agreement", why)
+        self.assertIn("2 service(s) not asked: their names resolve to a learned address", why)
+
+    def test_no_own_address_warning_while_another_switch_holds_the_network(self):
+        # 12-14 (review): off or cut, the learner asks nobody by design; after an hour its state is stale (or
+        # unknown, when the proxy started while off). That is no fault and no reason to warn.
+        now = 1_800_000_000.0
+        stale = {"state": "stale", "learned": now - 7200, "checked": now - 7200, "agreed": 4, "answered": 4,
+                 "asked": 4, "failures": 0, "kept": 1, "changes": 0, "changed": None, "manual": 0}
+        unknown = {"state": "unknown", "learned": None, "checked": None, "kept": 0}
+        cases = [("off", "flag", stale), ("off", "root_flag", unknown), ("off", "log_unwritable", stale),
+                 ("cut", None, stale)]
+        for state, off_by, own in cases:
+            with self.subTest(state=state, off_by=off_by):
+                net = {**NET, "proxy": state, "status": {**NET["status"], "state": state, "off_by": off_by,
+                                                         "own_address": own}}
+                if state == "cut":
+                    net["status"]["cut"] = {"reason": "SPIKE", "at": 1.0, "until": now + 3600, "sticky": False}
+                self.assertNotIn("WARNING", report_line(from_net_status(net), True))
+                self.assertTrue(own_address_paused(state, off_by))
+                line = own_address_line(own, now, paused=True)
+                self.assertTrue(line.startswith("own address: not asked while the network is off or cut ("), line)
+                self.assertIn("it asks at once when the network is on again", line)
+                self.assertNotIn("nothing is served until", line)
+        self.assertIn("(learned 2 h ago)", own_address_line(stale, now, paused=True))
+        self.assertIn("(not learned yet)", own_address_line(unknown, now, paused=True))
+        known = {**stale, "state": "known", "learned": now - 200}
+        self.assertEqual(own_address_line(known, now, paused=True), own_address_line(known, now))
+        # what the learner itself closes, or an off reason this does not know, still warns
+        for state, off_by in (("off", "own_address_stale"), ("off", "own_address_unknown"), ("off", None),
+                              ("on", None)):
+            self.assertFalse(own_address_paused(state, off_by))
 
     def test_the_component_reports_what_it_last_saw_without_ssh(self):
         from aether.vm.online import OnlineComponent
@@ -575,6 +612,19 @@ class VMNetScriptTest(unittest.TestCase):
         text = "\n".join(self.said)
         self.assertTrue(self.said[0].startswith("online: off (own_address_unknown)"), self.said[0])
         self.assertIn("own address: UNKNOWN: asked 0 min ago, 0 of 4 services answered, no two agreed", text)
+        self.said.clear()
+        stale = {"state": "stale", "learned": time.time() - 7300, "checked": time.time() - 7300, "agreed": 4,
+                 "answered": 4, "asked": 4, "failures": 0, "kept": 1}
+        self.link.net = {**NET, "proxy": "off", "flags": {"netflag": True, "root": False},
+                         "status": {**NET["status"], "state": "off", "off_by": "flag", "own_address": stale}}
+        self.script.main(["status"], out=self.said.append)
+        text = "\n".join(self.said)
+        self.assertNotIn("WARNING", text)
+        self.assertIn("own address: not asked while the network is off or cut (learned 2 h ago)", text)
+        self.said.clear()
+        self.link.net = {**NET, "proxy": "absent", "status": {**NET["status"], "own_address": stale}}
+        self.script.main(["status"], out=self.said.append)
+        self.assertNotIn("own address", "\n".join(self.said))   # a stopped proxy: what it last wrote is old
         self.said.clear()
         self.link.net = {**NET, "proxy": "absent", "status": None}
         self.script.main(["status"], out=self.said.append)

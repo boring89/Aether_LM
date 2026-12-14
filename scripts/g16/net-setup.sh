@@ -21,6 +21,7 @@ die() { echo "net-setup: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
 [ "$(id -u)" = 0 ] || die "run it with sudo"
 OWNER=${SUDO_USER:?run it with sudo from your own account}
+[ "$OWNER" != root ] || die "run it with sudo from your own account, not from a root shell"
 [ $# -ge 1 ] || die "usage: net-setup.sh proxy|vmctl|firewall FILES..."
 STEP=$1
 shift
@@ -47,8 +48,9 @@ proxy)
   # --service: what the service itself demands when it starts (check_service_config). The household's public
   # address is dynamic, so nobody fills it in: the proxy learns it from the own_address_services of the config
   # (two must agree) and denies it; A1 stops here if the config cannot do that. deny_addresses may be empty.
-  /usr/bin/python3 -I "$PROXY" check-config --service --config "$CONFIG" \
-    || die "$CONFIG is not a valid config for the service (own_address_services: at least three IP-echo services)"
+  # It runs as the user who ran sudo (the owner of both files): aether-netproxy refuses root, every subcommand.
+  runuser -u "$OWNER" -- /usr/bin/python3 -I "$PROXY" check-config --service --config "$CONFIG" \
+    || die "$CONFIG did not pass aether-netproxy check-config --service (its own message is on the line above)"
 
   step "A1 1/6 user aethernet (no shell, no password, no extra groups)"
   if ! id aethernet >/dev/null 2>&1; then

@@ -273,8 +273,16 @@ def tunnel(run, target, request=None, sni=None, cafile=None, slow=None, rcvbuf=N
         s.close()
 
 
+_HIDE = []   # the household's address, in memory only while s_own runs: never printed, never in a result file
+
+
 def record(case, expected, actual, ok, **more):
     row = {"case": case, "expected": expected, "actual": actual, "pass": bool(ok), **more}
+    if _HIDE:   # 12-14 (review): a case that fails because the proxy leaked the address must not leak it here
+        text = json.dumps(row)
+        for value in _HIDE:
+            text = text.replace(value, "<LEAKED>")
+        row = json.loads(text)
     RESULTS.append(row)
     print(json.dumps(row), flush=True)
 
@@ -617,16 +625,17 @@ def s_own(sandbox=False):
         # a literal of the household's own address: refused before any lookup or connection (nothing leaves the
         # machine), and blanked in the log. The address is in this process's memory only.
         address = _own_address_in_memory()
+        _HIDE.append(address)
         before = len(run.log_lines())
         st1 = refused_by(get(run, f"http://{address}/"))
         r = plain(run, f"CONNECT {address}:443 HTTP/1.1\r\nHost: {address}:443\r\n\r\n".encode())
         st2 = refused_by(r)
         lines = new_lines(run, before, want=2)
+        blanked = [l.get("host") == "<own-address>" for l in lines]   # yes or no: never the host itself
         record("the household's own address as an IP literal (GET and CONNECT)",
                "403 HOST_SYNTAX x2; the log line says <own-address>",
-               f"{st1}, {st2}; log hosts {[l.get('host') for l in lines]}",
-               st1 == (403, "HOST_SYNTAX") and st2 == (403, "HOST_SYNTAX")
-               and [l.get("host") for l in lines] == ["<own-address>"] * 2)
+               f"{st1}, {st2}; log lines {len(lines)}, host blanked in {sum(blanked)}",
+               st1 == (403, "HOST_SYNTAX") and st2 == (403, "HOST_SYNTAX") and blanked == [True, True])
         run.stop()
         holding = _files_holding(run.dir, address.encode())
         record("is the address in any file of the run (log, events, status, state, serve.log, config)?", "in none",

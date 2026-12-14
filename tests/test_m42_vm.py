@@ -288,16 +288,19 @@ class NetVerbsTest(G16Root):
         # 12-14: the proxy learns the household's public address itself; its status has a state, times and
         # counts. Whatever else the file holds there (it is aethernet's file), only those reach the Mac
         own = {"state": "known", "learned": self.now - 120, "checked": self.now - 120, "agreed": 4, "answered": 4,
-               "asked": 4, "failures": 0, "kept": 1, "changes": 0, "changed": None, "manual": 0}
+               "asked": 4, "failures": 0, "kept": 1, "changes": 0, "changed": None, "manual": 0, "doubted": 0,
+               "blind": 0}
         self.proxy_status("on", own_address=own)
         self.assertEqual(self.call("net-status")["status"]["own_address"], own)
         self.proxy_status("off", off_by="own_address_stale", deny=["203.0.113.7/32"],
                           own_address={**own, "state": "stale", "address": "203.0.113.7", "current": ["203.0.113.7"],
-                                       "kept": "203.0.113.7", "agreed": True, "changed": {"to": "203.0.113.7"}})
+                                       "kept": "203.0.113.7", "agreed": True, "changed": {"to": "203.0.113.7"},
+                                       "doubted": ["203.0.113.7"], "blind": False})
         reply = self.call("net-status")
         self.assertEqual(reply["proxy"], "off")
         self.assertEqual(reply["status"]["off_by"], "own_address_stale")
-        self.assertEqual(reply["status"]["own_address"], {**own, "state": "stale", "kept": None, "agreed": None})
+        self.assertEqual(reply["status"]["own_address"], {**own, "state": "stale", "kept": None, "agreed": None,
+                                                          "doubted": None, "blind": None})
         self.assertNotIn("203.0.113.7", json.dumps(reply))
         for odd in ("known", ["known"], {"state": "203.0.113.7"}, {"learned": 5}):
             self.proxy_status("on", own_address=odd)
