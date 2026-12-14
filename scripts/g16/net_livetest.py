@@ -5,7 +5,7 @@ netproxy.shipped.json (scripts/g16/netproxy.json) and a test CA made there first
 --config ca-master/test.json` (a test config whose paths are all under ca-master/). Delete every
 state/ca/private and state/certs folder afterwards.
 
-usage: python3 -I net_livetest.py [main deny size rate kill cut hosts busy log own ownbox]
+usage: python3 -I net_livetest.py [main deny size rate kill cut hosts busy log own ownbox a1 hairpin ownstale regress limits]
 
 12-14: every proxy now learns the household's own public address before it serves anything (docs/m42.md §2.2),
 from the four IP-echo services of the shipped config: Run.start waits for that. `own` and `ownbox` test the
@@ -58,8 +58,12 @@ BASE_CFG = {
 # ---------------------------------------------------------------- the proxy
 
 class Run:
-    def __init__(self, name, max_seconds=300, test_cid=CID, learn=True, sandbox=False, **cfg):
+    def __init__(self, name, max_seconds=300, test_cid=CID, learn=True, sandbox=False, hosts=None, **cfg):
         self.name = name
+        # 12-14 (live test 2): a hosts file bind-mounted over /etc/hosts (bwrap, no root): a name the proxy
+        # resolves to the household's own address with no DNS query to anyone, and echo services that can be
+        # made unreachable and back while the proxy runs (the file is rewritten in place)
+        self.hosts = hosts
         self.learn = learn        # wait until the proxy knows its own public address (else it serves nothing)
         self.sandbox = sandbox    # run it in a transient user unit with the service's seccomp and family guards
         self.unit = f"aether-net-test-{name}-{os.getpid()}"
@@ -93,6 +97,9 @@ class Run:
         argv = [PY, "-I", str(PROXY), "serve", "--test", "--config", str(self.cfg_path),
                 "--max-seconds", str(self.max_seconds), "--listen", f"unix:{self.sock}",
                 "--test-cid", str(self.test_cid)]
+        if self.hosts:
+            argv = ["bwrap", "--bind", "/", "/", "--ro-bind", str(self.hosts), "/etc/hosts", "--dev", "/dev",
+                    "--proc", "/proc", "--die-with-parent"] + argv
         if self.sandbox:
             argv = (["systemd-run", "--user", "--wait", "--collect", "--quiet", "--pipe", f"--unit={self.unit}"]
                     + [arg for prop in SANDBOX for arg in ("-p", prop)] + argv)
@@ -124,6 +131,21 @@ class Run:
                            f"{json.dumps(self.status().get('own_address'))}")
 
     def stop(self):
+        if self.hosts and self.proc and self.proc.poll() is None:
+            # bwrap does not pass SIGTERM on (its child would die of SIGKILL, without its stop event)
+            try:
+                kids = Path(f"/proc/{self.proc.pid}/task/{self.proc.pid}/children").read_text().split()
+            except OSError:
+                kids = []
+            for kid in kids:
+                try:
+                    os.kill(int(kid), signal.SIGTERM)
+                except OSError:
+                    pass
+            try:
+                self.proc.wait(8)
+            except subprocess.TimeoutExpired:
+                pass
         if self.sandbox and self.proc and self.proc.poll() is None:
             subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, timeout=20)
             try:
@@ -718,7 +740,7 @@ def s_size_budget():
 
 
 def s_rate():
-    run = Run("s4-rate", host_rate=0.2, host_burst=3, requests_per_minute=5).start()
+    run = Run("s4-rate", host_rate=0.01, host_burst=3, requests_per_minute=5).start()   # 12-14: 0.2 refilled during 10 s lookups
     try:
         codes = [refused_by(get(run, PROBE))[1] for _ in range(5)]
         record("per-host rate: 5 quick requests, host_burst 3 (NXDOMAIN probe: admitted, then DNS_FAILED)",
@@ -985,11 +1007,418 @@ def s_log():
         run.stop()
 
 
+# ---------------------------------------------------------------- 12-14 live test 2: the learner on the G16
+
+HAIRPIN = "hairpin-probe.example.com"   # only ever in the run's own hosts file, never asked of any DNS server
+DOWN = "192.0.2.10"                     # TEST-NET-1: the proxy refuses it (PRIVATE_ADDRESS), nothing is sent
+
+
+def _hosts_text(extra):
+    # the proxy looks names up as FQDNs ("name."): glibc's files backend needs that spelling as an alias
+    return Path("/etc/hosts").read_text() + "".join(f"{ip} {name} {name}.\n" for ip, name in extra)
+
+
+def _write_in_place(path, text):
+    """Rewrite the bind-mounted hosts file without a new inode (the mount points at the inode)."""
+    with open(path, "r+") as fh:
+        fh.seek(0)
+        fh.write(text)
+        fh.truncate()
+
+
+def _wait_own(run, want, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if run.status()["own_address"]["state"] == want:
+                return True
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def a1_precheck(config_path):
+    """net-setup.sh A1's checks before its first change, run as ych (no root): the script's own lines from
+    `proxy)` up to its first step, with the root-only lines left out (`id -u` = 0, runuser to the owner: this
+    already is the owner)."""
+    script = (BASE / "net-setup.sh").read_text().splitlines()
+    head = [l for l in script[script.index("set -euo pipefail"):script.index('case "$STEP" in')]
+            if not l.startswith(("[ \"$(id -u)\"", "OWNER=", "[ \"$OWNER\"", "[ $# -ge 1 ]", "STEP=", "shift"))]
+    start = script.index("proxy)") + 1
+    end = next(i for i in range(start, len(script)) if script[i].strip().startswith('step "A1 1/6'))
+    body = [l.replace('runuser -u "$OWNER" -- ', "") for l in script[start:end]]
+    text = "\n".join([f"OWNER={os.environ.get('USER', 'ych')}", "set -- \"$@\""] + head + body + ["echo A1-PRECHECK-OK"])
+    return subprocess.run(["bash", "-c", text, "a1", str(BASE / "netproxy.py"), str(config_path),
+                           str(BASE / "aether-net.service")], capture_output=True, text=True, cwd=BASE)
+
+
+def s_a1():
+    """The shipped config through net-setup.sh A1's own pre-checks (no root), and a config that cannot learn."""
+    shipped = BASE / "netproxy.shipped.json"
+    r = a1_precheck(shipped)
+    record("net-setup.sh A1 pre-checks (its own lines, as ych) on the shipped netproxy.json",
+           "pass (deny_addresses empty, four echo services)",
+           f"exit {r.returncode}: {(r.stdout.strip().splitlines() or ['(none)'])[-1][:80]}"
+           + (f" / {r.stderr.strip()[-120:]}" if r.returncode else ""),
+           r.returncode == 0 and r.stdout.strip().endswith("A1-PRECHECK-OK"))
+    thin = BASE / "netproxy.thin.json"
+    config = json.loads(shipped.read_text())
+    config["own_address_services"] = SERVICES[:2]
+    thin.write_text(json.dumps(config))
+    r = a1_precheck(thin)
+    record("the same with two echo services only", "A1 stops before any change, own_address_services named",
+           f"exit {r.returncode}: {(r.stderr.strip().splitlines() or ['(none)'])[-1][:110]}",
+           r.returncode != 0 and "A1-PRECHECK-OK" not in r.stdout and "did not pass" in r.stderr
+           and "own_address_services has fewer than 3" in r.stderr)
+    thin.unlink()
+    setup_guard()
+
+
+def s_hairpin():
+    """The household's own address asked for in every way a guest can, against the learner (docs/m42.md §2.2)."""
+    shutil.rmtree(BASE / "s17-hairpin", ignore_errors=True)
+    address = _own_address_in_memory()
+    _HIDE.append(address)
+    hosts = BASE / "s17-hosts"
+    hosts.write_text(_hosts_text([(address, HAIRPIN)]))
+    hosts.chmod(0o600)
+    run = None
+    try:
+        run = Run("s17-hairpin", hosts=hosts, max_seconds=240).start()
+        st = run.status()
+        own = st["own_address"]
+        record("hairpin run: the learner learns at start (shipped four services, inside bwrap with a hosts file)",
+               "state on; known, at least 2 of 4 agreed",
+               f"state {st['state']}, own {own['state']}, {own['agreed']} of {own['asked']} agreed, kept "
+               f"{own['kept']}, learned {run.learned_in} s after the start",
+               st["state"] == "on" and own["state"] == "known" and own["agreed"] >= 2)
+        text = json.dumps(st)
+        record("status.json says known, without the address", "no dotted quad of it, no dashed form",
+               f"own_address keys {sorted(own)}; address in status: {address in text or address.replace('.', '-') in text}",
+               address not in text and address.replace(".", "-") not in text)
+
+        def one(name, send, expect):
+            before = len(run.log_lines())
+            got = send()
+            lines = new_lines(run, before)
+            blanked = [l.get("host") for l in lines]
+            ok = got == expect and verdicts(lines) == [expect[-1]] \
+                and not any(address in json.dumps(l) or address.replace(".", "-") in json.dumps(l) for l in lines)
+            record(name, " ".join(map(str, expect)) + "; the address blanked in the log",
+                   f"{' '.join(map(str, got))}; log={verdicts(lines)} hosts={blanked}", ok,
+                   detail=(lines[0].get("detail") if lines else None))
+
+        def via_tunnel(target, request=None):
+            r = tunnel(run, target, request=request)
+            if r["connect"] != 200:
+                return (r["connect"], refused_by(r["resp"])[1])
+            return (r["connect"], r["tls"].split()[0]) + refused_by(r["resp"])
+
+        a, dashed = address, address.replace(".", "-")
+        # literals: never served (HOST_SYNTAX), wrong ports first (PORT)
+        one("GET http://<WAN>/ (literal, port 80)", lambda: refused_by(get(run, f"http://{a}/")), (403, "HOST_SYNTAX"))
+        one("GET http://<WAN>:443/ (literal, port 443)", lambda: refused_by(get(run, f"http://{a}:443/")), (403, "PORT"))
+        one("CONNECT <WAN>:443 (literal)", lambda: refused_by(plain(
+            run, f"CONNECT {a}:443 HTTP/1.1\r\nHost: {a}:443\r\n\r\n".encode())), (403, "HOST_SYNTAX"))
+        one("CONNECT <WAN>:80 (literal)", lambda: refused_by(plain(
+            run, f"CONNECT {a}:80 HTTP/1.1\r\nHost: {a}:80\r\n\r\n".encode())), (403, "PORT"))
+        # names that spell it: refused before any lookup (nothing about it leaves the machine)
+        one("GET http://<WAN>.nip.io/ (a name that spells it)", lambda: refused_by(get(run, f"http://{a}.nip.io/")),
+            (403, "OWN_ADDRESS"))
+        one("CONNECT x-<WAN dashed>.sslip.io:443", lambda: refused_by(plain(
+            run, f"CONNECT x-{dashed}.sslip.io:443 HTTP/1.1\r\nHost: x-{dashed}.sslip.io:443\r\n\r\n".encode())),
+            (403, "OWN_ADDRESS"))
+        # a public-looking name that resolves to it (the run's hosts file: no DNS query to anyone)
+        one(f"GET http://{HAIRPIN}/ (resolves to <WAN>)", lambda: refused_by(get(run, f"http://{HAIRPIN}/")),
+            (403, "OWN_ADDRESS"))
+        one(f"GET http://{HAIRPIN}:443/", lambda: refused_by(get(run, f"http://{HAIRPIN}:443/")), (403, "PORT"))
+        one(f"CONNECT {HAIRPIN}:80", lambda: refused_by(plain(
+            run, f"CONNECT {HAIRPIN}:80 HTTP/1.1\r\nHost: {HAIRPIN}:80\r\n\r\n".encode())), (403, "PORT"))
+        one(f"CONNECT {HAIRPIN}:443, then GET / inside the opened tunnel", lambda: via_tunnel(f"{HAIRPIN}:443"),
+            (200, "ok", 403, "OWN_ADDRESS"))
+        # ordinary sites still work
+        before = len(run.log_lines())
+        s1 = refused_by(get(run, "http://example.com/"))
+        r = tunnel(run, "www.iana.org:443", request=b"GET /help/example-domains HTTP/1.1\r\nHost: www.iana.org\r\n"
+                                                     b"Accept: text/html\r\n\r\n")
+        s2 = parse(r["resp"])[0]
+        v = verdicts(new_lines(run, before, want=2))
+        record("ordinary sites: GET http://example.com/, CONNECT www.iana.org:443 GET /help/example-domains",
+               "200, 200; log ok ok", f"{s1[0]}, tls={r['tls']} {s2}; log={v}",
+               s1[0] == 200 and s2 == 200 and v == ["ok", "ok"])
+        st = run.status()
+        record("status after the hairpin cases", "on, known; the refusals counted as blocked, not as requests",
+               f"state {st['state']}, own {st['own_address']['state']}; today requests {st['today']['requests']}, "
+               f"blocked {st['today'].get('blocked')}", st["state"] == "on" and st["own_address"]["state"] == "known")
+        run.stop()
+        holding = [f for f in _files_holding(run.dir, address.encode()) + _files_holding(run.dir, dashed.encode())]
+        record("is the address (dotted or dashed) in any file of the run?", "in none",
+               f"{len(holding)} files" + (f": {holding}" if holding else ""), not holding)
+    finally:
+        if run:
+            run.stop()
+        hosts.unlink(missing_ok=True)
+        address = None
+
+
+def s_ownstale():
+    """Echo services unreachable at start (closed), back (open), unreachable again until the agreement is older
+    than own_address_max_age (closed, stale), back again (open). The run's hosts file points the four names at
+    TEST-NET (refused by the proxy itself: nothing is sent) and back, while the proxy runs."""
+    shutil.rmtree(BASE / "s18-stale", ignore_errors=True)
+    names = [u.split("/")[2] for u in SERVICES]
+    hosts = BASE / "s18-hosts"
+    down, up = _hosts_text([(DOWN, n) for n in names]), _hosts_text([])
+    hosts.write_text(down)
+    run = None
+    try:
+        run = Run("s18-stale", hosts=hosts, learn=False, max_seconds=600, own_address_refresh=60,
+                  own_address_max_age=120).start()
+        for _ in range(200):
+            if run.status()["own_address"]["failures"]:
+                break
+            time.sleep(0.1)
+        resp = get(run, PROBE)
+        st, xc = refused_by(resp)
+        time.sleep(1.3)
+        status = run.status()
+        own_v = sorted(set(verdicts(run.log_lines(own=True))))
+        record("echo services unreachable at start (their names -> TEST-NET)", "503 OFF own_address_unknown",
+               f"{st} {xc}; body names it: {b'own_address_unknown' in resp}; off_by={status['off_by']}; "
+               f"own log {own_v}; failures {status['own_address']['failures']}",
+               st == 503 and xc == "OFF" and status["off_by"] == "own_address_unknown" and own_v == ["PRIVATE_ADDRESS"])
+        _write_in_place(hosts, up)
+        t0 = time.monotonic()
+        known = _wait_own(run, "known", 90)
+        took = round(time.monotonic() - t0, 1)
+        codes = refused_by(get(run, PROBE))
+        record("services back", "learns at the next retry (15-60 s), then serves",
+               f"known={known} after {took} s; next request {codes}", known and codes[1] == "DNS_FAILED")
+        learned = run.status()["own_address"]["learned"]
+        _write_in_place(hosts, down)
+        time.sleep(max(0.0, 100 - (time.time() - learned)))
+        codes = refused_by(get(run, PROBE))
+        record("services unreachable again, 100 s after the agreement (max_age 120)", "still served (known)",
+               f"{codes}; own {run.status()['own_address']['state']}", codes[1] == "DNS_FAILED")
+        stale = _wait_own(run, "stale", 60)
+        age = round(time.time() - learned, 1)
+        resp = get(run, PROBE)
+        st, xc = refused_by(resp)
+        time.sleep(1.3)
+        status = run.status()
+        ev = [e.get("what") for e in run.events() if e.get("event") == "own_address"]
+        record("... until the agreement is older than own_address_max_age 120 s",
+               "stale at ~120 s; 503 OFF own_address_stale; event lost",
+               f"stale={stale} at {age} s; {st} {xc}; body names it: {b'own_address_stale' in resp}; "
+               f"off_by={status['off_by']}; own events {ev}",
+               stale and 119 <= age <= 125 and st == 503 and xc == "OFF" and status["off_by"] == "own_address_stale"
+               and "lost" in ev)
+        _write_in_place(hosts, up)
+        t0 = time.monotonic()
+        known = _wait_own(run, "known", 90)
+        took = round(time.monotonic() - t0, 1)
+        time.sleep(1.3)
+        codes = refused_by(get(run, PROBE))
+        status = run.status()
+        record("services back again", "learns at the next retry (at most own_address_refresh 60 s), serves",
+               f"known={known} after {took} s; next {codes}; state {status['state']} kept "
+               f"{status['own_address']['kept']} changes {status['own_address']['changes']}",
+               known and codes[1] == "DNS_FAILED" and status["state"] == "on")
+    finally:
+        if run:
+            run.stop()
+        hosts.unlink(missing_ok=True)
+
+
+def s_regress():
+    """The §12 negative cases that could regress with the learner in place, without any third party: literals,
+    ports, local names, request shapes, POST, limits, switches, cuts (NXDOMAIN probes under example.com and a few
+    fetches of example.com / www.iana.org only)."""
+    run = Run("s19-regress", post_allow=[{"host": "example.com", "path": "/post", "max_body": 1024}]).start()
+    try:
+        def case(name, send, expect):
+            before = len(run.log_lines())
+            got = send()
+            v = verdicts(new_lines(run, before))
+            record(name, " ".join(map(str, expect)), f"{' '.join(map(str, got))} log={v}",
+                   got == expect and v == [expect[-1]])
+
+        for lit in ("192.168.0.1", "127.0.0.1", "10.0.2.2", "169.254.169.254", "[::1]", "[::ffff:127.0.0.1]",
+                    "3232235769", "127.1", "0x7f.1", "192.168.0.249"):
+            case(f"CONNECT {lit}:443", lambda: refused_by(plain(
+                run, f"CONNECT {lit}:443 HTTP/1.1\r\nHost: {lit}:443\r\n\r\n".encode())), (403, "HOST_SYNTAX"))
+            case(f"GET http://{lit}/", lambda: refused_by(get(run, f"http://{lit}/")), (403, "HOST_SYNTAX"))
+        for target in ("192.168.0.249:8080", "127.0.0.1:8080", "example.com:80", "example.com:22", "192.168.0.1:80",
+                       "example.com:8443"):
+            case(f"CONNECT {target}", lambda: refused_by(plain(
+                run, f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())), (403, "PORT"))
+        for url in ("http://192.168.0.249:8080/health", "http://127.0.0.1:8080/", "http://example.com:8080/",
+                    "http://example.com:22/"):
+            case(f"GET {url}", lambda: refused_by(get(run, url)), (403, "PORT"))
+        hostname = socket.gethostname()
+        for name in ("localhost", "foo.localhost", "printer.lan", "router.home.arpa", "nas.local", hostname,
+                     f"{hostname}.lan", "metadata.google.internal"):
+            case(f"GET http://{name}/", lambda: refused_by(get(run, f"http://{name}/")), (403, "HOST_SYNTAX"))
+        case("CONNECT localhost:443", lambda: refused_by(plain(
+            run, b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")), (403, "HOST_SYNTAX"))
+        case("GET https://example.com/ (absolute https)", lambda: refused_by(get(run, "https://example.com/")),
+             (400, "BAD_REQUEST"))
+        case("origin-form GET /", lambda: refused_by(plain(run, b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")),
+             (400, "BAD_REQUEST"))
+        case("Host: 192.168.0.1 on GET http://example.com/", lambda: refused_by(
+            get(run, "http://example.com/", host="192.168.0.1")), (400, "HOST_MISMATCH"))
+        case("Transfer-Encoding: chunked", lambda: refused_by(
+            get(run, "http://example.com/", headers=("Transfer-Encoding: chunked",))), (400, "BODY"))
+        case("Upgrade: websocket", lambda: refused_by(
+            get(run, "http://example.com/", headers=("Connection: Upgrade", "Upgrade: websocket"))), (403, "UPGRADE"))
+        case("URL of 3000 characters", lambda: refused_by(get(run, "http://example.com/" + "a" * 3000)),
+             (414, "URL_TOO_LONG"))
+        case("user:pw@ in the URL", lambda: refused_by(get(run, "http://user:pw@example.com/", host="example.com")),
+             (400, "BAD_REQUEST"))
+        for name, req, expect in (
+                ("POST https://example.com/anything (host allowlisted, path not)",
+                 b"POST /anything HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1\r\n\r\nx", (405, "METHOD")),
+                ("POST https://example.com/post/../anything",
+                 b"POST /post/../anything HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1\r\n\r\nx", (405, "METHOD")),
+                ("POST https://example.com/post, body 2000 B > max_body 1024",
+                 b"POST /post HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2000\r\n\r\n" + b"x" * 2000, (400, "BODY")),
+                ("POST https://example.com/post without Content-Length",
+                 b"POST /post HTTP/1.1\r\nHost: example.com\r\n\r\n", (400, "BODY")),
+                ("PUT https://example.com/put", b"PUT /put HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1\r\n\r\nx",
+                 (405, "METHOD")),
+                ("GET with a body", b"GET / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabc", (400, "BODY"))):
+            case(name, lambda: refused_by(tunnel(run, "example.com:443", request=req)["resp"]), expect)
+        case("POST http://www.iana.org/ (not on the allowlist)", lambda: refused_by(
+            get(run, "http://www.iana.org/", method="POST", body=b"x=1")), (405, "METHOD"))
+        before = len(run.log_lines())
+        r = tunnel(run, "example.com:443", sni="www.iana.org")
+        v = verdicts(new_lines(run, before))
+        record("CONNECT example.com:443, TLS SNI www.iana.org", "TLS refused, SNI_MISMATCH", f"tls={r['tls']}, log={v}",
+               (r["tls"] or "").startswith(("SSL", "Conn")) and v == ["SNI_MISMATCH"])
+        st = run.status()
+        record("status after the negatives", "on, own address known, nothing served upstream",
+               f"state {st['state']}, own {st['own_address']['state']}, today requests {st['today']['requests']}",
+               st["state"] == "on" and st["own_address"]["state"] == "known")
+    finally:
+        run.stop()
+    s_limits()
+
+
+def s_limits():
+    """The limits, switches and cuts of s_regress (example.com / www.iana.org and NXDOMAIN probes only)."""
+    # limits
+    run = Run("s19-size", max_response_bytes=4000).start()
+    try:
+        before = len(run.log_lines())
+        r = tunnel(run, "www.iana.org:443", request=b"GET /help/example-domains HTTP/1.1\r\nHost: www.iana.org\r\n\r\n")
+        lines = new_lines(run, before)
+        record("oversize: www.iana.org/help/example-domains with max_response_bytes 4000", "cut, CUT_SIZE",
+               f"guest got {len(r['resp'])} B; log={verdicts(lines)} bytes_in={lines[0].get('bytes_in') if lines else None}",
+               verdicts(lines) == ["CUT_SIZE"] and len(r["resp"]) <= 5000)
+    finally:
+        run.stop()
+    run = Run("s19-budget", daily_bytes_in=1500).start()
+    try:
+        before = len(run.log_lines())
+        get(run, "http://example.com/")
+        a = new_lines(run, before)
+        before = len(run.log_lines())
+        tunnel(run, "www.iana.org:443", request=b"GET /help/example-domains HTTP/1.1\r\nHost: www.iana.org\r\n\r\n")
+        b = new_lines(run, before)
+        before = len(run.log_lines())
+        get(run, "http://example.com/")
+        c = new_lines(run, before)
+        time.sleep(1.3)
+        st = run.status()
+        d = refused_by(get(run, "http://example.com/"))
+        record("daily_bytes_in 1500: example.com, www.iana.org, example.com, example.com",
+               "ok; BUDGET at once (its response head is larger than the room left); BUDGET mid-stream, the day at "
+               "exactly 1500; 503 BUDGET",
+               f"{verdicts(a)} ({a[0].get('bytes_in') if a else None} B); {verdicts(b)} ({b[0].get('bytes_in') if b else None} B); "
+               f"{verdicts(c)} ({c[0].get('bytes_in') if c else None} B); day {st['today']['bytes_in']}; {d}",
+               verdicts(a) == ["ok"] and verdicts(b) == ["BUDGET"] and verdicts(c) == ["BUDGET"]
+               and st["today"]["bytes_in"] == 1500 and d == (503, "BUDGET"))
+    finally:
+        run.stop()
+    run = Run("s19-requests", requests_per_day=2).start()
+    try:
+        codes = [refused_by(get(run, PROBE))[1] for _ in range(3)]
+        record("requests_per_day 2", "DNS_FAILED x2, then BUDGET", str(codes),
+               codes == ["DNS_FAILED", "DNS_FAILED", "BUDGET"])
+    finally:
+        run.stop()
+    s_rate()
+    s_busy_cid()
+    # switches
+    run = Run("s19-kill").start()
+    try:
+        flag = run.dir / "flags" / "OFF"
+        flag.touch()
+        st, xc = refused_by(get(run, PROBE))
+        time.sleep(1.3)
+        record("flags/OFF", "503 OFF off_by flag", f"{st} {xc} off_by={run.status()['off_by']}",
+               (st, xc) == (503, "OFF") and run.status()["off_by"] == "flag")
+        flag.unlink()
+        time.sleep(1.3)
+        codes = refused_by(get(run, PROBE))
+        record("flag removed", "served again", str(codes), codes[1] == "DNS_FAILED")
+        root = Path(run.config["root_flag"])
+        root.touch()
+        st, xc = refused_by(get(run, PROBE))
+        time.sleep(1.3)
+        record("root flag", "503 OFF off_by root_flag", f"{st} {xc} off_by={run.status()['off_by']}",
+               (st, xc) == (503, "OFF") and run.status()["off_by"] == "root_flag")
+        root.unlink()
+    finally:
+        run.stop()
+    # cuts, by policy refusals that never leave the machine
+    run = Run("s19-cut", blocked_per_10min=3, cut_hours=0.01).start()
+    try:
+        codes = [refused_by(get(run, f"http://{n}/"))[1] for n in ("127.0.0.1", "10.0.2.2", "192.168.0.1", "127.1")]
+        time.sleep(0.3)
+        cut = run.cut()
+        after = refused_by(get(run, PROBE))
+        record("4 policy refusals, blocked_per_10min 3", "cut BLOCKED, not sticky; then 503 CUT",
+               f"{codes}; cut={ {k: cut.get(k) for k in ('reason', 'sticky')} if cut else None}; {after}",
+               cut and cut["reason"] == "BLOCKED" and not cut["sticky"] and after == (503, "CUT"))
+        time.sleep(38)
+        codes2 = refused_by(get(run, PROBE))
+        record("the first cut lifts by itself (36 s)", "served again", str(codes2), codes2[1] == "DNS_FAILED")
+    finally:
+        run.stop()
+    run = Run("s19-hosts", hosts_per_hour=2).start()
+    try:
+        codes = [refused_by(get(run, f"http://nxdomain-probe-{c}.example.com/"))[1] for c in "xyz"]
+        cut = run.cut()
+        after = refused_by(get(run, PROBE))
+        record("3 distinct hosts, hosts_per_hour 2", "3rd cuts HOSTS_HOUR; then 503 CUT",
+               f"{codes}; cut={cut.get('reason') if cut else None}; {after}",
+               cut and cut["reason"] == "HOSTS_HOUR" and after == (503, "CUT"))
+    finally:
+        run.stop()
+    run = Run("s19-logbroken").start()
+    try:
+        get(run, PROBE)
+        new_lines(run, 0, want=1)
+        logfile = next((run.dir / "log").glob("requests-*.jsonl"))
+        logfile.chmod(0o444)
+        get(run, PROBE)
+        time.sleep(1.3)
+        r2 = refused_by(get(run, PROBE))
+        status = run.status()
+        logfile.chmod(0o644)
+        record("request log unwritable", "then 503 OFF log_unwritable", f"{r2}; off_by={status['off_by']}",
+               r2 == (503, "OFF") and status["off_by"] == "log_unwritable")
+    finally:
+        run.stop()
+
+
 def main():
     which = sys.argv[1:] or ["main", "deny", "size", "rate", "kill", "cut", "hosts", "busy", "log", "own", "ownbox"]
     table = {"main": s_main, "deny": s_deny, "size": s_size_budget, "rate": s_rate, "kill": s_kill,
              "cut": s_cut_blocked, "hosts": s_cut_hosts_spike, "busy": s_busy_cid, "log": s_log, "own": s_own,
-             "ownbox": s_ownbox}
+             "ownbox": s_ownbox, "a1": s_a1, "hairpin": s_hairpin, "ownstale": s_ownstale, "regress": s_regress, "limits": s_limits}
     try:
         for name in which:
             try:
