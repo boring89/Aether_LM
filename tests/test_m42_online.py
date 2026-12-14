@@ -20,7 +20,7 @@ from aether.drives.component import PACES, Drives
 from aether.drives.lanes import BACKGROUND
 from aether.drives.online import (ONLINE_PROMPT, WRAP_CLOSE, OnlineMixin, parse_reply, wrap)
 from aether.security import Budgets, Risk
-from aether.vm.online import from_net_status, report_line
+from aether.vm.online import from_net_status, own_address_line, report_line
 from test_m22 import Clock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -410,6 +410,37 @@ class ReportTest(unittest.TestCase):
                "status": {**NET["status"], "state": "off", "off_by": "root_flag"}}
         self.assertIn("off (root_flag) (the user's /etc/aether-net/OFF)", report_line(from_net_status(off), True))
 
+    def test_the_own_address_is_reported_by_state_times_and_counts_only(self):
+        # 12-14: the proxy learns the household's public address itself and serves nothing without it
+        now = 1_800_000_000.0
+        own = {"state": "known", "learned": now - 200, "checked": now - 200, "agreed": 4, "answered": 4, "asked": 4,
+               "failures": 0, "kept": 1, "changes": 0, "changed": None, "manual": 0}
+        self.assertEqual(own_address_line(own, now),
+                         "own address: known, learned 3 min ago, 4 of 4 services agreed; 1 address(es) kept denied")
+        moved = {**own, "kept": 2, "changes": 1, "changed": now - 86400, "failures": 2, "manual": 1}
+        line = own_address_line(moved, now)
+        self.assertIn("2 round(s) without an agreement since", line)
+        self.assertIn("2 address(es) kept denied, 1 change(s) seen, the last "
+                      + time.strftime("%m-%d %H:%M", time.localtime(now - 86400)), line)
+        self.assertIn("1 more network(s) denied by hand", line)
+        stale = own_address_line({**own, "state": "stale", "learned": now - 4000, "failures": 14}, now)
+        self.assertIn("STALE: learned 66 min ago, 14 round(s) without an agreement since; nothing is served", stale)
+        unknown = own_address_line({"state": "unknown", "learned": None, "checked": now - 30, "agreed": 0,
+                                    "answered": 1, "asked": 4, "failures": 2, "kept": 0}, now)
+        self.assertIn("UNKNOWN: asked 0 min ago, 1 of 4 services answered, no two agreed; nothing is served", unknown)
+        self.assertIn("not asked yet", own_address_line({"state": "unknown"}, now))
+        for odd in (None, "known", {"state": "203.0.113.7"}, {}):
+            self.assertEqual(own_address_line(odd, now), "own address: not reported (an older proxy?)")
+        # the one line of longrun_check: the off reason, and a warning
+        off = {**NET, "proxy": "off", "status": {**NET["status"], "state": "off", "off_by": "own_address_stale",
+                                                  "own_address": {**own, "state": "stale"}}}
+        line = report_line(from_net_status(off), True)
+        self.assertIn("online: off (own_address_stale)", line)
+        self.assertIn("WARNING: the proxy's own address is stale", line)
+        fine = {**NET, "status": {**NET["status"], "own_address": own}}
+        self.assertNotIn("WARNING", report_line(from_net_status(fine), True))
+        self.assertEqual(from_net_status(fine)["own_address"], own)
+
     def test_the_component_reports_what_it_last_saw_without_ssh(self):
         from aether.vm.online import OnlineComponent
 
@@ -519,21 +550,35 @@ class VMNetScriptTest(unittest.TestCase):
         self.assertIn("sudo rm /etc/aether-net/OFF", text)
         self.assertIn("vm_net.py on", text)
 
-    def test_status_shows_the_denied_addresses_and_a_full_log(self):
-        # 12-14 (review): the WAN address changes with the ISP, so status shows what is denied, to compare
+    def test_status_shows_the_own_address_state_never_an_address_and_a_full_log(self):
+        # 12-14: the household's address is dynamic; the proxy learns it. status says whether it knows it, since
+        # when and by how many services, and prints no address (not even one a status file might carry)
+        own = {"state": "known", "learned": time.time() - 130, "checked": time.time() - 130, "agreed": 3,
+               "answered": 3, "asked": 4, "failures": 0, "kept": 1, "changes": 0, "changed": None, "manual": 0}
         self.link.net = {**NET, "proxy": "cut",
-                         "status": {**NET["status"], "state": "cut", "deny": ["203.0.113.7/32"],
+                         "status": {**NET["status"], "state": "cut", "deny": ["203.0.113.7/32"], "own_address": own,
                                     "cut": {"reason": "LOG_CAP", "at": None, "until": 2e9, "sticky": False}}}
         self.script.main(["status"], out=self.said.append)
         text = "\n".join(self.said)
-        self.assertIn("denied addresses: 203.0.113.7/32", text)
-        self.assertIn("router's status page", text)
+        self.assertIn("- own address: known, learned 2 min ago, 3 of 4 services agreed; 1 address(es) kept denied",
+                      text)
+        self.assertNotIn("203.0.113.7", text)
+        self.assertNotIn("router", text)   # nothing for the user to compare or to fill in any more
         self.assertIn("log is full", text)
         self.assertNotIn("cut.json", text)   # removing the file would not reopen a full day
         self.said.clear()
-        self.link.net = {**NET, "status": {**NET["status"], "deny": []}}
+        self.link.net = {**NET, "proxy": "off",
+                         "status": {**NET["status"], "state": "off", "off_by": "own_address_unknown",
+                                    "own_address": {"state": "unknown", "checked": time.time() - 5, "answered": 0,
+                                                    "asked": 4, "failures": 3, "kept": 0}}}
         self.script.main(["status"], out=self.said.append)
-        self.assertIn("denied addresses: NONE", "\n".join(self.said))
+        text = "\n".join(self.said)
+        self.assertTrue(self.said[0].startswith("online: off (own_address_unknown)"), self.said[0])
+        self.assertIn("own address: UNKNOWN: asked 0 min ago, 0 of 4 services answered, no two agreed", text)
+        self.said.clear()
+        self.link.net = {**NET, "proxy": "absent", "status": None}
+        self.script.main(["status"], out=self.said.append)
+        self.assertNotIn("own address", "\n".join(self.said))   # no status file: nothing to say about it
 
     def test_log_off_and_on(self):
         self.script.main(["log", "--tail", "9"], out=self.said.append)

@@ -44,11 +44,11 @@ proxy)
   head -c 400 "$PROXY" | grep -q 'aether-netproxy' || die "$PROXY: not the aether-netproxy script"
   grep -q '^User=aethernet$' "$UNIT" || die "$UNIT: not the aether-net unit"
   id aethervm >/dev/null 2>&1 || die "aethervm is missing: the M38 VM setup comes first"
-  /usr/bin/python3 -I "$PROXY" check-config --config "$CONFIG" || die "$CONFIG is not a valid proxy config"
-  # the service refuses to start without it too (check_service_config): a name resolving to the WAN address
-  # would otherwise hairpin to the router
-  /usr/bin/python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["deny_addresses"] else 1)' \
-    "$CONFIG" || die "$CONFIG: deny_addresses is empty; put the household's WAN address in it first (\"deny_addresses\": [\"<WAN-IP>/32\"], from the router's status page)"
+  # --service: what the service itself demands when it starts (check_service_config). The household's public
+  # address is dynamic, so nobody fills it in: the proxy learns it from the own_address_services of the config
+  # (two must agree) and denies it; A1 stops here if the config cannot do that. deny_addresses may be empty.
+  /usr/bin/python3 -I "$PROXY" check-config --service --config "$CONFIG" \
+    || die "$CONFIG is not a valid config for the service (own_address_services: at least three IP-echo services)"
 
   step "A1 1/6 user aethernet (no shell, no password, no extra groups)"
   if ! id aethernet >/dev/null 2>&1; then
@@ -80,11 +80,15 @@ proxy)
   systemctl daemon-reload
   systemctl enable aether-net.service
   systemctl restart aether-net.service
-  sleep 3
+  sleep 5
 
-  step "A1 6/6 check: active, and exactly one vsock listener (*:3128)"
+  step "A1 6/6 check: active, exactly one vsock listener (*:3128), and the own public address learned"
   systemctl --no-pager --lines=5 status aether-net.service || true
   ss -l --vsock
+  # times and counts only: the address itself is in no file. "state": "known" within some seconds of the start
+  # (until then, and whenever the last agreement is older than an hour, the proxy answers 503 to everything)
+  /usr/bin/python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); print("proxy:", s.get("state"), s.get("off_by") or "", "| own address:", json.dumps(s.get("own_address")))' \
+    /var/lib/aether-net/status.json || echo "WARNING: no status.json yet"
   echo
   echo "done (A1). The CA certificate for the golden-net build: /var/lib/aether-net/ca/ca.crt"
   echo "rollback: sudo systemctl disable --now aether-net.service"

@@ -52,7 +52,8 @@ def lab_cas() -> dict:
         upstream.init_ca()
         upstream.mint(HOST, upstream.path(HOST))
         _CAS.update(base=base, proxy_dir=base / "proxy", proxy_ca=proxy.ca_crt, upstream_ca=upstream.ca_crt,
-                    upstream_cert=upstream.path(HOST), upstream_key=upstream.leaf_key)
+                    upstream_cert=upstream.path(HOST), upstream_key=upstream.leaf_key, proxy_store=proxy,
+                    upstream_store=upstream)
     return _CAS
 
 
@@ -186,6 +187,35 @@ def recv_all(sock) -> bytes:
             break
         out += chunk
     return out
+
+
+class KnownOwn:
+    """In place of the own-address learner where a test is about something else: the address is known from the
+    start and never goes stale (a constructor argument of Proxy, never a config key)."""
+
+    def __init__(self, *addresses):
+        self.addresses = {np.ipaddress.ip_address(a) for a in addresses}
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def problem(self):
+        return None
+
+    def denies(self, ip):
+        return ip in self.addresses
+
+    def reserved(self, host):
+        return False
+
+    def texts(self):
+        return [str(a) for a in self.addresses]
+
+    def status(self):
+        return {"state": "known", "kept": len(self.addresses)}
 
 
 # ----------------------------------------------------------------------
@@ -330,7 +360,25 @@ class ConfigTest(unittest.TestCase):
                     {"post_allow": [{"host": "a.com", "path": "/s/../x", "max_body": 1}]},
                     {"post_allow": [{"host": "a.com", "path": "/s%2Fx", "max_body": 1}]},
                     {"post_allow": [{"host": "a.com", "path": "/s?q=1", "max_body": 1}]},
-                    {"state_dir": "relative"}, {"tick": True}, {"version": 2}, {"requests_per_day": 1.5}):
+                    {"state_dir": "relative"}, {"tick": True}, {"version": 2}, {"requests_per_day": 1.5},
+                    # the own-address learner: only https names, one voice per operator, and no value that
+                    # would switch the check off quietly
+                    {"own_address_services": "https://api.ipify.org/"},
+                    {"own_address_services": ["http://api.ipify.org/"]},
+                    {"own_address_services": ["https://api.ipify.org"]},
+                    {"own_address_services": ["https://api.ipify.org:8443/"]},
+                    {"own_address_services": ["https://user@api.ipify.org/"]},
+                    {"own_address_services": ["https://api.ipify.org/?format=json"]},
+                    {"own_address_services": ["https://192.168.0.1/"]},
+                    {"own_address_services": ["https://router.lan/"]},
+                    {"own_address_services": ["https://API.ipify.org/"]},
+                    {"own_address_services": ["https://a.example.org/", "https://a.example.org/ip"]},
+                    {"own_address_services": ["https://example.org/", "https://v4.example.org/"]},
+                    {"own_address_services": [f"https://e{i}.example.org/" for i in range(9)]},
+                    {"own_address_refresh": 5.0}, {"own_address_refresh": 86400.0},
+                    {"own_address_max_age": 0.0}, {"own_address_max_age": 500.0},
+                    {"own_address_max_age": 1e9}, {"own_address_keep_days": 0},
+                    {"own_address_agree": 1}, {"own_address": False}, {"learn_own_address": 0}):
             with self.subTest(raw=raw):
                 with self.assertRaises(np.SetupError):
                     np.make_config(raw)
@@ -396,7 +444,10 @@ class ProxyCase(unittest.TestCase):
         base.update(over)
         return np.make_config(base)
 
-    def make(self, start=True, lab=True, http=None, tls=None, upstream_context=None, own=frozenset(), **over):
+    def make(self, start=True, lab=True, http=None, tls=None, upstream_context=None, own=frozenset(),
+             learner="known", **over):
+        """``learner``: "known" (a KnownOwn: most tests are about something else), None (the real OwnAddress,
+        through the lab upstreams), or an object."""
         if start and not OPENSSL:
             self.skipTest("no openssl CLI")
         if OPENSSL and not (self.tmp / "state" / "ca").exists():
@@ -407,7 +458,8 @@ class ProxyCase(unittest.TestCase):
         proxy = np.Proxy(self.config(**over), resolver=self.resolver, peer_cid=lambda sock, addr: self.cid,
                          listen="tcp:127.0.0.1:0", lab_networks=("127.0.0.0/8",) if lab else (), own_addresses=own,
                          upstream_ports={80: http.port if http else 9, 443: tls.port if tls else 9},
-                         upstream_context=upstream_context, clock=lambda: self.now[0])
+                         upstream_context=upstream_context, clock=lambda: self.now[0],
+                         learner=KnownOwn() if learner == "known" else learner)
         if start:
             proxy.start()
             self.addCleanup(proxy.stop)
@@ -1095,9 +1147,12 @@ class AnomalyTest(ProxyCase):
         status = json.loads((self.tmp / "state" / "status.json").read_text())
         self.assertEqual((status["version"], status["state"], status["off_by"], status["cut"], status["connections"]),
                          (1, "on", None, None, 0))
-        self.assertEqual(status["deny"], [])
+        # 12-14: no address, learned or configured, is in the status: a state and counts
+        self.assertNotIn("deny", status)
+        self.assertEqual(status["own_address"], {"state": "known", "kept": 0, "manual": 0})
         denied = self.make(start=False, deny_addresses=["203.0.113.7"])
-        self.assertEqual(denied.status()["deny"], ["203.0.113.7/32"])
+        self.assertEqual(denied.status()["own_address"]["manual"], 1)
+        self.assertNotIn("203.0.113.7", json.dumps(denied.status()))
         self.assertEqual({k: status["today"][k] for k in ("requests", "hosts", "blocked")},
                          {"requests": 1, "hosts": 1, "blocked": 1})
         self.assertEqual(os.stat(self.tmp / "state" / "status.json").st_mode & 0o777, 0o644)
@@ -1112,6 +1167,587 @@ class AnomalyTest(ProxyCase):
         proxy.flush()
         status = json.loads((self.tmp / "state" / "status.json").read_text())
         self.assertEqual((status["state"], status["cut"]["reason"], status["cut"]["sticky"]), ("cut", "BLOCKED", False))
+
+
+# ----------------------------------------------------------------------
+# The household's own public address (12-14: learned, because it is dynamic)
+# ----------------------------------------------------------------------
+
+ECHO = tuple(f"echo-{letter}.aether-test.net" for letter in "abcd")
+X, Y, Z = "93.184.215.14", "151.101.1.69", "208.80.154.224"   # public addresses; nothing ever connects to them
+
+
+class EchoHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        host = (self.headers.get("Host") or "").lower()
+        self.server.hits.append({"host": host, "path": self.path,
+                                 "headers": [(k.lower(), v) for k, v in self.headers.items()]})
+        answer = self.server.answers.get(host)
+        if callable(answer):
+            answer = answer(self)
+        if answer is None:        # down: the connection closes without an answer
+            return
+        status, body = answer if isinstance(answer, tuple) else (200, answer)
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class EchoLab:
+    """One TLS server standing in for every IP-echo service: the certificate is picked by SNI (one per name, from
+    the lab's upstream CA; an ``impostor`` gets one from a CA the proxy does not trust), the answer by Host."""
+
+    def __init__(self, hosts=ECHO, impostors=()):
+        cas = lab_cas()
+        self.contexts = {}
+        for host in hosts:
+            store = cas["proxy_store" if host in impostors else "upstream_store"]
+            path = store.certs / f"{'impostor-' if host in impostors else ''}{host}.pem"
+            if not path.exists():
+                store.mint(host, path)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(str(path), str(store.leaf_key))
+            self.contexts[host] = context
+        front = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        front.load_cert_chain(str(cas["upstream_cert"]), str(cas["upstream_key"]))
+
+        def pick(sock, name, _context):
+            if name in self.contexts:
+                sock.context = self.contexts[name]
+
+        front.sni_callback = pick
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
+        self.server.hits = self.hits = []
+        self.server.answers = self.answers = {}
+        self.server.socket = front.wrap_socket(self.server.socket, server_side=True)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def say(self, *bodies, hosts=ECHO):
+        """What each service answers, in order (bytes, (status, bytes), a callable, or None for "down")."""
+        for host, body in zip(hosts, bodies):
+            self.answers[host] = body.encode() if isinstance(body, str) else body
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class OwnAnswerTest(unittest.TestCase):
+
+    def test_only_a_bare_public_ipv4_address_is_an_answer(self):
+        for body in (b"93.184.215.14", b"93.184.215.14\n", b" 93.184.215.14\r\n", b"\n8.8.8.8\n"):
+            self.assertEqual(str(np.parse_own_answer(body)), body.decode().strip())
+        bad = [b"", b"\n", b"<html><body>93.184.215.14</body></html>", b"Your IP: 93.184.215.14",
+               b"93.184.215.14, 8.8.8.8",
+               b"93.184.215.14 8.8.8.8", b"93.184.215.14\n8.8.8.8\n", b'{"ip":"93.184.215.14"}', b"93.184.215",
+               b"93.184.215.14.5", b"093.184.215.14", b"93.184.215.014", b"93.184.215.256", b"1.2.3.4a",
+               b"0x5d.184.215.14", b"1572395790", b"2606:4700:4700::1111", b"::ffff:93.184.215.14",
+               "９３.184.215.14".encode(), b"93.184.215.14\x00",
+               # addresses that cannot be a household's public address
+               b"192.168.0.1", b"10.0.0.1", b"127.0.0.1", b"100.64.0.1", b"169.254.169.254", b"0.0.0.0",
+               b"224.0.0.1", b"255.255.255.255", b"203.0.113.7", b"198.51.100.1"]
+        for body in bad:
+            with self.subTest(body=body):
+                with self.assertRaises(np.Refuse) as caught:
+                    np.parse_own_answer(body)
+                self.assertEqual(caught.exception.code, "OWN_ANSWER")
+                self.assertNotIn("93.184", str(caught.exception))   # a message never repeats the answer
+
+    def test_how_a_service_is_named(self):
+        self.assertEqual(np.own_service("https://ifconfig.me/ip"), ("ifconfig.me", "/ip"))
+        self.assertEqual([np.own_service(url) for url in np.DEFAULTS["own_address_services"]],
+                         [("api.ipify.org", "/"), ("icanhazip.com", "/"), ("checkip.amazonaws.com", "/"),
+                          ("ifconfig.me", "/ip")])
+        for url in ("http://ifconfig.me/ip", "https://ifconfig.me", "https://ifconfig.me:443/ip", "https://1.1.1.1/",
+                    "https://ifconfig.me/ip?x=1", "https://ifconfig.me/ip#x", "https://localhost/", "https://x.lan/",
+                    "https://ifconfig.me/a b", "https://IFCONFIG.me/ip", "https://ifconfig.me./ip", 5, None):
+            with self.subTest(url=url):
+                with self.assertRaises(np.SetupError):
+                    np.own_service(url)
+
+    def test_blanking_an_address_in_what_a_guest_sent(self):
+        hidden = ["203.0.113.7", "93.184.215.14"]
+        for text, blanked in (("203.0.113.7", "<own-address>"),
+                              ("/a?ip=203.0.113.7&b=93.184.215.14", "/a?ip=<own-address>&b=<own-address>"),
+                              ("x.203.0.113.7.nip.io", "x.<own-address>.nip.io"),
+                              ("'203.0.113.7': no literals", "'<own-address>': no literals"),
+                              ("1203.0.113.7", "1203.0.113.7"), ("203.0.113.70", "203.0.113.70"),
+                              ("203.0.113.8", "203.0.113.8"), ("example.com", "example.com")):
+            self.assertEqual(np._blank(text, hidden), blanked)
+
+    def test_the_bounds_of_the_learner_are_not_config(self):
+        # what could switch the check off is a constant of the file or bounded by make_config, never a free key
+        self.assertEqual((np.OWN_AGREE, np.OWN_SERVICES_MIN), (2, 3))
+        config = np.make_config({})
+        self.assertEqual((config["own_address_refresh"], config["own_address_max_age"],
+                          config["own_address_keep_days"]), (300.0, 3600.0, 30))
+        self.assertNotIn("Aether", np.OWN_USER_AGENT)   # the proxy's own requests do not name the project
+        self.assertEqual(np.make_config({"own_address_services": []})["own_address_services"], [])
+        self.assertEqual({key for key in np.DEFAULTS if key.startswith("own_")},
+                         {"own_address_services", "own_address_refresh", "own_address_max_age",
+                          "own_address_keep_days"})
+
+
+@needs_openssl
+class OwnCase(ProxyCase):
+
+    def learner(self, *bodies, services=3, http=None, impostors=(), wait=True, **over):
+        """A proxy with the real learner, asking ``services`` lab echo services that answer ``bodies``."""
+        if not hasattr(self, "echo"):
+            self.echo = EchoLab(impostors=impostors)
+            self.addCleanup(self.echo.close)
+        self.echo.say(*bodies)
+        for host in ECHO:
+            self.answers.setdefault(host, ["127.0.0.1"])
+        proxy = self.make(http=http, tls=self.echo, learner=None,
+                          own_address_services=[f"https://{host}/ip" for host in ECHO[:services]], **over)
+        if wait:
+            self.rounds(proxy, 1)
+        return proxy
+
+    def rounds(self, proxy, n, timeout=8.0):
+        self.assertTrue(wait_until(lambda: proxy.learner.rounds >= n, timeout=timeout), proxy.learner.status())
+
+    def later(self, proxy, seconds):
+        """Let (the test's) time pass and wait for the round that it makes due."""
+        before = proxy.learner.rounds
+        self.now[0] += seconds
+        self.rounds(proxy, before + 1)
+
+    def own(self, proxy):
+        return proxy.status()["own_address"]
+
+    def status_file(self, proxy):
+        proxy.flush(force=True)
+        return json.loads((self.tmp / "state" / "status.json").read_text())
+
+    def events(self):
+        path = self.tmp / "log" / "events.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def own_lines(self):
+        return [line for line in self.lines() if line.get("own")]
+
+    def assert_never_written(self, *addresses):
+        """No file the proxy keeps (log, events, status, state, cut, certificates) holds the address."""
+        for path in self.tmp.rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                for address in addresses:
+                    self.assertNotIn(address.encode(), data, path)
+
+
+class OwnAddressLearningTest(OwnCase):
+
+    def test_two_services_that_agree(self):
+        lab = self.lab()
+        proxy = self.learner(X, X + "\n", services=2, http=lab)
+        own = self.own(proxy)
+        self.assertEqual({k: own[k] for k in ("state", "agreed", "answered", "asked", "failures", "kept", "changes",
+                                              "changed", "manual")},
+                         {"state": "known", "agreed": 2, "answered": 2, "asked": 2, "failures": 0, "kept": 1,
+                          "changes": 0, "changed": None, "manual": 0})
+        self.assertEqual((own["learned"], own["checked"]), (NOON, NOON))
+        self.assertIsNone(proxy.gate())
+        self.assertTrue(proxy.learner.denies(np.ipaddress.ip_address(X)))
+        self.assertTrue(self.get(proxy).startswith(b"HTTP/1.1 200"))   # and now the guest is served
+        status = self.status_file(proxy)
+        self.assertEqual((status["state"], status["off_by"], status["own_address"]["state"]), ("on", None, "known"))
+        # what the services saw: the proxy's own fixed request, on the config's path
+        self.assertEqual(sorted(hit["host"] for hit in self.echo.hits), list(ECHO[:2]))
+        for hit in self.echo.hits:
+            self.assertEqual(hit["path"], "/ip")
+            self.assertEqual(sorted(hit["headers"]), sorted([("host", hit["host"]), ("user-agent", np.OWN_USER_AGENT),
+                                                             ("accept", "text/plain"), ("accept-encoding", "identity"),
+                                                             ("connection", "close")]))
+        # the log: two lines of the proxy's own, then the guest's
+        own_lines = self.wait_lines(3)[:2]
+        for line in own_lines:
+            self.assertEqual((line["own"], line["cid"], line["method"], line["scheme"], line["port"], line["path"],
+                              line["status"], line["address"], line["verdict"]),
+                             (True, None, "GET", "https", 443, "/ip", 200, "127.0.0.1", "ok"))
+            self.assertIn(line["host"], ECHO[:2])
+            self.assertNotIn("detail", line)
+        self.assertEqual([e["what"] for e in self.events() if e["event"] == "own_address"], ["learned"])
+        self.assert_never_written(X)
+
+    def test_two_that_disagree_learn_nothing(self):
+        lab = self.lab()
+        proxy = self.learner(X, Y, services=2, http=lab)
+        self.assertEqual(proxy.gate(), ("OFF", "own_address_unknown"))
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["learned"], own["agreed"], own["answered"], own["asked"], own["failures"],
+                          own["kept"]), ("unknown", None, 0, 2, 2, 1, 0))
+        for address in (X, Y):   # neither is taken on one service's word
+            self.assertFalse(proxy.learner.denies(np.ipaddress.ip_address(address)))
+        out = self.get(proxy)
+        self.assertTrue(out.startswith(b"HTTP/1.1 503"), out)
+        self.assertEqual(self.code_of(out), "OFF")
+        self.assertIn(b"own_address_unknown", out)
+        self.assertEqual(lab.hits, [])
+        status = self.status_file(proxy)
+        self.assertEqual((status["state"], status["off_by"], status["own_address"]["state"]),
+                         ("off", "own_address_unknown", "unknown"))
+        self.echo.say(X, X)
+        self.later(proxy, 16)   # it asks again soon after a failed round
+        self.assertIsNone(proxy.gate())
+        self.assertTrue(self.get(proxy).startswith(b"HTTP/1.1 200"))
+        self.assert_never_written(X, Y)
+
+    def test_one_liar_among_three(self):
+        proxy = self.learner(X, Y, X)
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["agreed"], own["answered"], own["asked"], own["kept"]),
+                         ("known", 2, 3, 3, 1))
+        self.assertTrue(proxy.learner.denies(np.ipaddress.ip_address(X)))
+        self.assertFalse(proxy.learner.denies(np.ipaddress.ip_address(Y)))   # a lie denies nothing
+
+    def test_two_liars_that_agree_cannot_hide_the_address(self):
+        # every address two services give is denied: a wrong pair adds an address, it never removes the right one
+        proxy = self.learner(Y, X, Y, X, services=4)
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["agreed"], own["answered"], own["kept"]), ("known", 2, 4, 2))
+        for address in (X, Y):
+            self.assertTrue(proxy.learner.denies(np.ipaddress.ip_address(address)))
+
+    def test_all_down_at_the_start_it_stays_closed_then_recovers(self):
+        lab = self.lab()
+        proxy = self.learner(None, None, None, http=lab)
+        self.assertEqual(proxy.gate(), ("OFF", "own_address_unknown"))
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["answered"], own["asked"], own["failures"]), ("unknown", 0, 3, 1))
+        for out in (self.get(proxy),
+                    self.send(proxy, f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n".encode())):
+            self.assertTrue(out.startswith(b"HTTP/1.1 503"), out)
+            self.assertEqual(self.code_of(out), "OFF")
+        self.assertEqual(lab.hits, [])
+        self.assertEqual(self.lookups.count(HOST), 0)   # not even a lookup for the guest
+        self.assertEqual(sorted((line["host"], line["verdict"]) for line in self.own_lines()),
+                         [(host, "UPSTREAM") for host in ECHO[:3]])
+        self.assertEqual(self.status_file(proxy)["off_by"], "own_address_unknown")
+        self.assertTrue(wait_until(lambda: any(not line.get("own") for line in self.lines())))
+        time.sleep(0.2)
+        refused = [line for line in self.lines() if not line.get("own")]   # the guest's refusals: once a minute
+        self.assertEqual([(line["verdict"], line["cid"]) for line in refused], [("OFF", 201)])
+        self.assertIn("own_address_unknown", refused[0]["detail"])
+        self.assertEqual(proxy.state["blocked"], 0)   # not the guest's doing
+        self.later(proxy, 16)   # still down: the retries back off (15 s, 30 s, 60 s ... the refresh time)
+        self.assertEqual(self.own(proxy)["failures"], 2)
+        before = proxy.learner.rounds
+        self.now[0] += 16
+        time.sleep(0.4)
+        self.assertEqual(proxy.learner.rounds, before)
+        self.echo.say(X, X, X)
+        self.later(proxy, 15)
+        self.assertIsNone(proxy.gate())
+        self.assertEqual(self.own(proxy)["agreed"], 3)
+        self.assertTrue(self.get(proxy).startswith(b"HTTP/1.1 200"))
+        self.assertEqual([e["what"] for e in self.events() if e["event"] == "own_address"], ["learned"])
+
+    def test_stale_after_an_hour_it_closes_then_recovers(self):
+        lab = self.lab()
+        proxy = self.learner(X, X, X, http=lab)
+        self.assertIsNone(proxy.gate())
+        self.echo.say(None, None, None)   # the services go away
+        self.later(proxy, 301)
+        self.assertIsNone(proxy.gate())   # ... which an agreement five minutes old survives
+        self.assertEqual((self.own(proxy)["state"], self.own(proxy)["failures"]), ("known", 1))
+        with socket.create_connection(proxy.address, timeout=8) as sock:   # a download is open when it goes stale
+            sock.sendall(f"GET http://{HOST}/slow HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+            self.assertTrue(sock.recv(12).startswith(b"HTTP/1.1 200"))
+            self.now[0] = NOON + 3601
+            started = time.monotonic()
+            recv_all(sock)
+            self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(proxy.gate(), ("OFF", "own_address_stale"))
+        out = self.get(proxy)
+        self.assertTrue(out.startswith(b"HTTP/1.1 503"), out)
+        self.assertIn(b"own_address_stale", out)
+        status = self.status_file(proxy)
+        self.assertEqual((status["state"], status["off_by"], status["own_address"]["state"],
+                          status["own_address"]["learned"]), ("off", "own_address_stale", "stale", NOON))
+        self.assertTrue(proxy.learner.denies(np.ipaddress.ip_address(X)))   # what it knew stays denied
+        self.assertTrue(wait_until(lambda: "lost" in [e.get("what") for e in self.events()], timeout=3))
+        self.assertEqual(len(lab.hits), 1)
+        self.assertTrue(wait_until(lambda: [l["verdict"] for l in self.lines() if l.get("path") == "/slow"] == ["OFF"]))
+        self.assertTrue(wait_until(lambda: self.own(proxy)["failures"] == 2))   # it asked at once, in vain
+        self.echo.say(X, X, X)
+        self.later(proxy, 301)
+        self.assertIsNone(proxy.gate())
+        self.assertEqual(self.own(proxy)["learned"], self.now[0])
+        self.assertTrue(self.get(proxy).startswith(b"HTTP/1.1 200"))
+        self.assertEqual([e["what"] for e in self.events() if e["event"] == "own_address"],
+                         ["learned", "lost", "learned"])
+
+    def test_a_clock_set_back_makes_it_stale_not_fresh(self):
+        proxy = self.learner(X, X, X)
+        self.echo.say(None, None, None)
+        self.now[0] -= 7200
+        self.assertEqual(proxy.gate(), ("OFF", "own_address_stale"))
+
+    def test_an_address_change_keeps_the_old_one_denied(self):
+        lab = self.lab()
+        proxy = self.learner(X, X, X, http=lab)
+        self.echo.say(Y, Y, Y)   # the ISP gave the household a new address
+        self.later(proxy, 301)
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["kept"], own["changes"], own["changed"]),
+                         ("known", 2, 1, self.now[0]))
+        self.answers.update({"old.aether-test.net": [X], "new.aether-test.net": [Y]})
+        for host in ("old.aether-test.net", "new.aether-test.net"):
+            self.assertEqual(self.code_of(self.get(proxy, host=host)), "OWN_ADDRESS")
+        self.assertEqual(lab.hits, [])
+        self.assertEqual([e["what"] for e in self.events() if e["event"] == "own_address"], ["learned", "changed"])
+        self.later(proxy, 301)   # the same address again is no change
+        self.assertEqual(self.own(proxy)["changes"], 1)
+        # ... and an address is forgotten only after own_address_keep_days, never the current one
+        self.later(proxy, 31 * 86400)
+        self.assertEqual(self.own(proxy)["kept"], 1)
+        self.assertTrue(proxy.learner.denies(np.ipaddress.ip_address(Y)))
+        self.assertFalse(proxy.learner.denies(np.ipaddress.ip_address(X)))
+        self.assert_never_written(X, Y)
+
+    def test_a_restart_learns_again_before_it_serves(self):
+        lab = self.lab()
+        first = self.learner(X, X, X, http=lab)
+        self.assertTrue(self.get(first).startswith(b"HTTP/1.1 200"))
+        first.stop()
+        self.assert_never_written(X)   # nothing to reuse: the address was in memory only
+        self.assertNotIn("own", json.loads((self.tmp / "state" / "state.json").read_text()))
+        self.echo.say(None, None, None)
+        second = self.learner(None, None, None, http=lab)
+        self.assertEqual(second.gate(), ("OFF", "own_address_unknown"))   # a moment later, and yet not known
+        self.assertEqual(self.code_of(self.get(second)), "OFF")
+        self.assertEqual(len(lab.hits), 1)
+        self.echo.say(X, X, X)
+        self.later(second, 16)
+        self.assertIsNone(second.gate())
+        self.assertTrue(self.get(second).startswith(b"HTTP/1.1 200"))
+
+    def test_answers_that_are_not_a_bare_address_do_not_count(self):
+        proxy = self.learner(X, None, None, None, services=4)
+        self.assertEqual(self.own(proxy)["state"], "unknown")
+        page = f"<html><body>Your address is {X}</body></html>".encode()
+
+        def chunked(handler):
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n" + X.encode()
+                                + b"\r\n0\r\n\r\n")
+
+        def unsized(handler):   # no Content-Length: read to the close, and then it must still be only an address
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" + X.encode() + b"\n")
+
+        def unsized_long(handler):
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\n\r\n" + X.encode() + b"\n" + b"x" * 500)
+
+        def short(handler):
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" + X.encode())
+
+        cases = [(page, "OWN_ANSWER"), (f"{X}, {Y}", "OWN_ANSWER"), ("192.168.0.1", "OWN_ANSWER"),
+                 ("2606:4700:4700::1111", "OWN_ANSWER"), ("", "OWN_ANSWER"), ((302, X.encode()), "OWN_ANSWER"),
+                 ((500, X.encode()), "OWN_ANSWER"), ((200, X.encode() + b" " * 100), "OWN_ANSWER"),
+                 (chunked, "OWN_ANSWER"), (unsized_long, "OWN_ANSWER"), (short, "OWN_ANSWER"), (None, "UPSTREAM")]
+        for answer, verdict in cases:
+            with self.subTest(answer=answer if not callable(answer) else answer.__name__):
+                self.echo.say(X, answer)
+                before = len(self.own_lines())
+                self.assertFalse(proxy.learner.refresh())
+                line = next(l for l in self.own_lines()[before:] if l["host"] == ECHO[1])
+                self.assertEqual(line["verdict"], verdict, line)
+                self.assertEqual(self.own(proxy)["answered"], 1)
+        self.assertEqual(proxy.gate(), ("OFF", "own_address_unknown"))
+        self.echo.say(X, unsized)
+        self.assertTrue(proxy.learner.refresh())
+        self.assertIsNone(proxy.gate())
+        self.assert_never_written(X, Y)   # not even from the answers that were refused
+
+    def test_a_service_that_hangs_costs_only_its_own_budget(self):
+        def hang(handler):
+            time.sleep(2.5)
+
+        with mock.patch.object(np, "OWN_ROUND_SECONDS", 0.6):
+            started = time.monotonic()
+            proxy = self.learner(X, hang, X)
+            self.assertLess(time.monotonic() - started, 2.4)
+            own = self.own(proxy)
+            self.assertEqual((own["state"], own["agreed"], own["answered"], own["asked"]), ("known", 2, 2, 3))
+            self.assertTrue(wait_until(lambda: any(l["host"] == ECHO[1] for l in self.own_lines()), timeout=3))
+            self.assertEqual(next(l for l in self.own_lines() if l["host"] == ECHO[1])["verdict"], "TIMEOUT")
+
+
+class OwnAddressGuestTest(OwnCase):
+
+    def test_the_guest_cannot_reach_the_household_s_own_address(self):
+        lab = self.lab()
+        proxy = self.learner(X, X, X, http=lab)
+        # by literal: no IP literal is ever served
+        for raw in (f"GET http://{X}/ HTTP/1.1\r\nHost: {X}\r\n\r\n",
+                    f"CONNECT {X}:443 HTTP/1.1\r\nHost: {X}:443\r\n\r\n",
+                    f"GET http://{X}:80/admin HTTP/1.1\r\nHost: {X}\r\n\r\n"):
+            self.assertEqual(self.code_of(self.send(proxy, raw.encode())), "HOST_SYNTAX")
+        # by a name that resolves to it, alone or among other answers
+        self.answers.update({"home.aether-test.net": [X], "mixed.aether-test.net": ["127.0.0.1", X]})
+        for host in ("home.aether-test.net", "mixed.aether-test.net"):
+            out = self.get(proxy, host=host)
+            self.assertTrue(out.startswith(b"HTTP/1.1 403"), out)
+            self.assertEqual(self.code_of(out), "OWN_ADDRESS")
+            self.assertNotIn(X.encode(), out)   # the refusal does not tell the guest the address
+        # inside a tunnel: it opens (the name is fine), the request in it is refused before any connection
+        head, tls = self.tunnel(proxy, host="home.aether-test.net")
+        self.assertTrue(head.startswith(b"HTTP/1.1 200"), head)
+        with tls:
+            tls.sendall(b"GET /admin HTTP/1.1\r\nHost: home.aether-test.net\r\n\r\n")
+            out = recv_all(tls)
+        self.assertTrue(out.startswith(b"HTTP/1.1 403"), out)
+        self.assertEqual(self.code_of(out), "OWN_ADDRESS")
+        self.assertEqual(lab.hits, [])
+        self.assertEqual(len(self.echo.hits), 3)   # only the learner's three requests ever reached an upstream
+        # the log never holds the address, not even where the guest itself sent it
+        literal = [line for line in self.wait_lines(9) if line["verdict"] == "HOST_SYNTAX"]
+        self.assertEqual([(l["host"], l["detail"]) for l in literal],
+                         [("<own-address>", "'<own-address>': IP literals are not served, only names")] * 3)
+        out = self.send(proxy, f"GET http://{HOST}/find?ip={X}&x=1 HTTP/1.1\r\nHost: {X}\r\n\r\n".encode())
+        self.assertEqual(self.code_of(out), "HOST_MISMATCH")
+        hidden = self.wait_lines(10)[-1]
+        self.assertEqual((hidden["path"], hidden["detail"]),
+                         ("/find?ip=<own-address>&x=1", f"Host '<own-address>' is not {HOST}"))
+        lines = [line for line in self.wait_lines(9) if line["verdict"] == "OWN_ADDRESS"]
+        self.assertEqual([(l["host"], l["scheme"], l["address"]) for l in lines],
+                         [("home.aether-test.net", "http", None), ("mixed.aether-test.net", "http", None),
+                          ("home.aether-test.net", "https", None)])
+        self.assertEqual(lines[0]["detail"], "home.aether-test.net resolves to the household's own public address")
+        self.assertIn("OWN_ADDRESS", np.POLICY_BLOCKS)   # counted toward the "many blocked requests" cut
+        self.assertEqual(len(proxy.state["blocked_recent"]), 7)
+        self.assert_never_written(X)
+
+    def test_an_optional_manual_list_still_denies_and_is_never_shown(self):
+        lab = self.lab()
+        proxy = self.learner(X, X, X, http=lab, deny_addresses=[Z + "/32"])
+        self.answers["listed.aether-test.net"] = [Z]
+        out = self.get(proxy, host="listed.aether-test.net")
+        self.assertEqual(self.code_of(out), "DENIED_ADDRESS")
+        self.assertNotIn(Z.encode(), out)
+        self.assertEqual(self.own(proxy)["manual"], 1)
+        self.assertEqual(self.code_of(self.send(proxy, f"CONNECT {Z}:443 HTTP/1.1\r\n\r\n".encode())), "HOST_SYNTAX")
+        self.assertEqual(self.wait_lines(5)[-1]["host"], "<own-address>")
+        self.assert_never_written(X, Z)
+
+    def test_the_guest_cannot_use_the_echo_services(self):
+        lab = self.lab()
+        proxy = self.learner(X, X, X, http=lab)
+        lookups, hits = list(self.lookups), len(self.echo.hits)
+        raws = [f"GET http://{ECHO[0]}/ HTTP/1.1\r\nHost: {ECHO[0]}\r\n\r\n",
+                f"GET http://{ECHO[1]}/ip HTTP/1.1\r\nHost: {ECHO[1]}\r\n\r\n",
+                f"CONNECT {ECHO[0]}:443 HTTP/1.1\r\nHost: {ECHO[0]}:443\r\n\r\n",
+                f"CONNECT v4.{ECHO[2]}:443 HTTP/1.1\r\nHost: v4.{ECHO[2]}:443\r\n\r\n",
+                f"GET http://{ECHO[0].upper()}./ HTTP/1.1\r\nHost: {ECHO[0]}\r\n\r\n"]
+        for raw in raws:
+            out = self.send(proxy, raw.encode())
+            self.assertTrue(out.startswith(b"HTTP/1.1 403"), out)
+            self.assertEqual(self.code_of(out), "RESERVED_HOST")
+        self.assertEqual(self.lookups, lookups)   # refused before any lookup,
+        self.assertEqual(len(self.echo.hits), hits)   # any connection,
+        self.assertEqual(list((self.tmp / "state" / "certs").glob("*echo*")), [])   # and any certificate
+        # a Host header naming a service does not turn another request into one for it
+        out = self.send(proxy, f"GET http://{HOST}/ HTTP/1.1\r\nHost: {ECHO[0]}\r\n\r\n".encode())
+        self.assertEqual(self.code_of(out), "HOST_MISMATCH")
+        # a service that is not in the config is an ordinary host (the fourth lab name here)
+        self.assertFalse(proxy.learner.reserved(ECHO[3]))
+        self.assertTrue(proxy.learner.reserved("x.y." + ECHO[0]))
+        self.assertFalse(proxy.learner.reserved("not" + ECHO[0]))
+        self.assertIn("RESERVED_HOST", np.POLICY_BLOCKS)
+        self.assertEqual(lab.hits, [])
+
+    def test_a_poisoned_lookup_or_a_forged_certificate_cannot_vote(self):
+        # a: honest. b: its name resolves to a private address. c: answers with a certificate the proxy does not
+        # trust (someone standing in for the service) and claims another address. d: honest.
+        self.answers[ECHO[1]] = ["10.0.0.1"]
+        proxy = self.learner(X, Y, Y, None, services=4, impostors=(ECHO[2],))
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["answered"], own["asked"]), ("unknown", 1, 4))
+        verdicts = {line["host"]: line["verdict"] for line in self.own_lines()}
+        self.assertEqual(verdicts, {ECHO[0]: "ok", ECHO[1]: "PRIVATE_ADDRESS", ECHO[2]: "UPSTREAM_TLS",
+                                    ECHO[3]: "UPSTREAM"})
+        self.assertEqual(sorted(hit["host"] for hit in self.echo.hits), [ECHO[0], ECHO[3]])
+        self.echo.say(X, Y, Y, X)
+        self.later(proxy, 16)
+        own = self.own(proxy)
+        self.assertEqual((own["state"], own["agreed"], own["answered"]), ("known", 2, 2))
+        self.assertFalse(proxy.learner.denies(np.ipaddress.ip_address(Y)))
+        # a service's name that resolves to the household's own address is not asked either
+        self.answers[ECHO[0]] = [X]
+        self.later(proxy, 301)
+        self.assertEqual({line["host"]: line["verdict"] for line in self.own_lines()[-4:]}[ECHO[0]], "OWN_ADDRESS")
+        self.assert_never_written(X, Y)
+
+    def test_the_learner_is_not_charged_to_the_guest_and_cannot_be_starved(self):
+        lab = self.lab()
+        proxy = self.learner(X, X, X, http=lab, requests_per_day=1, connections_per_vm=1, connections_total=1,
+                             requests_per_minute=1, host_burst=1, host_rate=0.001)
+        st = proxy.state
+        self.assertEqual((st["requests"], st["bytes_in"], st["bytes_out"], st["hosts"], st["accepted"],
+                          st["hosts_recent"], st["blocked"]), (0, 0, 0, {}, [], {}, 0))
+        self.assertEqual(len(self.own_lines()), 3)
+        self.assertGreater(min(line["bytes_in"] for line in self.own_lines()), 13)
+        self.assertGreater(min(line["bytes_out"] for line in self.own_lines()), 60)
+        self.assertTrue(self.get(proxy).startswith(b"HTTP/1.1 200"))
+        self.assertEqual(self.code_of(self.get(proxy)), "BUDGET")   # the guest's day is used up ...
+        with socket.create_connection(proxy.address, timeout=8) as held:   # ... and its one connection is taken
+            self.assertTrue(wait_until(lambda: len(proxy.conns) == 1))
+            self.assertEqual(self.code_of(self.send(proxy, b"")), "BUSY")
+            self.later(proxy, 301)   # the learner still asks, and still learns
+            self.assertEqual((self.own(proxy)["state"], self.own(proxy)["learned"]), ("known", self.now[0]))
+            held.close()
+        self.assertEqual(len(self.own_lines()), 6)
+        self.assertEqual((st["requests"], len(st["hosts"])), (1, 1))
+        self.assertEqual(proxy.status()["today"]["requests"], 1)
+        self.assertNotIn(ECHO[0], st["hosts"])
+
+    def test_while_the_network_is_off_nothing_is_asked(self):
+        proxy = self.learner(X, X, X)
+        flag = self.tmp / "netflag" / "OFF"
+        for switch_on, switch_off, by in ((flag.touch, flag.unlink, ("OFF", "flag")),
+                                          ((self.tmp / "etc" / "OFF").touch, (self.tmp / "etc" / "OFF").unlink,
+                                           ("OFF", "root_flag")),
+                                          (lambda: proxy.cut("BLOCKED"), (self.tmp / "state" / "cut.json").unlink,
+                                           ("CUT", "BLOCKED"))):
+            with self.subTest(by=by):
+                switch_on()
+                hits, rounds = len(self.echo.hits), proxy.learner.rounds
+                self.now[0] += 4000   # long past the refresh time, and past the hour
+                time.sleep(0.5)
+                self.assertEqual((len(self.echo.hits), proxy.learner.rounds), (hits, rounds))   # off is off
+                self.assertEqual(proxy.gate(), by)   # the switch is what the status names
+                with self.assertRaises(np.Refuse):   # also for a request already on its way
+                    proxy.own_fetch(ECHO[0], "/ip", 5.0)
+                self.assertEqual(len(self.echo.hits), hits)
+                switch_off()   # on again: stale at first, and it asks at once
+                self.rounds(proxy, rounds + 1)
+                self.assertIsNone(proxy.gate())
+                self.assertEqual(len(self.echo.hits), hits + 3)
+
+    def test_a_switch_closes_a_request_of_the_learner_that_is_under_way(self):
+        release = threading.Event()
+
+        def wait(handler):
+            release.wait(5)
+
+        proxy = self.learner(X, X, X)
+        self.echo.say(wait, wait, wait)
+        self.addCleanup(release.set)
+        self.now[0] += 301
+        self.assertTrue(wait_until(lambda: len(proxy.own_conns) == 3 and len(self.echo.hits) == 6, timeout=5))
+        self.assertEqual(proxy.status()["connections"], 0)   # the proxy's own are not the guest's connections
+        started = time.monotonic()
+        (self.tmp / "netflag" / "OFF").touch()
+        self.rounds(proxy, 2, timeout=4)
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(sorted(l["verdict"] for l in self.own_lines()[3:]), ["OFF", "OFF", "OFF"])
 
 
 # ----------------------------------------------------------------------
@@ -1275,9 +1911,12 @@ class CommandLineTest(unittest.TestCase):
             (self.tmp / name).mkdir()
 
     def write_config(self, **over):
+        # no echo services: a proxy started from this config asks nobody (the tests use no network) and so
+        # never learns its own address: it stays closed
         config = {"listen_port": 13128, "allowed_cids": [[77, 77]], "state_dir": str(self.tmp / "state"),
                   "log_dir": str(self.tmp / "log"), "flag_dir": str(self.tmp / "netflag"),
-                  "root_flag": str(self.tmp / "OFF"), "openssl": OPENSSL or "/usr/bin/openssl"}
+                  "root_flag": str(self.tmp / "OFF"), "openssl": OPENSSL or "/usr/bin/openssl",
+                  "own_address_services": []}
         config.update(over)
         path = self.tmp / "netproxy.json"
         path.write_text(json.dumps(config))
@@ -1302,18 +1941,33 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertIn("aether-netproxy:", done.stderr)
 
-    def test_the_service_needs_the_wan_address_denied(self):
-        # 12-14 (review): fail closed; --test and check-config still take [] (tests, the pre-root live test)
+    def test_the_service_needs_the_own_address_learner(self):
+        # 12-14: the household's address is dynamic. The service no longer wants it written into deny_addresses
+        # (that list may be empty); it must be able to learn it: three echo services, two of which must agree
         args = SimpleNamespace(test=False, listen=None, test_cid=None, max_seconds=None)
-        with mock.patch.object(np, "check_install"), mock.patch.object(np, "Proxy") as proxy:
-            with self.assertRaises(np.SetupError) as caught:
-                np._serve_main(args, self.write_config())
-            self.assertIn("deny_addresses is empty", str(caught.exception))
-            proxy.assert_not_called()
-        with self.assertRaises(np.SetupError):
-            np.check_service_config(np.make_config({"deny_addresses": []}))
-        np.check_service_config(np.make_config({"deny_addresses": ["203.0.113.7/32"]}))
-        self.assertEqual(run_cli("check-config", "--config", str(self.write_config())).returncode, 0)
+        two = ["https://a.example.org/", "https://b.example.org/"]
+        for services in ([], two):
+            with self.subTest(services=services):
+                with mock.patch.object(np, "check_install"), mock.patch.object(np, "Proxy") as proxy:
+                    with self.assertRaises(np.SetupError) as caught:
+                        np._serve_main(args, self.write_config(own_address_services=services))
+                    self.assertIn("own_address_services has fewer than 3", str(caught.exception))
+                    proxy.assert_not_called()
+                with self.assertRaises(np.SetupError):   # a hand-kept list does not stand in for the learner
+                    np.check_service_config(np.make_config({"own_address_services": services,
+                                                            "deny_addresses": ["203.0.113.7/32"]}))
+        np.check_service_config(np.make_config({"deny_addresses": []}))   # the shipped shape: four services
+        np.check_service_config(np.make_config({"own_address_services": two + ["https://c.example.org/"]}))
+        self.assertEqual(len(np.DEFAULTS["own_address_services"]), 4)
+        # the command line: check-config takes the thin config, check-config --service (net-setup.sh) does not
+        thin = str(self.write_config())
+        self.assertEqual(run_cli("check-config", "--config", thin).returncode, 0)
+        refused = run_cli("check-config", "--service", "--config", thin)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("own_address_services has fewer than 3", refused.stderr)
+        shipped = run_cli("check-config", "--service", "--config", str(G16 / "netproxy.json"))
+        self.assertEqual(shipped.returncode, 0, shipped.stderr)
+        self.assertIn("for the service too", shipped.stdout)
 
     @needs_openssl
     def test_init_ca_and_a_test_serve(self):
@@ -1329,9 +1983,16 @@ class CommandLineTest(unittest.TestCase):
             line = proc.stdout.readline()
             self.assertIn("listening on tcp:127.0.0.1:", line, proc.stderr.read() if not line else "")
             port = int(line.split("tcp:127.0.0.1:")[1].split()[0])
+            # with no echo service to ask it never learns its own address, and so serves nothing at all
             with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-                sock.sendall(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
-                self.assertIn(b"X-Aether-Net: BAD_REQUEST", recv_all(sock))
+                sock.sendall(b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                out = recv_all(sock)
+            self.assertTrue(out.startswith(b"HTTP/1.1 503"), out)
+            self.assertIn(b"X-Aether-Net: OFF", out)
+            self.assertIn(b"own_address_unknown", out)
+            status = json.loads((self.tmp / "state" / "status.json").read_text())
+            self.assertEqual((status["state"], status["off_by"], status["own_address"]["state"]),
+                             ("off", "own_address_unknown", "unknown"))
             proc.terminate()
             self.assertEqual(proc.wait(timeout=10), 0)
         finally:
@@ -1409,10 +2070,14 @@ class G16FilesTest(unittest.TestCase):
         self.assertNotIn("/var/lib/aether-net/ca", script.replace("/var/lib/aether-net/ca/ca.crt", "")
                          .replace("/var/lib/aether-net/ca/private (0700", ""))
         self.assertIn('[ "$(stat -c %U "$f")" = "$OWNER" ]', script)
-        # 12-14 (review): A1 stops on an empty deny_addresses before installing anything
-        check = script.index('["deny_addresses"] else 1)')
+        # 12-14: A1 no longer asks for the WAN address (it is dynamic; deny_addresses may be empty). It stops,
+        # before installing anything, on a config with which the service could not learn that address
+        check = script.index('/usr/bin/python3 -I "$PROXY" check-config --service --config "$CONFIG"')
         self.assertLess(check, script.index("A1 1/6"))
-        self.assertIn("deny_addresses is empty", script)
+        self.assertIn("|| die", script[check:check + 200])
+        self.assertNotIn('["deny_addresses"]', script)
+        self.assertNotIn("WAN-IP", script)
+        self.assertIn("/var/lib/aether-net/status.json", script)   # A1 6/6 shows whether the address is learned
 
 
 if __name__ == "__main__":

@@ -274,7 +274,8 @@ class NetVerbsTest(G16Root):
         self.assertTrue(reply["golden"])
         self.assertEqual(reply["flags"], {"netflag": False, "root": False})
         self.assertEqual(set(reply["status"]), {"version", "state", "off_by", "cut", "today", "connections",
-                                                "ca_sha256", "deny", "updated"})
+                                                "ca_sha256", "own_address", "updated"})
+        self.assertIsNone(reply["status"]["own_address"])   # a status file without it (an older proxy)
         self.call("net-off")
         self.root_flag.write_text("")
         self.assertEqual(self.call("net-status")["flags"], {"netflag": True, "root": True})
@@ -282,6 +283,25 @@ class NetVerbsTest(G16Root):
         self.assertEqual(self.call("net-status")["flags"]["netflag"], "flag_dir_missing")
         (self.state / "status.json").unlink()
         self.assertEqual(self.call("net-status")["status"], None)
+
+    def test_net_status_passes_the_own_address_state_and_never_an_address(self):
+        # 12-14: the proxy learns the household's public address itself; its status has a state, times and
+        # counts. Whatever else the file holds there (it is aethernet's file), only those reach the Mac
+        own = {"state": "known", "learned": self.now - 120, "checked": self.now - 120, "agreed": 4, "answered": 4,
+               "asked": 4, "failures": 0, "kept": 1, "changes": 0, "changed": None, "manual": 0}
+        self.proxy_status("on", own_address=own)
+        self.assertEqual(self.call("net-status")["status"]["own_address"], own)
+        self.proxy_status("off", off_by="own_address_stale", deny=["203.0.113.7/32"],
+                          own_address={**own, "state": "stale", "address": "203.0.113.7", "current": ["203.0.113.7"],
+                                       "kept": "203.0.113.7", "agreed": True, "changed": {"to": "203.0.113.7"}})
+        reply = self.call("net-status")
+        self.assertEqual(reply["proxy"], "off")
+        self.assertEqual(reply["status"]["off_by"], "own_address_stale")
+        self.assertEqual(reply["status"]["own_address"], {**own, "state": "stale", "kept": None, "agreed": None})
+        self.assertNotIn("203.0.113.7", json.dumps(reply))
+        for odd in ("known", ["known"], {"state": "203.0.113.7"}, {"learned": 5}):
+            self.proxy_status("on", own_address=odd)
+            self.assertIsNone(self.call("net-status")["status"]["own_address"])
 
     def test_net_off_and_on(self):
         self.assertEqual(self.call("net-off"), {"ok": True, "off": True})
@@ -316,7 +336,11 @@ class NetVerbsTest(G16Root):
         other = {**line, "cid": 201, "host": "other.example.org"}
         blocked = {"t": self.now + 2, "cid": 200, "method": "GET", "host": "printer.lan", "verdict": "HOST_SYNTAX",
                    "detail": "y" * 400}
-        self.log_lines(line, other, blocked)
+        # 12-14: the proxy's own requests (its own-address learner) have no CID: they are no VM's lines
+        own = {"t": self.now + 3, "cid": None, "own": True, "method": "GET", "scheme": "https",
+               "host": "api.ipify.org", "port": 443, "path": "/", "status": 200, "bytes_in": 200, "bytes_out": 150,
+               "ms": 250, "address": "93.184.215.14", "verdict": "ok"}
+        self.log_lines(line, other, blocked, own)
         with open(self.logs / f"requests-{today(self.now)}.jsonl", "a") as fh:
             fh.write("not json\n")
         reply = self.call("net-log", "online")
@@ -767,6 +791,8 @@ class OnlineComponentTest(OnlineBase):
                 ("absent", lambda: (self.root_flag.unlink(), (self.state / "status.json").unlink())),
                 ("stale", lambda: self.proxy_status("on", age=600)),
                 ("off", lambda: self.proxy_status("off", off_by="root_flag_unreadable")),
+                ("own address", lambda: self.proxy_status("off", off_by="own_address_unknown",
+                                                          own_address={"state": "unknown", "asked": 4})),
                 ("cut", lambda: self.proxy_status("cut", cut={"reason": "HOSTS_HOUR", "at": self.now,
                                                               "until": self.now + 3600, "sticky": False})),
                 ("sticky", lambda: self.proxy_status("cut", cut={"reason": "BLOCKED", "at": self.now,
@@ -783,6 +809,8 @@ class OnlineComponentTest(OnlineBase):
                     self.assertIn("HOSTS_HOUR", result.message)
                 if label == "sticky":
                     self.assertIn("until the user lifts it", result.message)
+                if label == "own address":   # the proxy does not know the household's public address: closed
+                    self.assertIn("has not learned the household's public address yet", result.message)
         self.assertFalse(any(c.startswith(("start", "bridge")) for c in self.g16.calls))  # nothing was booted
         self.assertEqual(self.component.status()["runs_today"], 0)
 

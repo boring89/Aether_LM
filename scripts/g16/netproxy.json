@@ -14,6 +14,15 @@
   "openssl": "/usr/bin/openssl",
   "user_agent": "Aether/0.9 (local research agent)",
   "deny_addresses": [],
+  "own_address_services": [
+    "https://api.ipify.org/",
+    "https://icanhazip.com/",
+    "https://checkip.amazonaws.com/",
+    "https://ifconfig.me/ip"
+  ],
+  "own_address_refresh": 300.0,
+  "own_address_max_age": 3600.0,
+  "own_address_keep_days": 30,
   "post_allow": [],
   "max_response_bytes": 209715200,
   "daily_bytes_in": 2147483648,

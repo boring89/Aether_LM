@@ -1,10 +1,18 @@
 #!/usr/bin/python3 -I
-"""M42 live test, part 1 (docs/m42.md §9 "Live test"): run on the G16 as ych, in ~/aether-net-test/run2 only,
-with netproxy.py (the worktree's), netproxy.shipped.json (scripts/g16/netproxy.json) and a test CA made there
-first: `python3 -I netproxy.py init-ca --config ca-master/test.json` (a test config whose paths are all under
-ca-master/). Delete every state/ca/private and state/certs folder afterwards.
+"""M42 live test, part 1 (docs/m42.md §9 "Live test"): run on the G16 as ych, in ~/aether-net-test/run2 only
+(or the folder NET_LIVETEST_DIR names, under ~/aether-net-test), with netproxy.py (the worktree's),
+netproxy.shipped.json (scripts/g16/netproxy.json) and a test CA made there first: `python3 -I netproxy.py init-ca
+--config ca-master/test.json` (a test config whose paths are all under ca-master/). Delete every
+state/ca/private and state/certs folder afterwards.
 
-usage: python3 -I net_livetest.py [main deny size rate kill cut hosts busy log]
+usage: python3 -I net_livetest.py [main deny size rate kill cut hosts busy log own ownbox]
+
+12-14: every proxy now learns the household's own public address before it serves anything (docs/m42.md §2.2),
+from the four IP-echo services of the shipped config: Run.start waits for that. `own` and `ownbox` test the
+learner itself (`ownbox`: the same inside a transient `systemd-run --user` unit with the service's seccomp filter
+and address-family restriction). The address is never printed or stored by this harness: the one place that
+needs it (does any file hold it? is a literal blanked in the log?) asks a service itself, keeps the answer in
+memory and reports only yes or no.
 
 Starts the proxy (netproxy.py in this folder) with `serve --test --listen unix:... --test-cid N` once per
 scenario, each with its own config, state, log and flag folders, and talks to it the way a guest program does
@@ -24,7 +32,14 @@ import sys
 import time
 from pathlib import Path
 
-BASE = Path.home() / "aether-net-test" / "run2"
+BASE = Path.home() / "aether-net-test" / (os.environ.get("NET_LIVETEST_DIR") or "run2")
+SERVICES = ["https://api.ipify.org/", "https://icanhazip.com/", "https://checkip.amazonaws.com/",
+            "https://ifconfig.me/ip"]
+# the unit's own guards that need no root (scripts/g16/aether-net.service); IPAddressDeny needs root
+SANDBOX = ["NoNewPrivileges=yes", "SystemCallFilter=@system-service", "SystemCallErrorNumber=EPERM",
+           "SystemCallArchitectures=native", "RestrictAddressFamilies=AF_UNIX AF_INET AF_VSOCK AF_NETLINK",
+           "LockPersonality=yes", "MemoryDenyWriteExecute=yes", "RestrictRealtime=yes", "RestrictNamespaces=yes",
+           "RestrictSUIDSGID=yes", "TasksMax=64", "LimitNOFILE=1024"]
 PROXY = BASE / "netproxy.py"
 PY = "/usr/bin/python3"
 CID = 200
@@ -43,8 +58,12 @@ BASE_CFG = {
 # ---------------------------------------------------------------- the proxy
 
 class Run:
-    def __init__(self, name, max_seconds=300, test_cid=CID, **cfg):
+    def __init__(self, name, max_seconds=300, test_cid=CID, learn=True, sandbox=False, **cfg):
         self.name = name
+        self.learn = learn        # wait until the proxy knows its own public address (else it serves nothing)
+        self.sandbox = sandbox    # run it in a transient user unit with the service's seccomp and family guards
+        self.unit = f"aether-net-test-{name}-{os.getpid()}"
+        self.learned_in = None
         self.dir = BASE / name
         for sub in ("state", "log", "flags"):
             (self.dir / sub).mkdir(parents=True, exist_ok=True)
@@ -71,23 +90,46 @@ class Run:
         except FileNotFoundError:
             pass
         out = open(self.dir / "serve.log", "ab")
-        self.proc = subprocess.Popen([PY, "-I", str(PROXY), "serve", "--test", "--config", str(self.cfg_path),
-                                      "--max-seconds", str(self.max_seconds), "--listen", f"unix:{self.sock}",
-                                      "--test-cid", str(self.test_cid)], stdout=out, stderr=out,
-                                     stdin=subprocess.DEVNULL)
+        argv = [PY, "-I", str(PROXY), "serve", "--test", "--config", str(self.cfg_path),
+                "--max-seconds", str(self.max_seconds), "--listen", f"unix:{self.sock}",
+                "--test-cid", str(self.test_cid)]
+        if self.sandbox:
+            argv = (["systemd-run", "--user", "--wait", "--collect", "--quiet", "--pipe", f"--unit={self.unit}"]
+                    + [arg for prop in SANDBOX for arg in ("-p", prop)] + argv)
+        started = time.monotonic()
+        self.proc = subprocess.Popen(argv, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
         PROCS.append(self.proc)
         with open(BASE / "pids", "a") as fh:
             fh.write(f"{self.proc.pid}\n")
         for _ in range(100):
             if os.path.exists(self.sock):
-                return self
+                break
             if self.proc.poll() is not None:
                 raise RuntimeError(f"{self.name}: proxy exited {self.proc.returncode}: "
                                    + (self.dir / "serve.log").read_text()[-500:])
             time.sleep(0.1)
-        raise RuntimeError(f"{self.name}: no socket")
+        else:
+            raise RuntimeError(f"{self.name}: no socket")
+        if not self.learn:
+            return self
+        for _ in range(450):   # a cold lookup through the router can stall for 5-10 s
+            try:
+                if (self.status().get("own_address") or {}).get("state") == "known":
+                    self.learned_in = round(time.monotonic() - started, 2)
+                    return self
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"{self.name}: the proxy did not learn its own address in 45 s: "
+                           f"{json.dumps(self.status().get('own_address'))}")
 
     def stop(self):
+        if self.sandbox and self.proc and self.proc.poll() is None:
+            subprocess.run(["systemctl", "--user", "stop", self.unit], capture_output=True, timeout=20)
+            try:
+                self.proc.wait(8)
+            except subprocess.TimeoutExpired:
+                pass
         if self.proc and self.proc.poll() is None:
             self.proc.send_signal(signal.SIGTERM)
             try:
@@ -97,14 +139,15 @@ class Run:
                 self.proc.wait(5)
         return self.proc.returncode if self.proc else None
 
-    def log_lines(self):
-        """Complete lines only (the proxy may be appending one right now)."""
+    def log_lines(self, own=False):
+        """Complete lines only (the proxy may be appending one right now): the guest's, or (``own``) the
+        proxy's own requests to the IP-echo services."""
         out = []
         for path in sorted((self.dir / "log").glob("requests-*.jsonl")):
             text = path.read_text()
             complete = text[:text.rfind("\n") + 1]
             out += [json.loads(line) for line in complete.splitlines() if line.strip()]
-        return out
+        return [line for line in out if bool(line.get("own")) == own]
 
     def events(self):
         path = self.dir / "log" / "events.jsonl"
@@ -455,8 +498,9 @@ def s_main():
         record("CONNECT example.com:443, TLS SNI www.iana.org", "TLS refused, SNI_MISMATCH",
                f"tls={r['tls']}, log={v}", (r["tls"] or "").startswith(("SSL", "Conn")) and v == ["SNI_MISMATCH"])
         st = run.status()
-        record("status.json after s1", "state on, counts, deny key", json.dumps({k: st[k] for k in
-               ("state", "today", "deny", "connections")}), st["state"] == "on" and "deny" in st)
+        record("status.json after s1", "state on, counts, own address known", json.dumps({k: st[k] for k in
+               ("state", "today", "own_address", "connections")}),
+               st["state"] == "on" and st["own_address"]["state"] == "known" and "deny" not in st)
     finally:
         run.stop()
     return run
@@ -473,24 +517,151 @@ def s_deny():
         record(f"CONNECT example.net:443 with deny_addresses={addresses} (stands in for the WAN address)",
                "403 DENIED_ADDRESS", f"tls={r['tls']}, {st} {xc} log={v}", st == 403 and xc == "DENIED_ADDRESS"
                and v == ["DENIED_ADDRESS"])
-        record("status.json deny", str([f"{a}/32" for a in addresses]), str(run.status()["deny"]),
-               run.status()["deny"] == [f"{a}/32" for a in addresses])
+        manual = run.status()["own_address"].get("manual")
+        record("status.json: the manual list as a count, never as addresses", f"manual {len(addresses)}, no address",
+               f"manual {manual}", manual == len(addresses)
+               and not any(a in json.dumps(run.status()) for a in addresses))
     finally:
         run.stop()
-    # the A1 guard: the shipped config (deny empty) stops net-setup.sh, and the service refuses it
+    setup_guard()
+
+
+def setup_guard():
+    """The A1 guard (12-14): net-setup.sh runs `check-config --service`. The shipped config (deny_addresses empty,
+    four echo services) passes; a config that could not learn the own address stops A1."""
     shipped = BASE / "netproxy.shipped.json"
-    gate = subprocess.run([PY, "-I", "-c", 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))'
-                           '["deny_addresses"] else 1)', str(shipped)])
-    record("net-setup.sh A1 deny check on the shipped netproxy.json", "exit 1 (stops A1)", f"exit {gate.returncode}",
-           gate.returncode == 1)
-    check = subprocess.run([PY, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import netproxy as n; "
-                            "c = n.load_config(sys.argv[2]); n.check_service_config(c)", str(BASE), str(shipped)],
-                           capture_output=True, text=True)
-    record("check_service_config on the shipped netproxy.json (what serve runs)", "SetupError deny_addresses is empty",
-           (check.stderr.strip().splitlines() or ["(none)"])[-1][:160],
-           check.returncode != 0 and "deny_addresses is empty" in check.stderr)
-    cc = subprocess.run([PY, "-I", str(PROXY), "check-config", "--config", str(shipped)], capture_output=True, text=True)
-    record("check-config on the shipped netproxy.json", "ok (config valid)", cc.stdout.strip()[-80:], cc.returncode == 0)
+    cc = subprocess.run([PY, "-I", str(PROXY), "check-config", "--service", "--config", str(shipped)],
+                        capture_output=True, text=True)
+    record("net-setup.sh A1 check on the shipped netproxy.json (check-config --service; deny_addresses is empty)",
+           "exit 0", f"exit {cc.returncode}: {cc.stdout.strip()[-60:]}", cc.returncode == 0)
+    thin = BASE / "netproxy.thin.json"
+    config = json.loads(shipped.read_text())
+    config["own_address_services"] = SERVICES[:2]
+    thin.write_text(json.dumps(config))
+    bad = subprocess.run([PY, "-I", str(PROXY), "check-config", "--service", "--config", str(thin)],
+                         capture_output=True, text=True)
+    record("the same with two echo services only", "exit 2 (stops A1): fewer than 3",
+           f"exit {bad.returncode}: {(bad.stderr.strip().splitlines() or ['(none)'])[-1][:90]}",
+           bad.returncode == 2 and "own_address_services has fewer than 3" in bad.stderr)
+    thin.unlink()
+
+
+def _own_address_in_memory():
+    """This household's public address, for two yes/no checks only. Never printed, never written."""
+    ctx = ssl.create_default_context()
+    with socket.create_connection(("icanhazip.com", 443), timeout=20) as raw:
+        with ctx.wrap_socket(raw, server_hostname="icanhazip.com") as tls:
+            tls.sendall(b"GET / HTTP/1.1\r\nHost: icanhazip.com\r\nUser-Agent: netproxy-own-address/1\r\n"
+                        b"Accept: text/plain\r\nConnection: close\r\n\r\n")
+            body = parse(read_all(tls))[2]
+    text = body.decode("ascii").strip()
+    socket.inet_aton(text)
+    return text
+
+
+def _files_holding(folder, needle):
+    return [str(p.relative_to(folder)) for p in sorted(folder.rglob("*")) if p.is_file() and needle in p.read_bytes()]
+
+
+def s_own(sandbox=False):
+    """The own-address learner against the four real services (docs/m42.md §2.2)."""
+    tag = "sandboxed (systemd-run --user: seccomp @system-service, no AF_INET6): " if sandbox else ""
+    for name in ("s15-ownbox",) if sandbox else ("s14-own", "s16-own-unknown"):
+        shutil.rmtree(BASE / name, ignore_errors=True)   # these cases count lines and requests: start empty
+    run = Run("s15-ownbox" if sandbox else "s14-own", sandbox=sandbox, max_seconds=120).start()
+    try:
+        st = run.status()
+        own = st["own_address"]
+        record(tag + "start: the proxy learns its own public address before it serves",
+               "state on; own address known, at least 2 of 4 agreed",
+               f"state {st['state']}, own {own['state']}, {own['agreed']} of {own['asked']} agreed, "
+               f"{own['answered']} answered, kept {own['kept']}, learned {run.learned_in} s after the start",
+               st["state"] == "on" and own["state"] == "known" and own["agreed"] >= 2 and own["kept"] == 1)
+        lines = run.log_lines(own=True)
+        record(tag + "the learner's requests in the log", "one line per service: own true, no CID, GET, 443",
+               str([(l["host"], l["status"], l["verdict"], l["ms"]) for l in lines]),
+               sorted(l["host"] for l in lines) == sorted(u.split("/")[2] for u in SERVICES)
+               and all(l["own"] is True and l["cid"] is None and l["method"] == "GET" and l["port"] == 443
+                       for l in lines) and sum(l["verdict"] == "ok" for l in lines) >= 2)
+        resp = get(run, "http://example.com/")
+        status, _ = refused_by(resp)
+        time.sleep(1.3)   # status.json is written by the ticker
+        st = run.status()
+        record(tag + "GET http://example.com/ once the address is known", "200; today counts 1 request, 1 host",
+               f"{status}; today requests {st['today']['requests']}, hosts {st['today']['hosts']}, "
+               f"bytes_out {st['today']['bytes_out']}",
+               status == 200 and st["today"]["requests"] == 1 and st["today"]["hosts"] == 1)
+        if sandbox:
+            show = subprocess.run(["systemctl", "--user", "show", run.unit, "-p", "NoNewPrivileges", "-p",
+                                   "SystemCallFilter", "-p", "RestrictAddressFamilies", "-p", "MainPID"],
+                                  capture_output=True, text=True).stdout
+            pid = next((l.split("=", 1)[1] for l in show.splitlines() if l.startswith("MainPID=")), "")
+            proc = Path(f"/proc/{pid}/status").read_text() if pid.isdigit() else ""
+            seccomp = next((l.split()[1] for l in proc.splitlines() if l.startswith("Seccomp:")), None)
+            nnp = next((l.split()[1] for l in proc.splitlines() if l.startswith("NoNewPrivs:")), None)
+            record(tag + "the guards are in force on the proxy's process", "Seccomp 2, NoNewPrivs 1, no AF_INET6",
+                   f"Seccomp {seccomp}, NoNewPrivs {nnp}; " + " ".join(l for l in show.splitlines()
+                                                                       if l.startswith("RestrictAddressFamilies")),
+                   seccomp == "2" and nnp == "1" and "AF_INET6" not in show.split("RestrictAddressFamilies=")[-1]
+                   .splitlines()[0])
+            return run
+        before = len(run.log_lines())
+        codes = [refused_by(get(run, "http://icanhazip.com/"))]
+        for target in ("api.ipify.org:443", "ipv4.icanhazip.com:443"):
+            r = tunnel(run, target)
+            codes.append((r["connect"], refused_by(r["resp"])[1]))
+        v = verdicts(new_lines(run, before, want=3))
+        record("the echo services are refused to the guest (it cannot use them up)", "403 RESERVED_HOST x3, no lookup",
+               f"{codes}; log={v}; own lines still {len(run.log_lines(own=True))}",
+               codes == [(403, "RESERVED_HOST")] * 3 and v == ["RESERVED_HOST"] * 3)
+        # a literal of the household's own address: refused before any lookup or connection (nothing leaves the
+        # machine), and blanked in the log. The address is in this process's memory only.
+        address = _own_address_in_memory()
+        before = len(run.log_lines())
+        st1 = refused_by(get(run, f"http://{address}/"))
+        r = plain(run, f"CONNECT {address}:443 HTTP/1.1\r\nHost: {address}:443\r\n\r\n".encode())
+        st2 = refused_by(r)
+        lines = new_lines(run, before, want=2)
+        record("the household's own address as an IP literal (GET and CONNECT)",
+               "403 HOST_SYNTAX x2; the log line says <own-address>",
+               f"{st1}, {st2}; log hosts {[l.get('host') for l in lines]}",
+               st1 == (403, "HOST_SYNTAX") and st2 == (403, "HOST_SYNTAX")
+               and [l.get("host") for l in lines] == ["<own-address>"] * 2)
+        run.stop()
+        holding = _files_holding(run.dir, address.encode())
+        record("is the address in any file of the run (log, events, status, state, serve.log, config)?", "in none",
+               f"{len(holding)} files" + (f": {holding}" if holding else ""), not holding)
+        address = None
+    finally:
+        run.stop()
+    # nothing to ask: three names that do not exist stand in for "every service is down"
+    dead = [f"https://nxdomain-probe-{c}.example.com/" for c in "abc"]
+    run = Run("s16-own-unknown", learn=False, max_seconds=60, own_address_services=dead).start()
+    try:
+        for _ in range(250):   # the round is over when every lookup has failed (one can stall for 5-10 s)
+            if run.status()["own_address"]["failures"]:
+                break
+            time.sleep(0.1)
+        st, xc = refused_by(resp := get(run, "http://example.com/"))
+        time.sleep(1.3)
+        status = run.status()
+        lines = run.log_lines(own=True)
+        record("no echo service answers (three NXDOMAIN names)", "503 OFF own_address_unknown; nothing served",
+               f"{st} {xc}; body names it: {b'own_address_unknown' in resp}; status {status['state']} "
+               f"off_by={status['off_by']} own={status['own_address']['state']} failures="
+               f"{status['own_address']['failures']}; own log={sorted(set(verdicts(lines)))}; "
+               f"today requests {status['today']['requests']}",
+               st == 503 and xc == "OFF" and b"own_address_unknown" in resp and status["state"] == "off"
+               and status["off_by"] == "own_address_unknown" and status["own_address"]["state"] == "unknown"
+               and set(verdicts(lines)) == {"DNS_FAILED"} and status["today"]["requests"] == 0)
+    finally:
+        run.stop()
+    setup_guard()
+    return run
+
+
+def s_ownbox():
+    return s_own(sandbox=True)
 
 
 def s_size_budget():
@@ -705,7 +876,8 @@ def s_cut_hosts_spike():
         run.stop()
     reasons = []
     for i in range(3):
-        run = Run("s9-restarts", max_seconds=30, restarts_per_hour=2).start()
+        # learn=False: the third start is cut at once, and a cut proxy asks nobody (so it never "learns")
+        run = Run("s9-restarts", max_seconds=30, restarts_per_hour=2, learn=False).start()
         time.sleep(0.5)
         run.stop()
         cut = run.cut()
@@ -778,6 +950,7 @@ def s_log():
                f"{st} {xc}; cut.json present={run.cut() is not None}; status cut={status.get('cut', {}) and status['cut'].get('reason')}",
                st == 503 and xc == "CUT" and (status.get("cut") or {}).get("reason") == "LOG_CAP")
         run.stop()
+        run.learn = False   # shut until midnight: the learner asks nobody while a cut holds
         run.start()
         st, xc = refused_by(get(run, PROBE))
         record("restart with today's log full", "still 503 CUT (LOG_CAP read from the file size)", f"{st} {xc}",
@@ -804,9 +977,10 @@ def s_log():
 
 
 def main():
-    which = sys.argv[1:] or ["main", "deny", "size", "rate", "kill", "cut", "hosts", "busy", "log"]
+    which = sys.argv[1:] or ["main", "deny", "size", "rate", "kill", "cut", "hosts", "busy", "log", "own", "ownbox"]
     table = {"main": s_main, "deny": s_deny, "size": s_size_budget, "rate": s_rate, "kill": s_kill,
-             "cut": s_cut_blocked, "hosts": s_cut_hosts_spike, "busy": s_busy_cid, "log": s_log}
+             "cut": s_cut_blocked, "hosts": s_cut_hosts_spike, "busy": s_busy_cid, "log": s_log, "own": s_own,
+             "ownbox": s_ownbox}
     try:
         for name in which:
             try:

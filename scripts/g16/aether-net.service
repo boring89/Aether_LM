@@ -50,7 +50,9 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_VSOCK AF_NETLINK
 
 # kernel-level address filter (cgroup BPF), independent of the Python: no loopback (but the resolver stub),
-# no private, CGNAT, link-local, multicast, documentation or reserved ranges, no IPv6 at all
+# no private, CGNAT, link-local, multicast, documentation or reserved ranges, no IPv6 at all.
+# The household's own public address is not here: it is dynamic. The proxy learns it and denies it itself
+# (docs/m42.md §2.2), and serves nothing while it does not know it.
 IPAddressDeny=localhost link-local multicast 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4 ::/0
 IPAddressAllow=127.0.0.53/32 127.0.0.54/32
 

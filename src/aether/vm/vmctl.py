@@ -628,7 +628,8 @@ class Ctl:
         kept = None
         if isinstance(status, dict):  # only the keys the proxy writes (docs/m42.md §2.6)
             kept = {k: status.get(k) for k in ("version", "state", "off_by", "cut", "today", "connections",
-                                                 "ca_sha256", "deny", "updated")}
+                                                 "ca_sha256", "updated")}
+            kept["own_address"] = _own_address(status.get("own_address"))
         flag_dir = self._flag(self.netflag)
         return {"proxy": state, "golden": self.golden_net.is_file(),
                 "flags": {"netflag": self._flag(self.netflag / "OFF") if flag_dir is True else "flag_dir_missing",
@@ -714,6 +715,23 @@ class Ctl:
         with conn:
             pump(stdin if stdin is not None else sys.stdin.fileno(),
                  stdout if stdout is not None else sys.stdout.fileno(), conn)
+
+
+OWN_ADDRESS_NUMBERS = ("learned", "checked", "agreed", "answered", "asked", "failures", "kept", "changes",
+                       "changed", "manual")
+
+
+def _own_address(found) -> dict | None:
+    """The proxy's ``own_address`` status (docs/m42.md §2.2): whether it knows the household's public address,
+    and times and counts. Only a known state and plain numbers are passed on, so that no address can reach the
+    Mac through here whatever the file holds."""
+    if not isinstance(found, dict) or found.get("state") not in ("known", "unknown", "stale"):
+        return None
+    kept: dict = {"state": found["state"]}
+    for key in OWN_ADDRESS_NUMBERS:
+        value = found.get(key)
+        kept[key] = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return kept
 
 
 def pump(in_fd: int, out_fd: int, conn: socket.socket) -> None:

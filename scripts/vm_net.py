@@ -1,6 +1,7 @@
 """The online VM's proxy on the G16, for the user (M42, docs/m42.md §5, §8).
 
-    .venv/bin/python scripts/vm_net.py status            # on, off or cut; today's numbers; how to lift a cut
+    .venv/bin/python scripts/vm_net.py status            # on, off or cut; today's numbers; how to lift a cut;
+                                                         # whether the proxy knows the household's own address
     .venv/bin/python scripts/vm_net.py log [--tail N]    # the proxy's lines of the online VM's last boot
     .venv/bin/python scripts/vm_net.py log --local       # the Mac's mirror, data/vm-net/log.jsonl
     .venv/bin/python scripts/vm_net.py off               # netflag/OFF: the proxy refuses at once
@@ -26,7 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from aether.config import settings  # noqa: E402
 from aether.vm.machine import VMError  # noqa: E402
-from aether.vm.online import from_net_status, report_line  # noqa: E402
+from aether.vm.online import from_net_status, own_address_line, report_line  # noqa: E402
 from aether.vm.remote import SSH_OPTIONS, SSHTransport, parse_reply  # noqa: E402
 
 PLIST = Path.home() / "Library" / "LaunchAgents" / "com.aether.daemon.plist"
@@ -98,11 +99,8 @@ def lift_hints(net: dict, host: str) -> list[str]:
         hints.append(f"netflag: {flags.get('netflag')} (the proxy counts it as off)")
     if not net.get("golden"):
         hints.append("no golden-net image yet (docs/m42.md §8 B)")
-    deny = status.get("deny")
-    if isinstance(deny, list):   # 12-14 (review): the WAN address changes with the ISP; compare by eye
-        hints.append("denied addresses: " + (", ".join(map(str, deny)) or "NONE") + " (the household's WAN address "
-                     "must be among them: compare with the router's status page; to change it, edit "
-                     "/srv/aether-net/netproxy.json with sudo and restart aether-net)")
+    if status:   # 12-14: the proxy learns the household's public address itself; the address is never shown
+        hints.append(own_address_line(status.get("own_address")))
     return hints
 
 

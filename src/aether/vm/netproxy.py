@@ -14,8 +14,15 @@ and lets them make plain public HTTP(S) requests, one per connection:
 Methods GET and HEAD; POST only for the root-owned allowlist (empty by default). The request is re-serialised
 from an allowlist of headers with a generic User-Agent; after it, the guest is never read again (no two-way
 tunnel, no pipelining). The host name is checked before any lookup, resolved once (IPv4 only, as an FQDN with
-a trailing dot), every answer must be public and not the G16's own or a denied address, and the connection is
-pinned to the vetted address. Upstream TLS is verified against the system store. Every request is logged.
+a trailing dot), every answer must be public and not the G16's own, the household's own public address or a
+denied address, and the connection is pinned to the vetted address. Upstream TLS is verified against the system
+store. Every request is logged.
+
+The household's own public (WAN) address is learned, not configured (12-14: it is a dynamic address): the proxy
+asks a few plain-text IP-echo services over verified HTTPS, takes an address only when two of them agree, asks
+again every few minutes, and denies every address it learned (OWN_ADDRESS). Until it knows the address, and
+when what it knows is older than an hour, it serves nothing (503, off_by own_address_unknown / own_address_stale).
+The address is kept in memory only: it is never written to the log, the status, the state or stderr.
 
 Limits (response size, daily volume, request rates, per-host politeness, connections), four off switches
 (the Mac's AETHER_VM_NET, the netflag folder, the root-owned /etc/aether-net/OFF, stopping the service) and an
@@ -25,7 +32,9 @@ cannot be read counts as a cut, and a state file that cannot be read stops the p
 Standard library only, no imports from the aether package (one file is all the G16 gets), Python 3.12+.
 
   aether-netproxy init-ca [--config F] [--new]      make the CA (openssl CLI), print its SHA-256 fingerprint
-  aether-netproxy check-config [--config F]         check a config (net-setup.sh does, before installing it)
+  aether-netproxy check-config [--config F] [--service]
+                                                     check a config (net-setup.sh does, before installing it;
+                                                     --service: also what the service itself demands)
   aether-netproxy serve [--config F]                 the service
   aether-netproxy serve --test --config F --max-seconds N [--listen tcp:127.0.0.1:0|unix:PATH --test-cid N]
       the pre-root live test (docs/m42.md §9): no ownership check, but never port 3128, never the service's
@@ -72,7 +81,15 @@ DEFAULTS = {
     "root_flag": "/etc/aether-net/OFF",
     "openssl": "/usr/bin/openssl",
     "user_agent": USER_AGENT,
-    "deny_addresses": [],          # the household's WAN address goes here (hairpin to the router)
+    "deny_addresses": [],          # an optional extra: networks never to connect to (DENIED_ADDRESS)
+    # the household's own public address is learned from these (two must agree) and denied (OWN_ADDRESS); the
+    # guest may not use them (RESERVED_HOST). An empty list is not "off": the proxy then never learns the
+    # address and serves nothing.
+    "own_address_services": ["https://api.ipify.org/", "https://icanhazip.com/",
+                             "https://checkip.amazonaws.com/", "https://ifconfig.me/ip"],
+    "own_address_refresh": 300.0,  # seconds between two rounds of asking
+    "own_address_max_age": 3600.0,  # seconds an agreement stays good; older than this, nothing is served
+    "own_address_keep_days": 30,   # how long an address once learned stays denied (while the proxy runs)
     "post_allow": [],              # [{"host": "...", "path": "/prefix", "max_body": 65536}]
     "max_response_bytes": 200 * MB,
     "daily_bytes_in": 2048 * MB,
@@ -111,7 +128,8 @@ DEFAULTS = {
 # verdict code -> the HTTP status the guest gets (codes without one only close the connection)
 HTTP_STATUS = {
     "BAD_REQUEST": 400, "BODY": 400, "HOST_MISMATCH": 400,
-    "PRIVATE_ADDRESS": 403, "HOST_ADDRESS": 403, "DENIED_ADDRESS": 403, "PORT": 403, "HOST_SYNTAX": 403,
+    "PRIVATE_ADDRESS": 403, "HOST_ADDRESS": 403, "DENIED_ADDRESS": 403, "OWN_ADDRESS": 403, "RESERVED_HOST": 403,
+    "PORT": 403, "HOST_SYNTAX": 403,
     "UPGRADE": 403, "METHOD": 405, "TIMEOUT": 504, "URL_TOO_LONG": 414, "RATE": 429,
     "DNS_FAILED": 502, "UPSTREAM": 502, "UPSTREAM_TLS": 502, "UPSTREAM_PROTOCOL": 502, "MINT": 502,
     "BUDGET": 503, "OFF": 503, "CUT": 503, "BUSY": 503,
@@ -121,8 +139,8 @@ REASONS = {400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed", 408:
            504: "Gateway Timeout"}
 # 12-14 (feasibility review): only policy refusals count toward the "many blocked requests" cut; a script
 # trying dead hosts (DNS_FAILED), bad certificates (UPSTREAM_TLS) or big files (CUT_SIZE) is not an attack
-POLICY_BLOCKS = frozenset({"PRIVATE_ADDRESS", "HOST_ADDRESS", "DENIED_ADDRESS", "PORT", "METHOD", "BODY",
-                           "SNI_MISMATCH", "HOST_SYNTAX", "HOST_MISMATCH", "REFUSED_CID"})
+POLICY_BLOCKS = frozenset({"PRIVATE_ADDRESS", "HOST_ADDRESS", "DENIED_ADDRESS", "OWN_ADDRESS", "RESERVED_HOST",
+                           "PORT", "METHOD", "BODY", "SNI_MISMATCH", "HOST_SYNTAX", "HOST_MISMATCH", "REFUSED_CID"})
 NOT_BLOCKS = frozenset({"ok", "OFF", "CUT", "CLOSED", "STOPPED"})
 
 # names that are LAN names by construction (and the TLDs reserved never to resolve publicly)
@@ -230,6 +248,57 @@ def system_resolve(host: str) -> list:
     except (socket.gaierror, UnicodeError) as exc:
         raise Refuse("DNS_FAILED", f"cannot resolve {host}: {exc}") from None
     return list(dict.fromkeys(info[4][0] for info in infos))
+
+
+# ----------------------------------------------------------------------
+# The household's own public address: what an echo service may answer, and how a service is named
+# ----------------------------------------------------------------------
+
+OWN_AGREE = 2              # services that must give the same address in one round (a constant, not a config key)
+OWN_ROUND_SECONDS = 20.0   # one service's whole budget: a cold lookup through the router can stall 5-10 s
+OWN_RETRY = 15.0           # after a failed round: 15 s, 30 s, 60 s ... up to own_address_refresh
+OWN_ANSWER_MAX = 64        # bytes of body an answer may have
+OWN_KEEP_MAX = 64          # addresses kept denied at most (the newest; the current ones always)
+OWN_SERVICES_MAX = 8
+OWN_SERVICES_MIN = 3       # what the service demands: two must agree, one may be down
+OWN_CLOCK_SLACK = 120.0    # a clock set back further than this makes the agreement stale, not fresh
+OWN_USER_AGENT = "netproxy-own-address/1"   # the proxy's own requests name neither the project nor a contact
+_DOTTED_QUAD = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}\Z")
+_OWN_SERVICE = re.compile(r"https://([a-z0-9.-]{1,253})(/[!$&'()*+,\-./0-9:;=@A-Z_a-z~]{0,200})\Z")
+
+
+def parse_own_answer(body: bytes) -> ipaddress.IPv4Address:
+    """The address an IP-echo service answered, or Refuse("OWN_ANSWER"). The whole body must be one dotted quad
+    (white space around it aside) that is a public address: never a search inside a page, never IPv6, no
+    leading zeros. The messages here never repeat the body."""
+    try:
+        text = body.decode("ascii").strip()
+    except UnicodeDecodeError:
+        raise Refuse("OWN_ANSWER", "the answer is not a bare IPv4 address") from None
+    if not _DOTTED_QUAD.match(text):
+        raise Refuse("OWN_ANSWER", "the answer is not a bare IPv4 address")
+    try:
+        ip = ipaddress.IPv4Address(text)
+    except ValueError:
+        raise Refuse("OWN_ANSWER", "the answer is not a bare IPv4 address") from None
+    if str(ip) != text or not is_public(text):
+        raise Refuse("OWN_ANSWER", "the answer is not a public IPv4 address")
+    return ip
+
+
+def own_service(url) -> tuple:
+    """(host, path) of an ``own_address_services`` entry: https, port 443, a name check_host accepts, a plain
+    path without a query."""
+    match = _OWN_SERVICE.match(url) if isinstance(url, str) else None
+    if not match:
+        raise SetupError(f"own_address_services: {url!r} is not https://<name>/<path> (no port, no query)")
+    try:
+        host = check_host(match.group(1))
+    except Refuse as exc:
+        raise SetupError(f"own_address_services: {exc}") from None
+    if host != match.group(1):
+        raise SetupError(f"own_address_services: write {url!r} in lower case, without a trailing dot")
+    return host, match.group(2)
 
 
 # ----------------------------------------------------------------------
@@ -419,6 +488,21 @@ def make_config(raw: dict) -> dict:
             ipaddress.ip_network(entry, strict=False)
         except (TypeError, ValueError):
             raise SetupError(f"deny_addresses: {entry!r} is not an address or network") from None
+    services = [own_service(url) for url in config["own_address_services"]]
+    if len(services) > OWN_SERVICES_MAX:
+        raise SetupError(f"own_address_services: at most {OWN_SERVICES_MAX}")
+    names = [host for host, _ in services]
+    for i, a in enumerate(names):   # one operator must not count as two voices
+        if any(a == b or a.endswith("." + b) or b.endswith("." + a) for b in names[i + 1:]):
+            raise SetupError(f"own_address_services: {a} is there twice (or under another entry's name)")
+    # bounds, so that no value can switch the check off quietly (an agreement that never goes stale, an address
+    # forgotten at once)
+    if not 60 <= config["own_address_refresh"] <= 1800:
+        raise SetupError("own_address_refresh: between 60 and 1800 seconds")
+    if not 2 * config["own_address_refresh"] <= config["own_address_max_age"] <= 6 * 3600:
+        raise SetupError("own_address_max_age: at least two refreshes, at most 6 hours")
+    if not 1 <= config["own_address_keep_days"] <= 3650:
+        raise SetupError("own_address_keep_days: between 1 and 3650")
     for entry in config["post_allow"]:
         if not isinstance(entry, dict) or set(entry) != {"host", "path", "max_body"}:
             raise SetupError("post_allow: entries are {host, path, max_body}")
@@ -760,13 +844,210 @@ def default_upstream_context() -> ssl.SSLContext:
 
 
 # ----------------------------------------------------------------------
+# The household's own public address, learned (12-14: the address is dynamic, so nobody can keep a list right)
+# ----------------------------------------------------------------------
+
+class OwnAddress:
+    """What the household's public IPv4 address is right now, and every address it was while this proxy ran.
+
+    A round asks every service of ``own_address_services`` at once (Proxy.own_fetch: the proxy's normal upstream
+    path, with nothing of the guest's in it). An address that at least OWN_AGREE services gave in the same round
+    is learned: ``denies`` is true for it from then on (OWN_ADDRESS), for ``own_address_keep_days``. A liar
+    alone learns nothing; two that agree on a wrong address only add one more address to deny, since the right
+    one is still learned whenever two honest services answer.
+
+    It fails closed: ``problem`` names why nothing may be served, "own_address_unknown" until the first
+    agreement and "own_address_stale" once the last one is older than ``own_address_max_age`` (or the clock went
+    back). While a switch is off or a cut holds, nothing is asked (off means that nothing leaves); the next
+    round comes at once when the network is on again.
+
+    The addresses live in this object only. They are never logged, never in the status or the state file and
+    never on stderr; a restart learns again before it serves anything (docs/m42.md §11)."""
+
+    def __init__(self, proxy):
+        self.proxy = proxy
+        config = proxy.config
+        self.services = [own_service(url) for url in config["own_address_services"]]
+        self.refresh_every = float(config["own_address_refresh"])
+        self.max_age = float(config["own_address_max_age"])
+        self.keep = config["own_address_keep_days"] * 86400.0
+        self.pace = min(1.0, max(0.05, float(config["tick"])))
+        self.lock = threading.Lock()
+        self.round_lock = threading.Lock()
+        self.kept: dict = {}             # IPv4Address -> when a round last agreed on it
+        self.current: frozenset = frozenset()
+        self.agreed_at = None            # the last round with an agreement
+        self.checked_at = None           # the last round
+        self.agreed = self.answered = self.asked = 0
+        self.failures = 0                # rounds without an agreement since the last one with
+        self.rounds = 0
+        self.changes = 0
+        self.changed_at = None
+        self.busy: set = set()           # services whose last request has not come back yet
+        self.was = "own_address_unknown"
+        self.stopped = threading.Event()
+        self.thread = None
+
+    # -- what the proxy asks ------------------------------------------
+    def reserved(self, host: str) -> bool:
+        """The echo services (and names under them) are the proxy's own: a guest cannot use them up."""
+        return any(host == name or host.endswith("." + name) for name, _ in self.services)
+
+    def denies(self, ip) -> bool:
+        with self.lock:
+            return ip in self.kept
+
+    def texts(self) -> list:
+        """The learned addresses as text, for Proxy.log to blank them out of what a guest sent."""
+        with self.lock:
+            return [str(ip) for ip in self.kept]
+
+    def problem(self):
+        now = self.proxy.clock()
+        with self.lock:
+            if self.agreed_at is None:
+                return "own_address_unknown"
+            age = now - self.agreed_at
+            if age > self.max_age or age < -OWN_CLOCK_SLACK:
+                return "own_address_stale"
+        return None
+
+    def status(self) -> dict:
+        """For status.json: times and counts only, never an address or anything made from one."""
+        problem = self.problem()
+        with self.lock:
+            return {"state": {None: "known", "own_address_unknown": "unknown"}.get(problem, "stale"),
+                    "learned": _rounded(self.agreed_at), "checked": _rounded(self.checked_at),
+                    "agreed": self.agreed, "answered": self.answered, "asked": self.asked,
+                    "failures": self.failures, "kept": len(self.kept), "changes": self.changes,
+                    "changed": _rounded(self.changed_at)}
+
+    # -- life ----------------------------------------------------------
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._loop, daemon=True, name="netproxy-own-address")
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        if self.thread is not None:
+            self.thread.join(timeout=3)
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                self.poll()
+            except Exception as exc:   # the type only: nothing an answer carried may reach stderr
+                sys.stderr.write(f"aether-netproxy: own address: {type(exc).__name__}\n")
+            if self.stopped.wait(self.pace):
+                return
+
+    def poll(self) -> None:
+        """One step of the learner's loop: note a lost agreement, and ask again when it is time."""
+        problem = self.problem()
+        if problem != self.was:
+            if problem == "own_address_stale":
+                self.proxy.event("own_address", what="lost", failures=self.failures)
+            self.was = problem
+        if self.stopped.is_set() or self.proxy.switches() is not None:
+            return
+        now = self.proxy.clock()
+        with self.lock:
+            last = self.checked_at
+            wait = self.refresh_every if not self.failures else \
+                min(self.refresh_every, OWN_RETRY * 2 ** min(self.failures - 1, 8))
+        if last is None or now - last >= wait or now < last - OWN_CLOCK_SLACK:
+            self.refresh()
+
+    def refresh(self) -> bool:
+        """One round: ask every service at once, wait for their budgets, count. True when two agreed."""
+        with self.round_lock:
+            answers: dict = {}
+            with self.lock:
+                ask = [service for service in self.services if service[0] not in self.busy]
+                self.busy.update(host for host, _ in ask)
+            threads = [threading.Thread(target=self._ask, args=(service, answers), daemon=True,
+                                        name="netproxy-own-ask") for service in ask]
+            for thread in threads:
+                thread.start()
+            end = time.monotonic() + OWN_ROUND_SECONDS + 1
+            for thread in threads:
+                thread.join(max(0.0, end - time.monotonic()))
+            return self._count(answers, len(ask))
+
+    def _ask(self, service, answers: dict) -> None:
+        host, path = service
+        ip = None
+        try:
+            ip = self.proxy.own_fetch(host, path, OWN_ROUND_SECONDS)
+        except Refuse:
+            pass
+        except Exception as exc:
+            sys.stderr.write(f"aether-netproxy: own address: {host}: {type(exc).__name__}\n")
+        with self.lock:
+            self.busy.discard(host)
+            if ip is not None:
+                answers[host] = ip
+
+    def _count(self, answers: dict, asked: int) -> bool:
+        now = self.proxy.clock()
+        before = self.problem()
+        with self.lock:
+            votes: dict = {}
+            for ip in dict(answers).values():   # a copy: an answer that comes after the budget is not counted
+                votes[ip] = votes.get(ip, 0) + 1
+            winners = frozenset(ip for ip, count in votes.items() if count >= OWN_AGREE)
+            self.checked_at = now
+            self.rounds += 1
+            self.asked, self.answered = asked, sum(votes.values())
+            if not winners:
+                self.failures += 1
+                return False
+            changed = bool(self.current) and winners != self.current
+            for ip in winners:
+                self.kept[ip] = now
+            self.current, self.agreed_at, self.failures = winners, now, 0
+            self.agreed = max(votes[ip] for ip in winners)
+            for ip in [ip for ip, seen in self.kept.items() if now - seen > self.keep and ip not in winners]:
+                del self.kept[ip]
+            for ip in sorted(self.kept, key=self.kept.get)[:max(0, len(self.kept) - OWN_KEEP_MAX)]:
+                if ip not in winners:
+                    del self.kept[ip]
+            if changed:
+                self.changes += 1
+                self.changed_at = now
+            numbers = {"agreed": self.agreed, "answered": self.answered, "asked": asked}
+        if changed:
+            self.proxy.event("own_address", what="changed", **numbers)
+        elif before is not None:
+            self.proxy.event("own_address", what="learned", **numbers)
+        self.was = None
+        return True
+
+
+def _rounded(t):
+    return None if t is None else round(t, 3)
+
+
+OWN_BLANK = "<own-address>"
+
+
+def _blank(text: str, hidden: list) -> str:
+    """``text`` with every hidden address blanked where it stands as a whole dotted quad (203.0.113.7 inside
+    1203.0.113.70 is another address; inside x.203.0.113.7.example.org or ?ip=203.0.113.7 it is this one)."""
+    if not any(address in text for address in hidden):
+        return text
+    return re.sub("(?<![0-9])(?:" + "|".join(re.escape(address) for address in hidden) + ")(?![0-9])",
+                  OWN_BLANK, text)
+
+
+# ----------------------------------------------------------------------
 # The proxy
 # ----------------------------------------------------------------------
 
 class _Conn:
     def __init__(self, cid, sock, deadline: float):
         self.cid = cid
-        self.socks = [sock]
+        self.socks = [sock] if sock is not None else []   # None: one of the proxy's own requests
         self.deadline = deadline
         self.killed = None
 
@@ -799,10 +1080,10 @@ class Proxy:
 
     Test-only knobs (constructor arguments, never config keys): ``listen`` "tcp:127.0.0.1:0" or "unix:PATH"
     with an injected ``peer_cid``; ``lab_networks`` treated as public; ``own_addresses``; ``upstream_ports``
-    mapping 80/443 to lab servers; ``upstream_context``; ``clock``."""
+    mapping 80/443 to lab servers; ``upstream_context``; ``clock``; ``learner`` in place of OwnAddress."""
 
     def __init__(self, config: dict, *, resolver=None, peer_cid=None, listen: str = "vsock", lab_networks=(),
-                 own_addresses=None, upstream_ports=None, upstream_context=None, clock=time.time):
+                 own_addresses=None, upstream_ports=None, upstream_context=None, clock=time.time, learner=None):
         self.config = config
         self.clock = clock
         self.resolver = resolver or system_resolve
@@ -813,6 +1094,7 @@ class Proxy:
             own_addresses = local_addresses()
         self.own = {ipaddress.ip_address(a.split("%")[0]) for a in own_addresses if _parses(a)}
         self.deny = [ipaddress.ip_network(n, strict=False) for n in config["deny_addresses"]]
+        self.deny_texts = [str(n.network_address) for n in self.deny if n.num_addresses == 1]
         self.refused_names = tuple(n for n in {socket.gethostname().lower()} if _hostname_ok(n))
         self.upstream_ports = dict(upstream_ports or {})
         self.upstream_context = upstream_context or default_upstream_context()
@@ -824,6 +1106,7 @@ class Proxy:
         self.lock = threading.RLock()
         self.log_lock = threading.Lock()
         self.conns: set = set()
+        self.own_conns: set = set()   # the proxy's own requests (the own-address learner's)
         self.per_cid: dict = {}
         self.refusals: dict = {}
         self.buckets: dict = {}
@@ -845,6 +1128,7 @@ class Proxy:
         self.state = self._load_state()
         self.certs = CertStore(self.state_dir, config["openssl"], config["cert_days"], config["cert_renew_days"],
                                config["cert_cache_max"], config["mint_rate"])
+        self.learner = learner if learner is not None else OwnAddress(self)
         self.listener = None
         self.address = None
         self.stopped = threading.Event()
@@ -865,6 +1149,7 @@ class Proxy:
             thread = threading.Thread(target=target, daemon=True, name=f"netproxy-{target.__name__}")
             thread.start()
             self.threads.append(thread)
+        self.learner.start()   # asks at once; until two services agree, gate() answers own_address_unknown
 
     def _listen(self) -> socket.socket:
         spec = self.listen_spec
@@ -905,6 +1190,7 @@ class Proxy:
             except OSError:
                 pass
         self.kill_all("STOPPED")
+        self.learner.stop()
         for thread in self.threads:
             thread.join(timeout=3)
         with self.lock:
@@ -1094,7 +1380,18 @@ class Proxy:
 
     # -- switches ------------------------------------------------------
     def gate(self):
-        """None when the network is on, else ("OFF", by) or ("CUT", reason). Fails closed."""
+        """None when the network is on, else ("OFF", by) or ("CUT", reason). Fails closed: also while the
+        household's own public address is not known, or what is known is too old (12-14)."""
+        found = self.switches()
+        if found is not None:
+            return found
+        problem = self.learner.problem()
+        if problem is not None:
+            return ("OFF", problem)
+        return None
+
+    def switches(self):
+        """The flags, the log and the cut: what stops the proxy's own requests too (off means nothing leaves)."""
         c = self.config
         try:
             os.lstat(c["root_flag"])
@@ -1169,9 +1466,10 @@ class Proxy:
             self.kill_all("CUT")
         self.event("cut", **record)
 
-    def kill_all(self, code: str) -> None:
+    def kill_all(self, code: str, own: bool = True) -> None:
+        """Close every guest connection, and (``own``) the proxy's own requests."""
         with self.lock:
-            for conn in list(self.conns):
+            for conn in list(self.conns) + (list(self.own_conns) if own else []):
                 conn.kill(code)
 
     def cid_allowed(self, cid) -> bool:
@@ -1185,6 +1483,11 @@ class Proxy:
         fits. A write that fails turns the network off (``log_unwritable``) until the proxy is restarted: it
         never serves requests it cannot log."""
         now = self.clock()
+        # the household's public address is in no log, not even when a guest sends it (as an IP literal, in a
+        # path, in a Host header): where the text of a learned or hand-listed address appears, it is blanked
+        hidden = self.learner.texts() + self.deny_texts
+        if hidden:
+            rec = {key: _blank(value, hidden) if isinstance(value, str) else value for key, value in rec.items()}
         line = (json.dumps({"t": round(now, 3), **rec}, separators=(",", ":")) + "\n").encode("ascii")
         day = self._day(now)
         path = self.log_dir / f"requests-{day}.jsonl"
@@ -1250,7 +1553,8 @@ class Proxy:
                    "until": time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))}
         return {"version": VERSION, "state": state, "off_by": gate[1] if state == "off" else None,
                 "cut": {k: cut.get(k) for k in ("reason", "at", "until", "sticky")} if cut else None,
-                "deny": [str(n) for n in self.deny],
+                # times and counts only: no address, learned or configured, is ever in this file
+                "own_address": {**self.learner.status(), "manual": len(self.deny)},
                 "today": today, "connections": connections, "ca_sha256": self.certs.ca_sha256(),
                 "pid": os.getpid(), "updated": round(now, 3)}
 
@@ -1269,11 +1573,11 @@ class Proxy:
 
     def tick(self) -> None:
         gate = self.gate()
-        if gate is not None:
-            self.kill_all(gate[0])
+        if gate is not None:   # an unknown or stale own address closes the guests' connections, not the
+            self.kill_all(gate[0], own=self.switches() is not None)   # requests that are learning it
         now = time.monotonic()
         with self.lock:
-            for conn in list(self.conns):
+            for conn in list(self.conns) + list(self.own_conns):
                 if now > conn.deadline:
                     conn.kill("TIMEOUT")
         self.flush()
@@ -1453,7 +1757,12 @@ class Proxy:
             raise Refuse("PORT", f"CONNECT goes to port 443 only, not {port}")
         host = check_host(host, self.refused_names)
         rec["host"] = host
+        self._not_reserved(host)
         return host
+
+    def _not_reserved(self, host: str) -> None:
+        if self.learner.reserved(host):   # before any lookup, certificate or connection
+            raise Refuse("RESERVED_HOST", f"{host} is kept for the proxy's own use")
 
     def _absolute_target(self, target: str, rec: dict):
         low = target[:8].lower()
@@ -1483,6 +1792,7 @@ class Proxy:
                 raise Refuse("PORT", f"plain http goes to port 80 only, not {port}")
         host = check_host(host, self.refused_names)
         rec["host"] = host
+        self._not_reserved(host)
         return host, path
 
     @staticmethod
@@ -1554,8 +1864,12 @@ class Proxy:
             ip = ipaddress.ip_address(str(address).split("%")[0])
             if ip in self.own:
                 raise Refuse("HOST_ADDRESS", f"{host} resolves to {address}, an address of the G16")
+            # neither message repeats the address: the household's public address is in no log (and the manual
+            # list may hold it too)
+            if self.learner.denies(ip):
+                raise Refuse("OWN_ADDRESS", f"{host} resolves to the household's own public address")
             if any(ip in net for net in self.deny):
-                raise Refuse("DENIED_ADDRESS", f"{host} resolves to {address}, which is denied")
+                raise Refuse("DENIED_ADDRESS", f"{host} resolves to an address on the deny list")
             if ip.version != 4:
                 raise Refuse("PRIVATE_ADDRESS", f"{host} resolves to {address}: IPv6 is not served")
             if not (is_public(str(ip)) or any(ip in net for net in self.lab)):
@@ -1578,10 +1892,10 @@ class Proxy:
         lines.append("Connection: close")
         return ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + body
 
-    def _connect(self, address: str, port: int, host: str, scheme: str, conn: _Conn):
+    def _connect(self, address: str, port: int, host: str, scheme: str, conn: _Conn, timeout=None):
         real = self.upstream_ports.get(port, port)
         try:
-            raw = socket.create_connection((address, real), timeout=self.config["idle_timeout"])
+            raw = socket.create_connection((address, real), timeout=timeout or self.config["idle_timeout"])
         except socket.timeout:
             raise Refuse("TIMEOUT", "the upstream did not answer") from None
         except OSError as exc:
@@ -1603,6 +1917,82 @@ class Proxy:
             raise Refuse(conn.killed or "UPSTREAM", f"upstream TLS: {exc}") from None
         conn.socks.append(tls)
         return tls
+
+    def own_fetch(self, host: str, path: str, budget: float) -> ipaddress.IPv4Address:
+        """One request of the proxy's own, to an IP-echo service: the address it answered, or Refuse.
+
+        It takes the guests' upstream path (one lookup, every answer vetted, the connection pinned, TLS verified
+        against the system store for the name) and nothing of a guest's: the host and path are the config's, the
+        headers are fixed. It is not charged to any budget, rate or connection limit, so a guest can neither
+        spend it nor starve it. It is logged as the proxy's own (``own: true``, no CID); the answer's body is
+        never logged, and no message here repeats it."""
+        started = time.monotonic()
+        deadline = started + budget
+        rec = {"cid": None, "own": True, "method": "GET", "scheme": "https", "host": host, "port": 443,
+               "path": path, "status": None, "bytes_in": 0, "bytes_out": 0, "ms": 0, "address": None,
+               "verdict": "ok"}
+        conn = _Conn(None, None, deadline)
+        with self.lock:
+            self.own_conns.add(conn)
+        detail = ""
+        left = lambda: max(0.1, deadline - time.monotonic())   # noqa: E731
+        try:
+            switch = self.switches()
+            if switch is not None:
+                raise Refuse(switch[0], f"the network is off or cut ({switch[1]})")
+            address = self._vet(host)
+            rec["address"] = address
+            if conn.killed:   # a switch, a cut or the stop came during the lookup
+                raise Refuse(conn.killed)
+            request = (f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {OWN_USER_AGENT}\r\n"
+                       "Accept: text/plain\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode("ascii")
+            upstream = self._connect(address, 443, host, "https", conn, timeout=left())
+            upstream.settimeout(left())
+            upstream.sendall(request)
+            rec["bytes_out"] = len(request)
+            head, rest = read_head(upstream, 8192, deadline, strict=False)
+            rec["bytes_in"] = len(head)
+            status, _, length = parse_response_head(head)
+            rec["status"] = status
+            if status != 200:
+                raise Refuse("OWN_ANSWER", f"the service answered {status}")
+            if length is not None and length > OWN_ANSWER_MAX:
+                raise Refuse("OWN_ANSWER", "the answer is too long for an address")
+            want = OWN_ANSWER_MAX + 1 if length is None else length
+            body = bytearray(rest[:want])
+            while len(body) < want:
+                upstream.settimeout(left())
+                chunk = upstream.recv(want - len(body))
+                if not chunk:
+                    break
+                body += chunk
+            rec["bytes_in"] += len(body)
+            if len(body) > OWN_ANSWER_MAX or (length is not None and len(body) < length):
+                raise Refuse("OWN_ANSWER", "the answer is too long for an address, or was cut short")
+            return parse_own_answer(bytes(body))
+        except Refuse as exc:
+            rec["verdict"], detail = conn.killed or exc.code, str(exc)
+            raise
+        except Closed:
+            rec["verdict"] = conn.killed or "UPSTREAM"
+            raise Refuse(rec["verdict"], "the service closed without an answer") from None
+        except OSError as exc:   # a timeout, a reset, TLS breaking off: the kind, never bytes of an answer
+            rec["verdict"] = conn.killed or ("TIMEOUT" if isinstance(exc, socket.timeout) else "UPSTREAM")
+            detail = type(exc).__name__
+            raise Refuse(rec["verdict"], detail) from None
+        finally:
+            for sock in conn.socks:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            with self.lock:
+                self.own_conns.discard(conn)
+            rec["ms"] = int((time.monotonic() - started) * 1000)
+            if detail and detail != rec["verdict"]:
+                rec["detail"] = detail[:200]
+            if rec["bytes_out"] or rec["verdict"] != "STOPPED":   # a request the stop caught before it left
+                self.log(rec)
 
     def _relay(self, upstream, ex: _Exchange, conn: _Conn, head_only: bool) -> None:
         c, rec = self.config, ex.rec
@@ -1729,6 +2119,7 @@ def main(argv=None) -> int:
     init.add_argument("--new", action="store_true", help="replace the CA (then rebuild golden-net)")
     check = sub.add_parser("check-config", help="check a config file (net-setup.sh runs it before installing)")
     check.add_argument("--config", default=str(DEFAULT_CONFIG))
+    check.add_argument("--service", action="store_true", help="also check what the service itself demands")
     serve = sub.add_parser("serve", help="run the proxy")
     serve.add_argument("--config", default=str(DEFAULT_CONFIG))
     serve.add_argument("--test", action="store_true", help="the pre-root live test (docs/m42.md §9)")
@@ -1741,8 +2132,10 @@ def main(argv=None) -> int:
             raise SetupError("aether-netproxy never runs as root")
         config_path = Path(args.config)
         if args.command == "check-config":
-            load_config(config_path)
-            print(f"{config_path}: ok")
+            config = load_config(config_path)
+            if args.service:
+                check_service_config(config)
+            print(f"{config_path}: ok" + (" (for the service too)" if args.service else ""))
             return 0
         if args.command == "init-ca":
             config = load_config(config_path)
@@ -1758,12 +2151,15 @@ def main(argv=None) -> int:
 
 
 def check_service_config(config: dict) -> None:
-    """What the service needs beyond a valid config (12-14, review). ``deny_addresses`` must name the household's
-    WAN address: is_public() passes it, and a name resolving to it would hairpin to the router. --test and
-    check-config still take an empty list (the tests and the pre-root live test)."""
-    if not config["deny_addresses"]:
-        raise SetupError("deny_addresses is empty: put the household's WAN address in it first "
-                         "(\"deny_addresses\": [\"<WAN-IP>/32\"], from the router's status page; docs/m42.md §8)")
+    """What the service needs beyond a valid config (12-14). is_public() passes the household's own public
+    address, and a name resolving to it would hairpin to the router, so the service must be able to learn that
+    address: at least OWN_SERVICES_MIN echo services (two must agree, one may be down). ``deny_addresses`` is an
+    optional extra and may be empty: a hand-kept list goes stale with a dynamic address. --test and check-config
+    take fewer services (the proxy then stays closed until two agree, which with fewer than two is for ever)."""
+    if len(config["own_address_services"]) < OWN_SERVICES_MIN:
+        raise SetupError(f"own_address_services has fewer than {OWN_SERVICES_MIN} entries: the proxy learns the "
+                         "household's public address from them and denies it; two must agree and one may be "
+                         "down (docs/m42.md §2.2)")
 
 
 def _serve_main(args, config_path: Path) -> int:

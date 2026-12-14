@@ -51,11 +51,53 @@ def summarize(lines: list[dict]) -> dict:
             "blocked": blocked[:10]}
 
 
+OFF_BY = {"own_address_unknown": "it has not learned the household's public address yet; it keeps asking",
+          "own_address_stale": "what it knows of the household's public address is too old; it keeps asking"}
+
+
+def own_address_line(own, now: float | None = None) -> str:
+    """"own address: known, learned 3 min ago, 4 of 4 services agreed", from the proxy's status. The proxy
+    learns the household's public address by itself and denies it (docs/m42.md §2.2); the address itself is in
+    no file and never comes here: only its state, times and counts."""
+    if not isinstance(own, dict) or own.get("state") not in ("known", "unknown", "stale"):
+        return "own address: not reported (an older proxy?)"
+    now = time.time() if now is None else now
+    number = lambda key: own.get(key) if isinstance(own.get(key), (int, float)) else None   # noqa: E731
+
+    def ago(t) -> str:
+        minutes = max(0, int((now - t) // 60))
+        return f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h ago"
+
+    learned, checked = number("learned"), number("checked")
+    votes = f"{int(number('agreed') or 0)} of {int(number('asked') or 0)} services agreed"
+    failed = int(number("failures") or 0)
+    if own["state"] == "known":
+        text = f"known, learned {ago(learned)}, {votes}" if learned is not None else "known"
+        if failed:
+            text += f"; {failed} round(s) without an agreement since"
+    elif own["state"] == "stale":
+        text = ("STALE: " + (f"learned {ago(learned)}, " if learned is not None else "")
+                + f"{failed} round(s) without an agreement since; nothing is served until two services agree again")
+    else:
+        text = ("UNKNOWN: " + (f"asked {ago(checked)}, {int(number('answered') or 0)} of {int(number('asked') or 0)}"
+                               " services answered, no two agreed" if checked is not None else "not asked yet")
+                + "; nothing is served until two services agree")
+    kept, changes, manual = int(number("kept") or 0), int(number("changes") or 0), int(number("manual") or 0)
+    text += f"; {kept} address(es) kept denied"
+    if changes and number("changed") is not None:
+        text += (f", {changes} change(s) seen, the last "
+                 + time.strftime("%m-%d %H:%M", time.localtime(number("changed"))))
+    if manual:
+        text += f"; {manual} more network(s) denied by hand (deny_addresses)"
+    return "own address: " + text
+
+
 def from_net_status(net: dict) -> dict:
     """A ``report`` made from a fresh net-status (scripts/vm_net.py, longrun_check)."""
     status = net.get("status") if isinstance(net.get("status"), dict) else {}
     return {"enabled": True, "state": str(net.get("proxy") or "absent"), "checked": time.time(),
             "today": status.get("today"), "cut": status.get("cut"), "off_by": status.get("off_by"),
+            "own_address": status.get("own_address"),
             "flags": net.get("flags") if isinstance(net.get("flags"), dict) else None,
             "golden": bool(net.get("golden"))}
 
@@ -91,6 +133,10 @@ def report_line(report: dict | None, enabled: bool) -> str:
             if isinstance(checked, (int, float)) else " (not asked yet)")
     warning = ("; WARNING: the proxy is absent while AETHER_VM_NET=1 (is aether-net.service running?)"
                if state == "absent" else "")
+    own = report.get("own_address") if isinstance(report.get("own_address"), dict) else None
+    if state != "absent" and own and own.get("state") in ("unknown", "stale"):
+        # 12-14: the proxy serves nothing while it does not know the household's public address
+        warning += f"; WARNING: the proxy's own address is {own['state']} (docs/m42.md §2.2)"
     return f"online: {head}{numbers}{runs}{seen}{warning}"
 
 
@@ -177,7 +223,7 @@ class OnlineComponent(VMComponent):
         status = status if isinstance(status, dict) else {}
         flags = (self.last_net or {}).get("flags")
         return {"enabled": True, "state": self.proxy, "checked": self.checked, "today": status.get("today"),
-                "cut": status.get("cut"), "off_by": status.get("off_by"),
+                "cut": status.get("cut"), "off_by": status.get("off_by"), "own_address": status.get("own_address"),
                 "flags": flags if isinstance(flags, dict) else None, "vm": self.status()["state"],
                 "runs_today": self._runs_today(), "runs_daily": self.runs_daily}
 
@@ -238,8 +284,9 @@ class OnlineComponent(VMComponent):
                                                   + (f", until {when}" if when and not cut.get("sticky") else
                                                      ", until the user lifts it") + ")")
         if self.proxy != "on":
+            why = status.get("off_by")
             return net, self.reject("ONLINE_OFF", f"the proxy is {self.proxy}"
-                                                  + (f" ({status.get('off_by')})" if status.get("off_by") else ""))
+                                                  + (f" ({OFF_BY.get(why, why)})" if why else ""))
         return net, None
 
     def _status_request(self) -> Result:
