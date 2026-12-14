@@ -40,6 +40,15 @@ def describe(observation: dict) -> str:
         if "balance" in skills:
             said.append(f"balance, {skills['balance']['tries']} tries, {skills['balance']['best']:.1f} s at best")
         lines.append("Practised so far: " + "; ".join(said) + ".")
+    cameras = observation.get("cameras") or []
+    if cameras:
+        said = []
+        for c in cameras:
+            if c.get("yours"):
+                said.append(f"{c['name']} at {c['place']}, {'on' if c['on'] else 'off'}")
+            else:
+                said.append(f"{c['name']} (not yours; it is always on and you cannot switch it off)")
+        lines.append("Cameras: " + "; ".join(said) + ".")
     near = observation.get("near") or []
     if near:
         lines.append("What you see:")

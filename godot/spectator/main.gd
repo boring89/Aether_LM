@@ -60,6 +60,14 @@ var dragging := false
 var hud: Label
 var ticker: Label
 var shown_season := ""
+var signs: Array = []
+var cam_nodes := {}        # her cameras, drawn as small boxes on poles
+var film_path := ""
+var film_out := ""
+var film: Array = []
+var film_at := 0
+var film_wait := 0
+var pose = null            # the camera we look through, when not the free one
 
 
 func _ready() -> void:
@@ -81,6 +89,10 @@ func _ready() -> void:
 				shot_after = float(value)
 			"--view":
 				view = value
+			"--film":
+				film_path = value
+			"--out":
+				film_out = value
 		i += 2
 	if world_path == "":
 		world_path = ProjectSettings.globalize_path("res://").path_join("../world/world.json")
@@ -92,6 +104,13 @@ func _ready() -> void:
 		distance = 6.0
 		pitch = 0.45
 	_build()
+	if film_path != "":
+		for line in FileAccess.get_file_as_string(film_path).split("\n", false):
+			film.append(JSON.parse_string(line))
+		hud.visible = false
+		ticker.visible = false
+		for sign in signs:
+			sign.visible = false
 
 
 # ---------------------------------------------------------------------- the connection
@@ -335,6 +354,7 @@ func _build() -> void:
 		sign.outline_size = 8
 		sign.position = _on_ground(place["at"][0], place["at"][1]) + Vector3(0, 3.2, 0)
 		add_child(sign)
+		signs.append(sign)
 		if place["id"] == "cabin":
 			var tent := _fitted(scenery["cabin"]["file"], float(scenery["cabin"]["height"]))
 			tent.position = _on_ground(place["at"][0] - 2.5, place["at"][1] - 1.5)
@@ -427,7 +447,32 @@ func _label(font: Font, size: int) -> Label:
 
 # ---------------------------------------------------------------------- each frame
 
+## A film: one picture per frame of the file, drawn from the state in it, through the camera in it.
+func _film() -> void:
+	if film_at >= film.size():
+		print("spectator: filmed %d frames into %s" % [film.size(), film_out])
+		get_tree().quit()
+		return
+	if film_wait == 0:
+		var frame: Dictionary = film[film_at]
+		world_state = frame["state"]
+		time_info = frame["time"]
+		weather_info = frame["weather"]
+		agent = frame.get("agent")
+		pose = frame["camera"]
+		_sync(1.0)
+		_place_camera()
+	film_wait += 1
+	if film_wait >= 3:  # drawn: keep it
+		get_viewport().get_texture().get_image().save_png(film_out.path_join("frame-%05d.png" % film_at))
+		film_at += 1
+		film_wait = 0
+
+
 func _process(delta: float) -> void:
+	if film_path != "":
+		_film()
+		return
 	_network(delta)
 	if not world_state.is_empty():
 		_sync(delta)
@@ -491,7 +536,7 @@ func _sync(delta: float) -> void:
 	var b: Array = world_state["body"]["at"]
 	body_target = _on_ground(b[0], b[1])
 	var walk = world_state["body"]["walk"]
-	if walk != null:  # between two states she keeps walking, as the world moves her
+	if walk != null and film_path == "":  # between two states she keeps walking, as the world moves her
 		var to := Vector2(walk["to"][0], walk["to"][1])
 		var here := Vector2(body_node.position.x, body_node.position.z)
 		var step := float(definition["walk_speed"]) * delta
@@ -516,6 +561,7 @@ func _sync(delta: float) -> void:
 				body_target = _on_ground(o["at"][0] + out.x * 0.9, o["at"][1] + out.y * 0.9)
 	var before := body_node.position
 	body_node.position = body_node.position.lerp(body_target, minf(1.0, delta * 8.0)) if walk == null else body_target
+	_cameras()
 	if before.distance_to(body_target) > 20.0:
 		body_node.position = body_target
 	var moved := Vector2(body_node.position.x - before.x, body_node.position.z - before.z)
@@ -564,6 +610,67 @@ func _sync(delta: float) -> void:
 			entry[0].visible = season in entry[1]
 
 
+## Her cameras as things in the meadow, and which one we look through.
+func _cameras() -> void:
+	var own: Dictionary = world_state.get("cameras", {})
+	for id in cam_nodes.keys():
+		if not own.has(id):
+			cam_nodes[id]["node"].queue_free()
+			cam_nodes.erase(id)
+	for id in own:
+		var c: Dictionary = own[id]
+		if not cam_nodes.has(id):
+			var node := Node3D.new()
+			var pole := MeshInstance3D.new()
+			var stick := CylinderMesh.new()
+			stick.top_radius = 0.02
+			stick.bottom_radius = 0.03
+			stick.height = float(c["height"]) - 0.15
+			pole.mesh = stick
+			pole.position.y = stick.height / 2.0
+			node.add_child(pole)
+			var box := MeshInstance3D.new()
+			var cube := BoxMesh.new()
+			cube.size = Vector3(0.16, 0.12, 0.22)
+			box.mesh = cube
+			box.position.y = stick.height + 0.06
+			var dark := StandardMaterial3D.new()
+			dark.albedo_color = Color(0.12, 0.12, 0.14)
+			box.material_override = dark
+			pole.material_override = dark
+			node.add_child(box)
+			var lamp := MeshInstance3D.new()
+			var dot := SphereMesh.new()
+			dot.radius = 0.03
+			dot.height = 0.06
+			lamp.mesh = dot
+			lamp.position = Vector3(0.05, stick.height + 0.14, 0.0)
+			lamp.material_override = StandardMaterial3D.new()
+			node.add_child(lamp)
+			node.position = _on_ground(c["at"][0], c["at"][1])
+			node.rotation.y = -deg_to_rad(float(c["yaw"]))
+			add_child(node)
+			cam_nodes[id] = {"node": node, "lamp": lamp}
+		var red: StandardMaterial3D = cam_nodes[id]["lamp"].material_override
+		red.albedo_color = Color(0.9, 0.1, 0.1) if c["on"] else Color(0.25, 0.25, 0.25)
+		red.emission_enabled = c["on"]
+		red.emission = Color(1.0, 0.1, 0.1)
+		cam_nodes[id]["node"].visible = true
+	if film_path == "":
+		pose = null
+		if view == "monitor":
+			pose = definition["monitor"]
+		elif own.has(view):
+			pose = own[view]
+	if pose != null:  # do not look at the inside of the camera, or of her head
+		var id = pose.get("id")
+		if id != null and cam_nodes.has(id):
+			cam_nodes[id]["node"].visible = false
+		var eye := Vector2(pose["at"][0], pose["at"][1])
+		if eye.distance_to(Vector2(body_node.position.x, body_node.position.z)) < 0.7 and float(pose["height"]) < 3.0:
+			body_node.visible = false
+
+
 func _hud() -> void:
 	if world_state.is_empty():
 		hud.text = "世界不在線上（%s:%d），每 %d 秒重試" % [host, port, int(RETRY)]
@@ -590,6 +697,12 @@ func _hud() -> void:
 
 
 func _place_camera() -> void:
+	if pose != null:
+		var base := 0.0 if float(pose["height"]) > 10.0 else height(pose["at"][0], pose["at"][1])
+		camera.position = Vector3(pose["at"][0], base + float(pose["height"]), pose["at"][1])
+		camera.rotation = Vector3(deg_to_rad(float(pose["pitch"])), -deg_to_rad(float(pose["yaw"])), 0.0)
+		focus = camera.position
+		return
 	var target := Vector3.ZERO
 	if follow and body_node != null:
 		target = body_node.position + Vector3(0, 1.0, 0)

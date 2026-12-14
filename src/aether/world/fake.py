@@ -17,7 +17,7 @@ from typing import Callable
 from .protocol import MAX_LINE, MAX_WAIT, OPS, PROTOCOL, ROLES, ProtocolError, check_act, decode, encode
 from .rules import DAY, Rules, clock_text, load_definition
 
-SERVER = "fake-world/3"
+SERVER = "fake-world/4"
 
 
 class FakeWorld:
@@ -42,12 +42,16 @@ class FakeWorld:
                     state = None
                 else:
                     self.seq = int(state.get("seq", 0))
-        now = clock()
+        # Times the rules are given are whole milliseconds, so the log can say them exactly (M50).
+        now = int(clock() * 1000.0) / 1000.0
+        if state:
+            state["epoch"] = round(float(state["epoch"]) * 1000.0) / 1000.0
         self.rules = Rules(self.definition, now, state)
         away = now - float(state["saved"]) if state else None
         self.rules.tick(now)  # what grew or fell while the server was down is logged after "start"
         self._event("start", "the world server started" if state is None else
                     f"the world server came back; {away:.0f} s passed meanwhile", server=SERVER,
+                    epoch_ms=round(self.rules.epoch * 1000.0), version=int(self.definition["version"]),
                     away=None if away is None else round(away, 1))
         self.flush()
         self.save()
@@ -73,7 +77,7 @@ class FakeWorld:
         return event
 
     BODY = ("move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
-            "throw", "balance", "practise", "controller")
+            "throw", "balance", "practise", "controller", "camera")
 
     def flush(self) -> None:
         for e in self.rules.drain():
@@ -181,12 +185,15 @@ class FakeSession:
             request = check_act(m)
             with w.lock:
                 w.tick()
+                ms = int(w.clock() * 1000.0) + 1  # never before a tick that already happened
+                now = ms / 1000.0
                 try:
-                    result = w.rules.act(w.clock(), request)
+                    result = w.rules.act(now, request)
                 except ProtocolError as exc:
                     w._event("refused", "", "aether", action=request, error=exc.code)
                     raise
                 w.flush()
+                w._event("act", "", "record", action=request, now_ms=ms)  # all a replay needs (M50)
                 w.save()
             return {"result": result, "observation": self._observe()}
         # wait

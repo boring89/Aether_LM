@@ -105,12 +105,16 @@ class Rules:
             self.made = int(state["made"])
             self.grown = float(state["grown"])
             self.skills = copy.deepcopy(state["skills"])
+            self.cameras = copy.deepcopy(state["cameras"])
+            self.cams = int(state["cams"])
         else:
             self.epoch = float(now)
             self.start_world = float(definition.get("start_hour", 6)) * 3600.0
             self.objects = {}
             self.made = FIRST_MADE
             self.grown = self.start_world
+            self.cameras = {}
+            self.cams = 0
             self.skills = {name: {"params": B.defaults(spec), "tries": 0, "uses": 0, "best": None}
                            for name, spec in sorted(definition["skills"].items())}
             for o in definition["objects"]:
@@ -145,7 +149,7 @@ class Rules:
     def state(self) -> dict:
         return {"epoch": self.epoch, "start_world": self.start_world, "objects": copy.deepcopy(self.objects),
                 "body": copy.deepcopy(self.body), "made": self.made, "grown": self.grown,
-                "skills": copy.deepcopy(self.skills)}
+                "skills": copy.deepcopy(self.skills), "cameras": copy.deepcopy(self.cameras), "cams": self.cams}
 
     def emit(self, event: str, text: str = "", /, **data) -> None:
         self.out.append({"kind": event, "text": text, "data": data})
@@ -372,7 +376,7 @@ class Rules:
                                      "water": holding["water"]} if holding else None,
                          "skills": {name: {"tries": k["tries"], "best": k["best"]}
                                     for name, k in sorted(self.skills.items()) if k["tries"]}},
-                "sight": self.sight(now), "near": near, "places": places,
+                "sight": self.sight(now), "near": near, "places": places, "cameras": self.camera_list(),
                 "actions": self.actions(now), "recent": list(recent or [])[-10:]}
 
     def actions(self, now: float) -> list[dict]:
@@ -422,6 +426,7 @@ class Rules:
             d = self.distance(p["at"])
             if d > 1.5:
                 out.append({"action": "go_to", "target": p["id"], "says": f"walk to {p['name']} ({d:.0f} m)"})
+        out.extend(self._camera_actions())
         for o in far[:OFFER_FAR]:
             out.append({"action": "look_at", "target": o["id"], "says": f"look closely at {o['name']}"})
         return out
@@ -483,6 +488,7 @@ class Rules:
     def act(self, now: float, request: dict) -> dict:
         """One action; ``ProtocolError`` when it cannot be done. Answers ``{done, text, ...}``."""
         self._walk(now)
+        self.grow(now)  # plants are up to this very moment before anything is planted or watered
         action = request["action"]
         target, where = request.get("target"), request.get("where")
         b = self.body
@@ -521,6 +527,12 @@ class Rules:
             return self._practise(now, target, where)
         if action == "set":
             return self._set(target, request.get("params"))
+        if action == "camera_place":
+            return self._camera_place(now)
+        if action == "camera_switch":
+            return self._camera_switch(now, target)
+        if action == "camera_take":
+            return self._camera_take(now, target)
         raise ProtocolError("UNKNOWN_ACTION", action)
 
     def _break(self, now: float, held: dict, where) -> dict:
@@ -762,6 +774,73 @@ class Rules:
             params[name] = B.r4(B.clip(float(numbers[name]), float(spec[name][0]), float(spec[name][1])))
         self.emit("controller", f"you set the numbers of your {target} controller", skill=target, params=dict(params))
         return {"done": True, "text": f"you set the numbers of your {target} controller", "params": dict(params)}
+
+    # ------------------------------------------------------------------ cameras: hers, and the one monitor
+
+    def camera_list(self) -> list[dict]:
+        """The monitor first (the user's; always on; not hers to switch), then her own in the order made."""
+        m = self.d["monitor"]
+        out = [{"id": "monitor", "name": m["name"], "on": True, "yours": False}]
+        for cid in sorted(self.cameras, key=lambda c: self.cameras[c]["n"]):
+            c = self.cameras[cid]
+            out.append({"id": cid, "name": c["name"], "on": c["on"], "yours": True, "place": c["place"],
+                        "distance": round(self.distance(c["at"]), 1)})
+        return out
+
+    def _camera_actions(self) -> list[dict]:
+        b = self.body
+        out = []
+        if len(self.cameras) < int(self.d["cameras"]["max"]):
+            out.append({"action": "camera_place", "says": f"set up a camera here, looking {b['facing']}"})
+        for c in self.camera_list()[1:]:
+            label = f"{c['name']} (at {c['place']})"
+            out.append({"action": "camera_switch", "target": c["id"],
+                        "says": f"switch {label} {'off' if c['on'] else 'on'}"})
+            if c["distance"] <= float(self.d["reach"]):
+                out.append({"action": "camera_take", "target": c["id"], "says": f"take {c['name']} down"})
+        return out
+
+    def _camera_event(self, now: float, c: dict, change: str, text: str) -> None:
+        self.emit("camera", text, camera=c["id"], change=change, on=c["on"], at=[r2(c["at"][0]), r2(c["at"][1])],
+                  height=c["height"], yaw=c["yaw"], pitch=c["pitch"], world_seconds=r2(self.world_seconds(now)))
+
+    def _camera_place(self, now: float) -> dict:
+        b = self.body
+        spec = self.d["cameras"]
+        if len(self.cameras) >= int(spec["max"]):
+            raise ProtocolError("FULL", f"you have {int(spec['max'])} cameras out; take one down first")
+        self.cams += 1
+        c = {"id": f"cam-{self.cams}", "n": self.cams, "name": f"camera {self.cams}",
+             "at": [r2(b["at"][0]), r2(b["at"][1])], "height": float(spec["height"]),
+             "yaw": COMPASS.index(b["facing"]) * 45, "pitch": float(spec["pitch"]), "facing": b["facing"],
+             "place": self.place_of(b["at"])["name"], "on": True}
+        self.cameras[c["id"]] = c
+        text = f"{c['name']} at {c['place']}, looking {c['facing']}; it is on"
+        self._camera_event(now, c, "place", "you set up " + text)
+        return {"done": True, "text": "you set up " + text}
+
+    def _camera(self, target: str | None) -> dict:
+        if target == "monitor":
+            raise ProtocolError("NOT_ALLOWED", "the monitor is not yours to switch or move; it is always on")
+        if not target or target not in self.cameras:
+            raise ProtocolError("NO_TARGET", f"no such camera: {target or '?'}")
+        return self.cameras[target]
+
+    def _camera_switch(self, now: float, target: str | None) -> dict:
+        c = self._camera(target)
+        c["on"] = not c["on"]
+        word = "on" if c["on"] else "off"
+        self._camera_event(now, c, word, f"you switched {c['name']} {word}")
+        return {"done": True, "text": f"you switch {c['name']} {word}"}
+
+    def _camera_take(self, now: float, target: str | None) -> dict:
+        c = self._camera(target)
+        if self.distance(c["at"]) > float(self.d["reach"]):
+            raise ProtocolError("TOO_FAR", f"{c['name']} is out of reach")
+        c["on"] = False
+        del self.cameras[c["id"]]
+        self._camera_event(now, c, "take", f"you took {c['name']} down")
+        return {"done": True, "text": f"you take {c['name']} down"}
 
     def _object(self, oid: str | None) -> dict:
         if not oid or oid not in self.objects:

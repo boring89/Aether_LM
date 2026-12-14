@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 
-PROTOCOL = 3
+PROTOCOL = 4
 MAX_LINE = 16_384
 MAX_WAIT = 60.0
 DEFAULT_PORT = 7471
@@ -28,7 +28,7 @@ DEFAULT_PORT = 7471
 OPS = ("hello", "observe", "act", "wait", "state", "subscribe", "bye")
 ROLES = ("agent", "spectator")
 ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill", "water",
-           "throw", "balance", "practise", "set")
+           "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take")
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 # error codes, the same on both sides

@@ -4,16 +4,16 @@ extends RefCounted
 
 const Rules := preload("res://world.gd")
 
-const SERVER := "godot-world/3"
-const PROTOCOL := 3
+const SERVER := "godot-world/4"
+const PROTOCOL := 4
 const MAX_LINE := 16384
 const MAX_WAIT := 60.0
 const OPS := ["hello", "observe", "act", "wait", "state", "subscribe", "bye"]
 const ROLES := ["agent", "spectator"]
 const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill",
-	"water", "throw", "balance", "practise", "set"]
+	"water", "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take"]
 const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
-	"throw", "balance", "practise", "controller"]
+	"throw", "balance", "practise", "controller", "camera"]
 const SAVE_EVERY := 30.0
 const RECENT := 200
 
@@ -48,15 +48,20 @@ func _init(world_definition: Dictionary, dir: String) -> void:
 			state = null
 		else:
 			seq = int(state.get("seq", 0))
-	var t := now()
+	# Times the rules are given are whole milliseconds, so the log can say them exactly and a replay on
+	# another machine gets the same numbers (M50).
+	var t := int(now() * 1000.0) / 1000.0
+	if state != null:
+		state["epoch"] = roundi(float(state["epoch"]) * 1000.0) / 1000.0
 	rules = Rules.new(definition, t, state)
+	var origin := {"epoch_ms": roundi(rules.epoch * 1000.0), "version": int(definition["version"])}
 	rules.tick(t)  # what grew or fell while the server was down is logged after "start"
 	if state == null:
-		event("start", "the world server started", "world", {"server": SERVER, "away": null})
+		event("start", "the world server started", "world", {"server": SERVER, "away": null}.merged(origin))
 	else:
 		var away := t - float(state["saved"])
 		event("start", "the world server came back; %.0f s passed meanwhile" % away, "world",
-			{"server": SERVER, "away": snappedf(away, 0.1)})
+			{"server": SERVER, "away": snappedf(away, 0.1)}.merged(origin))
 	flush()
 	save()
 
@@ -277,11 +282,13 @@ func _handle(s: Dictionary, m: Dictionary):
 						or not (typeof(value) in [TYPE_INT, TYPE_FLOAT]) or is_nan(value) or absf(value) > 1e6:
 					return Rules.refuse("BAD_REQUEST", "params")
 				request["params"][key] = float(value)
-		var result: Dictionary = rules.act(now(), request)
+		var ms := int(now() * 1000.0) + 1  # never before a tick that already happened
+		var result: Dictionary = rules.act(ms / 1000.0, request)
 		if result.has("error"):
 			event("refused", "", "aether", {"action": request, "error": result["error"]})
 			return result
 		flush()
+		event("act", "", "record", {"action": request, "now_ms": ms})  # all a replay needs (M50)
 		save()
 		return {"result": result, "observation": rules.observe(now(), recent())}
 	# wait: answered from poll() when the body is idle again or the seconds are up

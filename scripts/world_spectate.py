@@ -4,6 +4,7 @@
     python scripts/world_spectate.py                      # the world on the G16, through its own key
     python scripts/world_spectate.py tcp:127.0.0.1:7471   # a world on this machine
     python scripts/world_spectate.py --view follow        # start behind her instead of over the meadow
+    python scripts/world_spectate.py --view monitor       # the user's monitor; --view cam-1: through her camera
     python scripts/world_spectate.py --shot out.png       # draw a few seconds, save a picture, quit
 
 It starts the gate (a loopback port that only lets a watcher watch, see aether/world/spectate.py) and the
@@ -34,7 +35,8 @@ def main() -> int:
     parser.add_argument("--known-hosts", default=str(Path.home() / ".ssh/aether-world.known_hosts"))
     parser.add_argument("--command", default="aether-world-relay")
     parser.add_argument("--godot", default=os.environ.get("AETHER_GODOT", str(GODOT)))
-    parser.add_argument("--view", choices=("overview", "follow"), default="overview")
+    parser.add_argument("--view", default="overview",
+                        help="overview, follow, monitor, or one of her cameras (cam-1, ...)")
     parser.add_argument("--shot", default="")
     parser.add_argument("--shot-after", default="5")
     args = parser.parse_args()

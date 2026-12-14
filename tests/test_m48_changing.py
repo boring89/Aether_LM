@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 import shutil
 import tempfile
 import unittest
@@ -216,11 +217,11 @@ class GrowingTest(unittest.TestCase):
         return self.w.rules.objects[pid]["plant"]["growth"]
 
     def test_it_grows_while_she_is_away_and_faster_when_wet(self):
-        pid = self.plant()
         r = self.w.rules
         r.spell_kind = lambda spell: "clear"  # no rain: only her water counts
+        pid = self.plant()
         self.b.close()
-        self.clock.now += 2 * WORLD_DAY
+        self.clock.now += 2 * WORLD_DAY + 1.0  # a moment over: she planted a millisecond after the world began
         self.w.tick()
         self.assertAlmostEqual(self.growth(pid), 0.5, places=2)  # two dry spring days at a quarter rate
         self.assertEqual(r.objects[pid]["name"], "an apple sprout")
@@ -285,7 +286,7 @@ class GrowingTest(unittest.TestCase):
     def test_an_old_state_is_set_aside(self):
         self.w.close()
         state = self.tmp / "state.json"
-        state.write_text(state.read_text().replace('"version": 3', '"version": 1'))
+        state.write_text(re.sub(r'"version": \d+', '"version": 1', state.read_text()))
         w2 = FakeWorld(data_dir=self.tmp, clock=self.clock, sleep=self.clock.sleep)
         self.assertIn("apple-1", w2.rules.objects)
         self.assertTrue((self.tmp / "state.old.json").exists())

@@ -32,6 +32,8 @@ var last_season = null
 var made := FIRST_MADE
 var grown := 0.0
 var skills: Dictionary = {}
+var cameras: Dictionary = {}
+var cams := 0
 
 
 func _init(definition: Dictionary, now: float, state = null) -> void:
@@ -44,6 +46,11 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 		made = int(state["made"])
 		grown = float(state["grown"])
 		skills = state["skills"].duplicate(true)
+		cameras = state["cameras"].duplicate(true)
+		cams = int(state["cams"])
+		for c in cameras.values():
+			c["n"] = int(c["n"])
+			c["yaw"] = int(c["yaw"])
 		for k in skills.values():
 			k["tries"] = int(k["tries"])
 			k["uses"] = int(k["uses"])
@@ -100,7 +107,8 @@ func _make(kind: String, at = null, into = null) -> Dictionary:
 
 func state() -> Dictionary:
 	return {"epoch": epoch, "start_world": start_world, "objects": objects.duplicate(true),
-		"body": body.duplicate(true), "made": made, "grown": grown, "skills": skills.duplicate(true)}
+		"body": body.duplicate(true), "made": made, "grown": grown, "skills": skills.duplicate(true),
+		"cameras": cameras.duplicate(true), "cams": cams}
 
 
 func emit(kind: String, text: String = "", data: Dictionary = {}) -> void:
@@ -433,7 +441,7 @@ func observe(now: float, recent: Array = []) -> Dictionary:
 	return {"time": time(now), "weather": weather(now),
 		"self": {"at": [r2(body["at"][0]), r2(body["at"][1])], "place": here["name"], "place_id": here["id"],
 			"facing": body["facing"], "doing": doing, "holding": holding, "skills": practised},
-		"sight": sight(now), "near": near, "places": known, "actions": actions(now),
+		"sight": sight(now), "near": near, "places": known, "cameras": camera_list(), "actions": actions(now),
 		"recent": recent.slice(maxi(0, recent.size() - 10))}
 
 
@@ -489,6 +497,7 @@ func actions(now: float) -> Array:
 		var dist := distance(p["at"])
 		if dist > 1.5:
 			menu.append({"action": "go_to", "target": p["id"], "says": "walk to %s (%.0f m)" % [p["name"], dist]})
+	menu.append_array(_camera_actions())
 	for o in far.slice(0, OFFER_FAR):
 		menu.append({"action": "look_at", "target": o["id"], "says": "look closely at %s" % o["name"]})
 	return menu
@@ -556,6 +565,7 @@ func _hand_actions(held: Dictionary, close: Array) -> Array:
 
 func act(now: float, request: Dictionary) -> Dictionary:
 	_walk(now)
+	grow(now)  # plants are up to this very moment before anything is planted or watered
 	var action: String = request["action"]
 	var target = request.get("target")
 	var place = request.get("where")
@@ -603,6 +613,12 @@ func act(now: float, request: Dictionary) -> Dictionary:
 		return _practise(now, target, place)
 	if action == "set":
 		return _set_controller(target, request.get("params"))
+	if action == "camera_place":
+		return _camera_place(now)
+	if action == "camera_switch":
+		return _camera_switch(now, target)
+	if action == "camera_take":
+		return _camera_take(now, target)
 	return refuse("UNKNOWN_ACTION", action)
 
 
@@ -902,6 +918,82 @@ func _set_controller(target, numbers) -> Dictionary:
 		params[name] = B.r4(B.clip(float(numbers[name]), float(spec[name][0]), float(spec[name][1])))
 	emit("controller", "you set the numbers of your %s controller" % target, {"skill": target, "params": params.duplicate()})
 	return {"done": true, "text": "you set the numbers of your %s controller" % target, "params": params.duplicate()}
+
+
+# ---------------------------------------------------------------------- cameras: hers, and the one monitor
+
+## The monitor first (the user's; always on; not hers to switch), then her own in the order made.
+func camera_list() -> Array:
+	var listed := [{"id": "monitor", "name": d["monitor"]["name"], "on": true, "yours": false}]
+	var own := cameras.values()
+	own.sort_custom(func(a, b): return a["n"] < b["n"])
+	for c in own:
+		listed.append({"id": c["id"], "name": c["name"], "on": c["on"], "yours": true, "place": c["place"],
+			"distance": r1(distance(c["at"]))})
+	return listed
+
+
+func _camera_actions() -> Array:
+	var menu := []
+	if cameras.size() < int(d["cameras"]["max"]):
+		menu.append({"action": "camera_place", "says": "set up a camera here, looking %s" % body["facing"]})
+	var listed := camera_list()
+	for c in listed.slice(1):
+		menu.append({"action": "camera_switch", "target": c["id"],
+			"says": "switch %s (at %s) %s" % [c["name"], c["place"], "off" if c["on"] else "on"]})
+		if c["distance"] <= float(d["reach"]):
+			menu.append({"action": "camera_take", "target": c["id"], "says": "take %s down" % c["name"]})
+	return menu
+
+
+func _camera_event(now: float, c: Dictionary, change: String, text: String) -> void:
+	emit("camera", text, {"camera": c["id"], "change": change, "on": c["on"], "at": [r2(c["at"][0]), r2(c["at"][1])],
+		"height": c["height"], "yaw": c["yaw"], "pitch": c["pitch"], "world_seconds": r2(world_seconds(now))})
+
+
+func _camera_place(now: float) -> Dictionary:
+	var spec: Dictionary = d["cameras"]
+	if cameras.size() >= int(spec["max"]):
+		return refuse("FULL", "you have %d cameras out; take one down first" % int(spec["max"]))
+	cams += 1
+	var c := {"id": "cam-%d" % cams, "n": cams, "name": "camera %d" % cams,
+		"at": [r2(body["at"][0]), r2(body["at"][1])], "height": float(spec["height"]),
+		"yaw": COMPASS.find(body["facing"]) * 45, "pitch": float(spec["pitch"]), "facing": body["facing"],
+		"place": place_of(body["at"])["name"], "on": true}
+	cameras[c["id"]] = c
+	var text := "%s at %s, looking %s; it is on" % [c["name"], c["place"], c["facing"]]
+	_camera_event(now, c, "place", "you set up " + text)
+	return {"done": true, "text": "you set up " + text}
+
+
+func _camera(target) -> Dictionary:
+	if target != null and target == "monitor":
+		return refuse("NOT_ALLOWED", "the monitor is not yours to switch or move; it is always on")
+	if target == null or not cameras.has(target):
+		return refuse("NO_TARGET", "no such camera: %s" % (str(target) if target != null else "?"))
+	return cameras[target]
+
+
+func _camera_switch(now: float, target) -> Dictionary:
+	var c := _camera(target)
+	if c.has("error"):
+		return c
+	c["on"] = not c["on"]
+	var word := "on" if c["on"] else "off"
+	_camera_event(now, c, word, "you switched %s %s" % [c["name"], word])
+	return {"done": true, "text": "you switch %s %s" % [c["name"], word]}
+
+
+func _camera_take(now: float, target) -> Dictionary:
+	var c := _camera(target)
+	if c.has("error"):
+		return c
+	if distance(c["at"]) > float(d["reach"]):
+		return refuse("TOO_FAR", "%s is out of reach" % c["name"])
+	c["on"] = false
+	cameras.erase(c["id"])
+	_camera_event(now, c, "take", "you took %s down" % c["name"])
+	return {"done": true, "text": "you take %s down" % c["name"]}
 
 
 func _missing(oid) -> Dictionary:

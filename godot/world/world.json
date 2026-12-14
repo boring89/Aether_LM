@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "name": "the meadow",
   "seed": 4517,
   "size": 64,
@@ -557,5 +557,20 @@
       "soft",
       "light"
     ]
+  },
+  "cameras": {
+    "max": 3,
+    "height": 1.5,
+    "pitch": -6
+  },
+  "monitor": {
+    "name": "the monitor",
+    "at": [
+      0,
+      34
+    ],
+    "height": 30,
+    "yaw": 0,
+    "pitch": -42
   }
 }

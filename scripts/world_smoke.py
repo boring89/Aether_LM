@@ -108,6 +108,22 @@ VISIT = [
     ("wait", 30),
     ("pick_up", "cup", None),               # what the hand can tell
     ("look_around", None, None),
+    # M50: her cameras and the monitor.
+    ("camera_switch", "monitor", None),     # refused: not hers
+    ("camera_take", "monitor", None),       # refused: not hers
+    ("camera_place", None, None),
+    ("camera_switch", "cam-1", None),       # off
+    ("camera_switch", "cam-1", None),       # on
+    ("camera_switch", "cam-7", None),       # refused: no such camera
+    ("go_to", "oak", None),
+    ("wait", 30),
+    ("camera_take", "cam-1", None),         # refused: too far
+    ("camera_place", None, None),
+    ("camera_place", None, None),
+    ("camera_place", None, None),           # refused: three are out
+    ("camera_take", "cam-2", None),
+    ("camera_switch", "cam-1", None),       # off, from far away
+    ("look_around", None, None),
 ]
 
 
@@ -121,7 +137,7 @@ def summary(observation: dict, loose: bool = False) -> dict:
             "menu": [a["says"] for a in observation["actions"]],
             "weather": observation["weather"]["kind"], "phase": observation["time"]["phase"],
             "season": (observation["time"]["season"], observation["time"]["season_day"]),
-            "skills": me.get("skills")}
+            "skills": me.get("skills"), "cameras": observation.get("cameras")}
 
 
 def visit(bridge: WorldBridge, show: bool = False) -> list:
@@ -163,7 +179,7 @@ def visit(bridge: WorldBridge, show: bool = False) -> list:
     steps.append(("state", {k: (v["name"], v["in"], v["held"], v["water"], v["at"] and [round(c, 1) for c in v["at"]],
                                 (v["plant"] or {}).get("species"))
                             for k, v in state["state"]["objects"].items()}, state["state"]["made"],
-                  state["state"]["skills"]))
+                  state["state"]["skills"], state["state"]["cameras"]))
     if show:
         last = bridge.observe()
         print(f"\n{render.describe(last)}\n\nevents so far: {state['seq']}")
