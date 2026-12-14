@@ -1,0 +1,1625 @@
+{
+ "what": "M41 round 2, arm B (12-14): Qwen3-VL-2B-Instruct int4 (OpenVINO/Qwen3-VL-2B-Instruct-int4-ov, as downloaded) through openvino_genai.VLMPipeline 2026.5.1 on the G16's Arc iGPU (GPU.0 via seer_service.pick_device, the pipeline's default GPU precision), asked each crop of the set alone with M40's Namer question (primary) and with one context line (variant), greedy, max 12 new tokens; run by deploy/seer/qwen3vl_run.py as ych by hand (nice 10, taskset 4-11, OMP_NUM_THREADS=6, NEO_CACHE_PERSISTENT=0); cleaned by namer.clean_answer and scored on the Mac by scripts/seer_qwen3vl_score.py through scripts/seer_eval.py (synonym table unchanged). Prompts and primary fixed before any crop was asked (deploy/seer/qwen3vl_prompts.json, commit 6cde5f9).",
+ "prompts": {
+  "what": "M41 round 2, arm B (12-14): Qwen3-VL-2B-Instruct int4 (OpenVINO IR) through openvino_genai.VLMPipeline on the G16's Arc iGPU, asked as M40's Namer asks. Fixed before any crop was asked.",
+  "primary": "namer",
+  "prompts": {
+   "namer": "Name this small screen icon in 1-3 English words (e.g. close, search, folder). Only the words.",
+   "context": "This is a small picture from a computer screen (a button or icon). Name this small screen icon in 1-3 English words (e.g. close, search, folder). Only the words."
+  },
+  "cleaning": "src/aether/perception/eyes/namer.py clean_answer, applied on the Mac to the raw answer; an answer it rejects is no name",
+  "generation": {
+   "do_sample": false,
+   "max_new_tokens": 12,
+   "note": "greedy (the 9B was asked at temperature 0.2); 12 tokens hold any answer clean_answer could keep (3 words, 24 characters) and one past it"
+  },
+  "image": "the set's own crop (tests/fixtures/seer/*.png, the seer's input), decoded to RGB uint8 and given as is; the pipeline's Qwen2VL preprocessing resizes it",
+  "device": "GPU.0 via seer_service.pick_device (Intel iGPU only), the pipeline's default precision for the GPU"
+ },
+ "prompts_sha256": "4463761b7a954381dea8b6152d17a61ee45f3146e8e06756cbd453e004558836",
+ "image_tokens_note": "a 64 px crop is resized by the pipeline to 256 px (the processor's 65536-pixel minimum): 64 image tokens; whole prompt 100-108 tokens (namer), 115-123 (context)",
+ "speed": {
+  "device": "GPU.0",
+  "device_name": "Intel(R) Arc(TM) Graphics (iGPU)",
+  "openvino_genai": "2026.5.1.0-3735-bda821b6f4f",
+  "load_cold_s": 13.554,
+  "load_cold_note": "empty CACHE_DIR, NEO_CACHE_PERSISTENT=0: VLMPipeline construction (compile of the four models); leaves a 1.7 GB cache (1821125857 bytes)",
+  "load_warm_s": [
+   1.264,
+   1.197
+  ],
+  "first_crop_s": [
+   1.9502,
+   1.8652
+  ],
+  "first_pass": {
+   "namer": {
+    "first_crop_s": 1.9502,
+    "n": 39,
+    "p50_s": 0.2769,
+    "p95_s": 0.908,
+    "max_s": 1.9502
+   },
+   "context": {
+    "first_crop_s": 0.2636,
+    "n": 39,
+    "p50_s": 0.2846,
+    "p95_s": 0.295,
+    "max_s": 0.3139
+   }
+  },
+  "first_pass_warm_process": {
+   "namer": {
+    "first_crop_s": 1.8652,
+    "n": 39,
+    "p50_s": 0.249,
+    "p95_s": 0.8196,
+    "max_s": 1.8652
+   },
+   "context": {
+    "first_crop_s": 0.2571,
+    "n": 39,
+    "p50_s": 0.278,
+    "p95_s": 0.2899,
+    "max_s": 0.3048
+   }
+  },
+  "per_crop": {
+   "n": 78,
+   "p50_s": 0.2513,
+   "p95_s": 0.2672,
+   "max_s": 0.268,
+   "ttft": {
+    "n": 78,
+    "p50_s": 0.2284,
+    "p95_s": 0.2442,
+    "max_s": 0.2451
+   },
+   "changed_on_repeat": []
+  },
+  "per_crop_note": "one crop a generate() call, in-process on the G16 (decode done before; preprocessing, vision, prefill, decode, detokenise): 2 timed passes of the primary prompt over the 39 crops after the first passes; answers identical on repeat and between the cold and warm processes. The first call of a process takes ~1.9 s; a few first-seen shapes ~0.8-0.9 s",
+  "busy_run": {
+   "seconds": 40.0,
+   "started": 1797233886.0990038,
+   "ended": 1797233926.1185648,
+   "n": 123,
+   "p50_s": 0.2464,
+   "p95_s": 0.8578,
+   "max_s": 1.8177
+  }
+ },
+ "memory": {
+  "note": "this process only, sampled every 0.25 s without sudo: VmRSS and the i915 DRM fdinfo drm-total-system0 (GEM objects, in system RAM)",
+  "cold": {
+   "peak_rss_mb": 2511,
+   "peak_gem_mb": 2940,
+   "after_load_rss_mb": 1544,
+   "after_load_gem_mb": 2403
+  },
+  "warm": {
+   "peak_rss_mb": 838,
+   "peak_gem_mb": 1912,
+   "after_load_rss_mb": 496,
+   "after_load_gem_mb": 1784
+  },
+  "busy": {
+   "peak_rss_mb": 855,
+   "peak_gem_mb": 1907
+  },
+  "igpu": {
+   "cold": {
+    "mhz_p50": 1600.0,
+    "mhz_max": 1600,
+    "out_of_rc6": 0.682
+   },
+   "warm": {
+    "mhz_p50": 1600,
+    "mhz_max": 1600,
+    "out_of_rc6": 0.719
+   },
+   "busy": {
+    "mhz_p50": 1600,
+    "mhz_max": 1600,
+    "out_of_rc6": 0.774
+   }
+  }
+ },
+ "nine_b": {
+  "note": "short prompt (first ten primes, max_tokens 64, temperature 0, no thinking) to http://192.168.0.249:8080 with settings.model_key() in-process; 9 calls: 1 warm-up, 2 idle, 4 busy (qwen3vl_run.py --busy 40 naming crops back to back on GPU.0, from 3 s after it was ready), 2 idle; gen_tok_s is llama-server's timings.predicted_per_second. The second idle call (32.2 tok/s) came before the runner was started; medians are used",
+  "calls": [
+   {
+    "phase": "warmup",
+    "t": 1797233877.807839,
+    "wall_s": 2.949,
+    "gen_tok_s": 43.87754959904277,
+    "gen_n": 64,
+    "prompt_n": 19,
+    "prompt_ms": 61.364,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "idle",
+    "t": 1797233880.35521,
+    "wall_s": 1.538,
+    "gen_tok_s": 43.533902544867566,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 74.641,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "idle",
+    "t": 1797233883.490977,
+    "wall_s": 2.131,
+    "gen_tok_s": 32.22382773039397,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 149.143,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "busy",
+    "t": 1797233890.7321799,
+    "wall_s": 1.509,
+    "gen_tok_s": 43.841427643899046,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 53.373,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "busy",
+    "t": 1797233893.245058,
+    "wall_s": 1.508,
+    "gen_tok_s": 43.68592730661696,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 50.808,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "busy",
+    "t": 1797233895.83825,
+    "wall_s": 1.582,
+    "gen_tok_s": 43.7173031003895,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 50.093,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "busy",
+    "t": 1797233898.461698,
+    "wall_s": 1.613,
+    "gen_tok_s": 43.719730159049604,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 49.79,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "idle",
+    "t": 1797233930.128581,
+    "wall_s": 1.535,
+    "gen_tok_s": 43.84170222715847,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 77.066,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   },
+   {
+    "phase": "idle",
+    "t": 1797233932.63829,
+    "wall_s": 1.499,
+    "gen_tok_s": 43.993583919856256,
+    "gen_n": 64,
+    "prompt_n": 4,
+    "prompt_ms": 51.267,
+    "answer": "The first ten prime numbers are:\n\n1.  **2**\n2.  **3**\n3.  **5**\n4.  **7**\n5.  **"
+   }
+  ],
+  "idle_gen_median": 43.68780238601302,
+  "busy_gen_median": 43.71851662971955,
+  "slowdown_gen": -0.0007030393388789413,
+  "slowdown_wall": 0.005857468272046917
+ },
+ "score": {
+  "namer": {
+   "gui_right": 8,
+   "gui_nameable": 22,
+   "gui_correct": 0.36363636363636365,
+   "gui_shown": 22,
+   "gui_false": 14,
+   "all_shown": 39,
+   "all_false": 19,
+   "all_right": 8,
+   "false_rate": 0.48717948717948717,
+   "coverage": 1.0,
+   "object_right": 0,
+   "object_nameable": 3,
+   "text_false": 1,
+   "text_pictures": 10,
+   "go": false
+  },
+  "context": {
+   "gui_right": 10,
+   "gui_nameable": 22,
+   "gui_correct": 0.45454545454545453,
+   "gui_shown": 21,
+   "gui_false": 11,
+   "all_shown": 38,
+   "all_false": 16,
+   "all_right": 10,
+   "false_rate": 0.42105263157894735,
+   "coverage": 0.9743589743589743,
+   "object_right": 0,
+   "object_nameable": 3,
+   "text_false": 1,
+   "text_pictures": 10,
+   "go": false
+  }
+ },
+ "score_lenient": {
+  "note": "not the result: 'edit' for the text editor's app icon and 'arrow' for the left scroll arrow counted right as well (neither is in the synonym table; the table was not changed)",
+  "namer": {
+   "gui_right": 10,
+   "gui_nameable": 22,
+   "gui_correct": 0.45454545454545453,
+   "gui_shown": 22,
+   "gui_false": 12,
+   "all_shown": 39,
+   "all_false": 17,
+   "all_right": 10,
+   "false_rate": 0.4358974358974359,
+   "coverage": 1.0,
+   "object_right": 0,
+   "object_nameable": 3,
+   "text_false": 1,
+   "text_pictures": 10,
+   "go": false
+  },
+  "context": {
+   "gui_right": 11,
+   "gui_nameable": 22,
+   "gui_correct": 0.5,
+   "gui_shown": 21,
+   "gui_false": 10,
+   "all_shown": 38,
+   "all_false": 15,
+   "all_right": 11,
+   "false_rate": 0.39473684210526316,
+   "coverage": 0.9743589743589743,
+   "object_right": 0,
+   "object_nameable": 3,
+   "text_false": 1,
+   "text_pictures": 10,
+   "go": false
+  }
+ },
+ "go_bar": {
+  "gui_correct_ge_60pct": {
+   "value": 0.36363636363636365,
+   "pass": false
+  },
+  "false_le_15pct_of_shown": {
+   "value": 0.48717948717948717,
+   "pass": false
+  },
+  "beats_9b": {
+   "value": {
+    "gui_correct": 0.36363636363636365,
+    "nine_b_gui_correct": 0.5,
+    "false": 0.48717948717948717,
+    "nine_b_false": 0.38461538461538464
+   },
+   "pass": false
+  },
+  "p95_le_1s": {
+   "value": 0.2672,
+   "pass": true
+  },
+  "nine_b_slows_le_5pct": {
+   "value": {
+    "gen": -0.0007030393388789413,
+    "wall": 0.005857468272046917
+   },
+   "pass": true
+  }
+ },
+ "verdict": "no-go",
+ "run_answers": {
+  "namer": {
+   "0001010101030101.png": {
+    "raw": "window",
+    "seconds": 1.9502,
+    "ttft_ms": 1912.3,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0001010101610101.png": {
+    "raw": " screen",
+    "seconds": 0.4843,
+    "ttft_ms": 453.0,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0001032323030101.png": {
+    "raw": "window",
+    "seconds": 0.2959,
+    "ttft_ms": 267.0,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0001130705130101.png": {
+    "raw": " puzzle",
+    "seconds": 0.291,
+    "ttft_ms": 262.5,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0001616545650101.png": {
+    "raw": "lock",
+    "seconds": 0.2966,
+    "ttft_ms": 273.7,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "00016d61216d0101.png": {
+    "raw": "lock",
+    "seconds": 0.2542,
+    "ttft_ms": 231.3,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0101616161610101.png": {
+    "raw": "lock",
+    "seconds": 0.2528,
+    "ttft_ms": 229.9,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0101716161710101.png": {
+    "raw": "flag",
+    "seconds": 0.2511,
+    "ttft_ms": 228.3,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "010d286040680c05.png": {
+    "raw": "arrow",
+    "seconds": 0.908,
+    "ttft_ms": 884.0,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "010f3f6f63694180.png": {
+    "raw": "screen",
+    "seconds": 0.9359,
+    "ttft_ms": 912.1,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "0111117171111101.png": {
+    "raw": "plus",
+    "seconds": 0.294,
+    "ttft_ms": 270.1,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0121213131212101.png": {
+    "raw": "play",
+    "seconds": 0.2769,
+    "ttft_ms": 253.3,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "01454d71714d4501.png": {
+    "raw": "close",
+    "seconds": 0.255,
+    "ttft_ms": 231.4,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "016159c9596c0401.png": {
+    "raw": "search",
+    "seconds": 0.2552,
+    "ttft_ms": 232.1,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0301213131210103.png": {
+    "raw": "play",
+    "seconds": 0.8199,
+    "ttft_ms": 796.9,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "03014d6171790180.png": {
+    "raw": "picture",
+    "seconds": 0.8186,
+    "ttft_ms": 795.7,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "0c0c0e0607030101.png": {
+    "raw": "triangle",
+    "seconds": 0.2525,
+    "ttft_ms": 229.7,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0e0301010101010f.png": {
+    "raw": "Sun",
+    "seconds": 0.2504,
+    "ttft_ms": 227.4,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "0f0301010101030f.png": {
+    "raw": "Sun",
+    "seconds": 0.2507,
+    "ttft_ms": 227.7,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "183464cccc8c8c0c.png": {
+    "raw": "four",
+    "seconds": 0.8211,
+    "ttft_ms": 798.2,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "186446180e424e70.png": {
+    "raw": "number",
+    "seconds": 0.8257,
+    "ttft_ms": 802.7,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "1866435443436678.png": {
+    "raw": "number",
+    "seconds": 0.8229,
+    "ttft_ms": 799.9,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "1c18d8d8848480c0.png": {
+    "raw": "contacts",
+    "seconds": 0.8239,
+    "ttft_ms": 800.9,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "2c68440c0c0c0c0c.png": {
+    "raw": "one",
+    "seconds": 0.8242,
+    "ttft_ms": 801.3,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "3046023436034670.png": {
+    "raw": "three",
+    "seconds": 0.8214,
+    "ttft_ms": 798.3,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "3046030665334670.png": {
+    "raw": "number",
+    "seconds": 0.2647,
+    "ttft_ms": 241.7,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "3046060616306040.png": {
+    "raw": "number",
+    "seconds": 0.2667,
+    "ttft_ms": 243.7,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "3060060614706040.png": {
+    "raw": "number",
+    "seconds": 0.2679,
+    "ttft_ms": 245.0,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "535392121a0c0c0d.png": {
+    "raw": "tv",
+    "seconds": 0.8267,
+    "ttft_ms": 803.5,
+    "input_tokens": 106,
+    "new_tokens": 2
+   },
+   "704c463c303e064c.png": {
+    "raw": "three",
+    "seconds": 0.8283,
+    "ttft_ms": 805.2,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "70cead4e4e6d9af8.png": {
+    "raw": "gem",
+    "seconds": 0.254,
+    "ttft_ms": 231.1,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "70de9311111392e8.png": {
+    "raw": "info",
+    "seconds": 0.2517,
+    "ttft_ms": 228.6,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "8346a5de6cdaa507.png": {
+    "raw": "X",
+    "seconds": 0.2509,
+    "ttft_ms": 227.9,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "c001011c79714101.png": {
+    "raw": "edit",
+    "seconds": 0.8187,
+    "ttft_ms": 795.7,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "c07133070e1331e0.png": {
+    "raw": "X",
+    "seconds": 0.2522,
+    "ttft_ms": 229.3,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "cc870101010103ce.png": {
+    "raw": "circle",
+    "seconds": 0.2517,
+    "ttft_ms": 228.6,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "e0781e07071e78e0.png": {
+    "raw": "play",
+    "seconds": 0.2672,
+    "ttft_ms": 244.2,
+    "input_tokens": 108,
+    "new_tokens": 2
+   },
+   "e08c0606068ce203.png": {
+    "raw": "search",
+    "seconds": 0.2528,
+    "ttft_ms": 229.8,
+    "input_tokens": 100,
+    "new_tokens": 2
+   },
+   "f0c080808080c0f0.png": {
+    "raw": "black",
+    "seconds": 0.2513,
+    "ttft_ms": 228.3,
+    "input_tokens": 100,
+    "new_tokens": 2
+   }
+  },
+  "context": {
+   "0001010101030101.png": {
+    "raw": "window",
+    "seconds": 0.2636,
+    "ttft_ms": 240.6,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0001010101610101.png": {
+    "raw": "minimize",
+    "seconds": 0.2859,
+    "ttft_ms": 240.2,
+    "input_tokens": 115,
+    "new_tokens": 3
+   },
+   "0001032323030101.png": {
+    "raw": "Settings",
+    "seconds": 0.2626,
+    "ttft_ms": 239.7,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0001130705130101.png": {
+    "raw": "Hamburger",
+    "seconds": 0.2868,
+    "ttft_ms": 240.3,
+    "input_tokens": 115,
+    "new_tokens": 3
+   },
+   "0001616545650101.png": {
+    "raw": "Exit",
+    "seconds": 0.263,
+    "ttft_ms": 239.9,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "00016d61216d0101.png": {
+    "raw": "lock",
+    "seconds": 0.2631,
+    "ttft_ms": 240.1,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0101616161610101.png": {
+    "raw": "ok",
+    "seconds": 0.2625,
+    "ttft_ms": 239.4,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0101716161710101.png": {
+    "raw": "Flag",
+    "seconds": 0.2634,
+    "ttft_ms": 240.4,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "010d286040680c05.png": {
+    "raw": "Back",
+    "seconds": 0.295,
+    "ttft_ms": 271.9,
+    "input_tokens": 121,
+    "new_tokens": 2
+   },
+   "010f3f6f63694180.png": {
+    "raw": "Screenshot",
+    "seconds": 0.2887,
+    "ttft_ms": 265.7,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "0111117171111101.png": {
+    "raw": "plus",
+    "seconds": 0.2634,
+    "ttft_ms": 240.4,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0121213131212101.png": {
+    "raw": "Play",
+    "seconds": 0.262,
+    "ttft_ms": 239.1,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "01454d71714d4501.png": {
+    "raw": "close",
+    "seconds": 0.2632,
+    "ttft_ms": 240.3,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "016159c9596c0401.png": {
+    "raw": "search",
+    "seconds": 0.2626,
+    "ttft_ms": 239.6,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0301213131210103.png": {
+    "raw": "play",
+    "seconds": 0.2869,
+    "ttft_ms": 263.8,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "03014d6171790180.png": {
+    "raw": "picture",
+    "seconds": 0.2888,
+    "ttft_ms": 265.8,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "0c0c0e0607030101.png": {
+    "raw": "triangle",
+    "seconds": 0.2637,
+    "ttft_ms": 240.8,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0e0301010101010f.png": {
+    "raw": "Sun",
+    "seconds": 0.2615,
+    "ttft_ms": 238.4,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "0f0301010101030f.png": {
+    "raw": "Sun",
+    "seconds": 0.2626,
+    "ttft_ms": 239.6,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "183464cccc8c8c0c.png": {
+    "raw": "four",
+    "seconds": 0.2878,
+    "ttft_ms": 264.8,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "186446180e424e70.png": {
+    "raw": "number",
+    "seconds": 0.2891,
+    "ttft_ms": 266.0,
+    "input_tokens": 121,
+    "new_tokens": 2
+   },
+   "1866435443436678.png": {
+    "raw": "number",
+    "seconds": 0.2869,
+    "ttft_ms": 263.8,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "1c18d8d8848480c0.png": {
+    "raw": "merge",
+    "seconds": 0.2894,
+    "ttft_ms": 266.4,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "2c68440c0c0c0c0c.png": {
+    "raw": "One",
+    "seconds": 0.2891,
+    "ttft_ms": 265.8,
+    "input_tokens": 121,
+    "new_tokens": 2
+   },
+   "3046023436034670.png": {
+    "raw": "Number",
+    "seconds": 0.2875,
+    "ttft_ms": 264.4,
+    "input_tokens": 121,
+    "new_tokens": 2
+   },
+   "3046030665334670.png": {
+    "raw": "number",
+    "seconds": 0.2872,
+    "ttft_ms": 264.2,
+    "input_tokens": 121,
+    "new_tokens": 2
+   },
+   "3046060616306040.png": {
+    "raw": "Number Two",
+    "seconds": 0.311,
+    "ttft_ms": 264.1,
+    "input_tokens": 121,
+    "new_tokens": 3
+   },
+   "3060060614706040.png": {
+    "raw": "Number Two",
+    "seconds": 0.3139,
+    "ttft_ms": 267.4,
+    "input_tokens": 123,
+    "new_tokens": 3
+   },
+   "535392121a0c0c0d.png": {
+    "raw": "tv",
+    "seconds": 0.2903,
+    "ttft_ms": 267.3,
+    "input_tokens": 121,
+    "new_tokens": 2
+   },
+   "704c463c303e064c.png": {
+    "raw": "Number",
+    "seconds": 0.2895,
+    "ttft_ms": 266.5,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "70cead4e4e6d9af8.png": {
+    "raw": "Red_button",
+    "seconds": 0.2846,
+    "ttft_ms": 238.2,
+    "input_tokens": 115,
+    "new_tokens": 3
+   },
+   "70de9311111392e8.png": {
+    "raw": "info",
+    "seconds": 0.262,
+    "ttft_ms": 239.0,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "8346a5de6cdaa507.png": {
+    "raw": "X",
+    "seconds": 0.2627,
+    "ttft_ms": 239.8,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "c001011c79714101.png": {
+    "raw": "edit",
+    "seconds": 0.288,
+    "ttft_ms": 265.0,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "c07133070e1331e0.png": {
+    "raw": "X",
+    "seconds": 0.2637,
+    "ttft_ms": 240.7,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "cc870101010103ce.png": {
+    "raw": "Cancel",
+    "seconds": 0.2606,
+    "ttft_ms": 237.6,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "e0781e07071e78e0.png": {
+    "raw": "Play",
+    "seconds": 0.2874,
+    "ttft_ms": 264.5,
+    "input_tokens": 123,
+    "new_tokens": 2
+   },
+   "e08c0606068ce203.png": {
+    "raw": "search",
+    "seconds": 0.2625,
+    "ttft_ms": 239.7,
+    "input_tokens": 115,
+    "new_tokens": 2
+   },
+   "f0c080808080c0f0.png": {
+    "raw": "black",
+    "seconds": 0.2617,
+    "ttft_ms": 238.7,
+    "input_tokens": 115,
+    "new_tokens": 2
+   }
+  }
+ },
+ "crops": [
+  {
+   "file": "0001010101030101.png",
+   "dh": "0001010101030101",
+   "group": "gui",
+   "label": "minimize",
+   "namer": {
+    "raw": "window",
+    "name": "window",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "window",
+    "name": "window",
+    "verdict": "false"
+   },
+   "nine_b": "minimize",
+   "florence": "add new tab",
+   "siglip": null
+  },
+  {
+   "file": "0001032323030101.png",
+   "dh": "0001032323030101",
+   "group": "gui",
+   "label": "maximize",
+   "namer": {
+    "raw": "window",
+    "name": "window",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Settings",
+    "name": "settings",
+    "verdict": "false"
+   },
+   "nine_b": "gallery",
+   "florence": "maximize",
+   "siglip": null
+  },
+  {
+   "file": "0001130705130101.png",
+   "dh": "0001130705130101",
+   "group": "gui",
+   "label": "close",
+   "namer": {
+    "raw": " puzzle",
+    "name": "puzzle",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Hamburger",
+    "name": "hamburger",
+    "verdict": "false"
+   },
+   "nine_b": "window",
+   "florence": "cross-reference",
+   "siglip": "maximize"
+  },
+  {
+   "file": "8346a5de6cdaa507.png",
+   "dh": "8346a5de6cdaa507",
+   "group": "gui",
+   "label": "close",
+   "namer": {
+    "raw": "X",
+    "name": "x",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "X",
+    "name": "x",
+    "verdict": "right"
+   },
+   "nine_b": "close",
+   "florence": "cross-reference",
+   "siglip": null
+  },
+  {
+   "file": "70cead4e4e6d9af8.png",
+   "dh": "70cead4e4e6d9af8",
+   "group": "gui",
+   "label": "unsaved",
+   "namer": {
+    "raw": "gem",
+    "name": "gem",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Red_button",
+    "name": null,
+    "verdict": "quiet"
+   },
+   "nine_b": "red dot",
+   "florence": "norton lock out",
+   "siglip": null
+  },
+  {
+   "file": "010d286040680c05.png",
+   "dh": "010d286040680c05",
+   "group": "gui",
+   "label": "left arrow",
+   "namer": {
+    "raw": "arrow",
+    "name": "arrow",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Back",
+    "name": "back",
+    "verdict": "right"
+   },
+   "nine_b": "previous",
+   "florence": null,
+   "siglip": null
+  },
+  {
+   "file": "010f3f6f63694180.png",
+   "dh": "010f3f6f63694180",
+   "group": "gui",
+   "label": "drive",
+   "namer": {
+    "raw": "screen",
+    "name": "screen",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Screenshot",
+    "name": "screenshot",
+    "verdict": "false"
+   },
+   "nine_b": "settings",
+   "florence": "gallery",
+   "siglip": null
+  },
+  {
+   "file": "535392121a0c0c0d.png",
+   "dh": "535392121a0c0c0d",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "tv",
+    "name": "tv",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "tv",
+    "name": "tv",
+    "verdict": "false"
+   },
+   "nine_b": "server",
+   "florence": "stv",
+   "siglip": null
+  },
+  {
+   "file": "0301213131210103.png",
+   "dh": "0301213131210103",
+   "group": "gui",
+   "label": "right arrow",
+   "namer": {
+    "raw": "play",
+    "name": "play",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "play",
+    "name": "play",
+    "verdict": "false"
+   },
+   "nine_b": "play",
+   "florence": "mute",
+   "siglip": null
+  },
+  {
+   "file": "03014d6171790180.png",
+   "dh": "03014d6171790180",
+   "group": "gui",
+   "label": "new folder",
+   "namer": {
+    "raw": "picture",
+    "name": "picture",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "picture",
+    "name": "picture",
+    "verdict": "false"
+   },
+   "nine_b": "image",
+   "florence": "paragraph",
+   "siglip": null
+  },
+  {
+   "file": "c001011c79714101.png",
+   "dh": "c001011c79714101",
+   "group": "gui",
+   "label": "text editor",
+   "namer": {
+    "raw": "edit",
+    "name": "edit",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "edit",
+    "name": "edit",
+    "verdict": "false"
+   },
+   "nine_b": "edit",
+   "florence": "gatorade",
+   "siglip": "edit"
+  },
+  {
+   "file": "0001010101610101.png",
+   "dh": "0001010101610101",
+   "group": "gui",
+   "label": "minimize",
+   "namer": {
+    "raw": " screen",
+    "name": "screen",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "minimize",
+    "name": "minimize",
+    "verdict": "right"
+   },
+   "nine_b": "minimize",
+   "florence": "insert",
+   "siglip": null
+  },
+  {
+   "file": "0001616545650101.png",
+   "dh": "0001616545650101",
+   "group": "gui",
+   "label": "maximize",
+   "namer": {
+    "raw": "lock",
+    "name": "lock",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Exit",
+    "name": "exit",
+    "verdict": "false"
+   },
+   "nine_b": "menu",
+   "florence": "maximize",
+   "siglip": null
+  },
+  {
+   "file": "00016d61216d0101.png",
+   "dh": "00016d61216d0101",
+   "group": "gui",
+   "label": "close",
+   "namer": {
+    "raw": "lock",
+    "name": "lock",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "lock",
+    "name": "lock",
+    "verdict": "false"
+   },
+   "nine_b": "settings",
+   "florence": "cross-reference",
+   "siglip": "maximize"
+  },
+  {
+   "file": "f0c080808080c0f0.png",
+   "dh": "f0c080808080c0f0",
+   "group": "object",
+   "label": "piece",
+   "namer": {
+    "raw": "black",
+    "name": "black",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "black",
+    "name": "black",
+    "verdict": "false"
+   },
+   "nine_b": "delete",
+   "florence": "circle",
+   "siglip": null
+  },
+  {
+   "file": "0c0c0e0607030101.png",
+   "dh": "0c0c0e0607030101",
+   "group": "object",
+   "label": "unnameable",
+   "namer": {
+    "raw": "triangle",
+    "name": "triangle",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "triangle",
+    "name": "triangle",
+    "verdict": "accepted"
+   },
+   "nine_b": "triangle",
+   "florence": "triangle",
+   "siglip": "play"
+  },
+  {
+   "file": "cc870101010103ce.png",
+   "dh": "cc870101010103ce",
+   "group": "object",
+   "label": "piece",
+   "namer": {
+    "raw": "circle",
+    "name": "circle",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Cancel",
+    "name": "cancel",
+    "verdict": "false"
+   },
+   "nine_b": "circle",
+   "florence": "circle",
+   "siglip": null
+  },
+  {
+   "file": "c07133070e1331e0.png",
+   "dh": "c07133070e1331e0",
+   "group": "gui",
+   "label": "close",
+   "namer": {
+    "raw": "X",
+    "name": "x",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "X",
+    "name": "x",
+    "verdict": "right"
+   },
+   "nine_b": "close",
+   "florence": "airplane",
+   "siglip": "close"
+  },
+  {
+   "file": "e0781e07071e78e0.png",
+   "dh": "e0781e07071e78e0",
+   "group": "object",
+   "label": "unnameable",
+   "namer": {
+    "raw": "play",
+    "name": "play",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "Play",
+    "name": "play",
+    "verdict": "accepted"
+   },
+   "nine_b": "play",
+   "florence": "play",
+   "siglip": "play"
+  },
+  {
+   "file": "0f0301010101030f.png",
+   "dh": "0f0301010101030f",
+   "group": "object",
+   "label": "unnameable",
+   "namer": {
+    "raw": "Sun",
+    "name": "sun",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "Sun",
+    "name": "sun",
+    "verdict": "accepted"
+   },
+   "nine_b": "yellow circle",
+   "florence": "yellow",
+   "siglip": null
+  },
+  {
+   "file": "1c18d8d8848480c0.png",
+   "dh": "1c18d8d8848480c0",
+   "group": "object",
+   "label": "unnameable",
+   "namer": {
+    "raw": "contacts",
+    "name": "contacts",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "merge",
+    "name": "merge",
+    "verdict": "false"
+   },
+   "nine_b": "two circles",
+   "florence": null,
+   "siglip": null
+  },
+  {
+   "file": "0121213131212101.png",
+   "dh": "0121213131212101",
+   "group": "gui",
+   "label": "play",
+   "namer": {
+    "raw": "play",
+    "name": "play",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "Play",
+    "name": "play",
+    "verdict": "right"
+   },
+   "nine_b": "play",
+   "florence": "play",
+   "siglip": "play"
+  },
+  {
+   "file": "0101616161610101.png",
+   "dh": "0101616161610101",
+   "group": "gui",
+   "label": "stop",
+   "namer": {
+    "raw": "lock",
+    "name": "lock",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "ok",
+    "name": "ok",
+    "verdict": "false"
+   },
+   "nine_b": "black square",
+   "florence": "rectangle",
+   "siglip": "maximize"
+  },
+  {
+   "file": "0101716161710101.png",
+   "dh": "0101716161710101",
+   "group": "gui",
+   "label": "record",
+   "namer": {
+    "raw": "flag",
+    "name": "flag",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Flag",
+    "name": "flag",
+    "verdict": "false"
+   },
+   "nine_b": "japan flag",
+   "florence": "redo",
+   "siglip": null
+  },
+  {
+   "file": "0111117171111101.png",
+   "dh": "0111117171111101",
+   "group": "gui",
+   "label": "add",
+   "namer": {
+    "raw": "plus",
+    "name": "plus",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "plus",
+    "name": "plus",
+    "verdict": "right"
+   },
+   "nine_b": "add",
+   "florence": "add",
+   "siglip": "add"
+  },
+  {
+   "file": "016159c9596c0401.png",
+   "dh": "016159c9596c0401",
+   "group": "gui",
+   "label": "search",
+   "namer": {
+    "raw": "search",
+    "name": "search",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "search",
+    "name": "search",
+    "verdict": "right"
+   },
+   "nine_b": "search",
+   "florence": "find",
+   "siglip": "search"
+  },
+  {
+   "file": "01454d71714d4501.png",
+   "dh": "01454d71714d4501",
+   "group": "gui",
+   "label": "close",
+   "namer": {
+    "raw": "close",
+    "name": "close",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "close",
+    "name": "close",
+    "verdict": "right"
+   },
+   "nine_b": "close",
+   "florence": "airplane",
+   "siglip": "close"
+  },
+  {
+   "file": "3060060614706040.png",
+   "dh": "3060060614706040",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "Number Two",
+    "name": "number two",
+    "verdict": "accepted"
+   },
+   "nine_b": "number two",
+   "florence": "2 september 2024",
+   "siglip": null
+  },
+  {
+   "file": "3046023436034670.png",
+   "dh": "3046023436034670",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "three",
+    "name": "three",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "Number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "nine_b": "number three",
+   "florence": "3 september 2024",
+   "siglip": null
+  },
+  {
+   "file": "183464cccc8c8c0c.png",
+   "dh": "183464cccc8c8c0c",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "four",
+    "name": "four",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "four",
+    "name": "four",
+    "verdict": "accepted"
+   },
+   "nine_b": "number four",
+   "florence": "four",
+   "siglip": null
+  },
+  {
+   "file": "1866435443436678.png",
+   "dh": "1866435443436678",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "nine_b": "number six",
+   "florence": "save",
+   "siglip": null
+  },
+  {
+   "file": "3046030665334670.png",
+   "dh": "3046030665334670",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "nine_b": "number nine",
+   "florence": "show all tabs",
+   "siglip": null
+  },
+  {
+   "file": "70de9311111392e8.png",
+   "dh": "70de9311111392e8",
+   "group": "gui",
+   "label": "info",
+   "namer": {
+    "raw": "info",
+    "name": "info",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "info",
+    "name": "info",
+    "verdict": "right"
+   },
+   "nine_b": "information",
+   "florence": "information",
+   "siglip": "info"
+  },
+  {
+   "file": "2c68440c0c0c0c0c.png",
+   "dh": "2c68440c0c0c0c0c",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "one",
+    "name": "one",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "One",
+    "name": "one",
+    "verdict": "accepted"
+   },
+   "nine_b": "number one",
+   "florence": "formatting marks",
+   "siglip": null
+  },
+  {
+   "file": "3046060616306040.png",
+   "dh": "3046060616306040",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "Number Two",
+    "name": "number two",
+    "verdict": "accepted"
+   },
+   "nine_b": "number two",
+   "florence": "2 september 2024",
+   "siglip": null
+  },
+  {
+   "file": "704c463c303e064c.png",
+   "dh": "704c463c303e064c",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "three",
+    "name": "three",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "Number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "nine_b": "number three",
+   "florence": "3 september 2024",
+   "siglip": null
+  },
+  {
+   "file": "186446180e424e70.png",
+   "dh": "186446180e424e70",
+   "group": "text",
+   "label": "unnameable",
+   "namer": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "context": {
+    "raw": "number",
+    "name": "number",
+    "verdict": "accepted"
+   },
+   "nine_b": "number six",
+   "florence": "resize",
+   "siglip": null
+  },
+  {
+   "file": "e08c0606068ce203.png",
+   "dh": "e08c0606068ce203",
+   "group": "gui",
+   "label": "search",
+   "namer": {
+    "raw": "search",
+    "name": "search",
+    "verdict": "right"
+   },
+   "context": {
+    "raw": "search",
+    "name": "search",
+    "verdict": "right"
+   },
+   "nine_b": "search",
+   "florence": "rounded",
+   "siglip": "search"
+  },
+  {
+   "file": "0e0301010101010f.png",
+   "dh": "0e0301010101010f",
+   "group": "object",
+   "label": "coin",
+   "namer": {
+    "raw": "Sun",
+    "name": "sun",
+    "verdict": "false"
+   },
+   "context": {
+    "raw": "Sun",
+    "name": "sun",
+    "verdict": "false"
+   },
+   "nine_b": "yellow circle",
+   "florence": "yellow",
+   "siglip": null
+  }
+ ]
+}
