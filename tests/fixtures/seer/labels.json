@@ -1,0 +1,1074 @@
+[
+ {
+  "file": "0001010101030101.png",
+  "dh": "0001010101030101",
+  "label": "minimize",
+  "source_fixture": "screens/live-new-typed.png",
+  "note": "a window's minimise button (low line), title bar, window in front",
+  "group": "gui",
+  "box": [
+   784,
+   135,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "low line",
+  "also_in": [
+   "live-saveas",
+   "live-saveas-list",
+   "live-saveas-typed",
+   "live-words",
+   "live-words-saved",
+   "live-words-selected",
+   "live-words-typed",
+   "mousepad",
+   "mousepad-edit-menu",
+   "mousepad-file-menu",
+   "mousepad-new-tab",
+   "mousepad-quit-dialog",
+   "mousepad-save-as",
+   "mousepad-search-menu",
+   "xterm"
+  ]
+ },
+ {
+  "file": "0001032323030101.png",
+  "dh": "0001032323030101",
+  "label": "maximize",
+  "source_fixture": "screens/live-new-typed.png",
+  "note": "a window's maximise button (hollow square), title bar, window in front",
+  "group": "gui",
+  "box": [
+   800,
+   135,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "hollow square",
+  "also_in": [
+   "live-saveas-list",
+   "live-words",
+   "live-words-saved",
+   "live-words-selected",
+   "live-words-typed",
+   "mousepad",
+   "mousepad-edit-menu",
+   "mousepad-file-menu",
+   "mousepad-new-tab",
+   "mousepad-quit-dialog",
+   "mousepad-save-as",
+   "mousepad-search-menu",
+   "xterm"
+  ]
+ },
+ {
+  "file": "0001130705130101.png",
+  "dh": "0001130705130101",
+  "label": "close",
+  "source_fixture": "screens/live-new-typed.png",
+  "note": "a window's close button (x-mark), title bar, window in front",
+  "group": "gui",
+  "box": [
+   816,
+   135,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "x-mark",
+  "also_in": [
+   "live-saveas",
+   "live-saveas-list",
+   "live-saveas-typed",
+   "live-words",
+   "live-words-saved",
+   "live-words-selected",
+   "live-words-typed",
+   "mousepad",
+   "mousepad-edit-menu",
+   "mousepad-file-menu",
+   "mousepad-new-tab",
+   "mousepad-quit-dialog",
+   "mousepad-save-as",
+   "mousepad-search-menu",
+   "xterm"
+  ]
+ },
+ {
+  "file": "8346a5de6cdaa507.png",
+  "dh": "8346a5de6cdaa507",
+  "label": "close",
+  "source_fixture": "screens/live-new-typed.png",
+  "note": "a tab's close button (x-mark) on a tab with no unsaved changes",
+  "group": "gui",
+  "box": [
+   483,
+   191,
+   10,
+   10
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "x-mark",
+  "accept": [
+   "close tab"
+  ],
+  "also_in": [
+   "mousepad-new-tab",
+   "mousepad-quit-dialog",
+   "mousepad-quit-top"
+  ]
+ },
+ {
+  "file": "70cead4e4e6d9af8.png",
+  "dh": "70cead4e4e6d9af8",
+  "label": "unsaved",
+  "source_fixture": "screens/live-new-typed.png",
+  "note": "red dot on the tab of a document with unsaved changes; clicking it closes the tab",
+  "group": "gui",
+  "box": [
+   798,
+   190,
+   11,
+   11
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "red dot",
+  "accept": [
+   "close",
+   "close tab"
+  ],
+  "also_in": [
+   "mousepad-quit-dialog",
+   "mousepad-quit-top"
+  ]
+ },
+ {
+  "file": "010d286040680c05.png",
+  "dh": "010d286040680c05",
+  "label": "left arrow",
+  "source_fixture": "screens/live-saveas-list.png",
+  "note": "a path bar's scroll-left arrow (save dialog)",
+  "group": "gui",
+  "box": [
+   174,
+   91,
+   6,
+   12
+  ],
+  "size": [
+   45,
+   64
+  ],
+  "kind": "button",
+  "look": "triangle pointing left",
+  "also_in": [
+   "live-saveas",
+   "live-saveas-typed",
+   "mousepad-save-as"
+  ]
+ },
+ {
+  "file": "010f3f6f63694180.png",
+  "dh": "010f3f6f63694180",
+  "label": "drive",
+  "source_fixture": "screens/live-saveas-list.png",
+  "note": "a path bar's root button: a drive (the file system's root)",
+  "group": "gui",
+  "box": [
+   200,
+   89,
+   14,
+   16
+  ],
+  "size": [
+   59,
+   64
+  ],
+  "kind": "button",
+  "look": "low line",
+  "also_in": [
+   "live-saveas",
+   "live-saveas-typed",
+   "mousepad-save-as"
+  ]
+ },
+ {
+  "file": "535392121a0c0c0d.png",
+  "dh": "535392121a0c0c0d",
+  "label": "unnameable",
+  "source_fixture": "screens/live-saveas-list.png",
+  "note": "the text \"srv\" of the next path bar button, cut by the crop",
+  "group": "text",
+  "box": [
+   244,
+   94,
+   12,
+   7
+  ],
+  "size": [
+   64,
+   48
+  ],
+  "kind": "button",
+  "look": "",
+  "accept": [
+   "srv",
+   "text"
+  ],
+  "also_in": [
+   "live-saveas-typed",
+   "mousepad-save-as"
+  ]
+ },
+ {
+  "file": "0301213131210103.png",
+  "dh": "0301213131210103",
+  "label": "right arrow",
+  "source_fixture": "screens/live-saveas-list.png",
+  "note": "a path bar's scroll-right arrow (save dialog)",
+  "group": "gui",
+  "box": [
+   330,
+   81,
+   25,
+   32
+  ],
+  "size": [
+   53,
+   64
+  ],
+  "kind": "button",
+  "look": "",
+  "also_in": [
+   "live-saveas",
+   "live-saveas-typed",
+   "mousepad-save-as"
+  ]
+ },
+ {
+  "file": "03014d6171790180.png",
+  "dh": "03014d6171790180",
+  "label": "new folder",
+  "source_fixture": "screens/live-saveas-list.png",
+  "note": "a save dialog's Create Folder button; the theme drew it as a generic page with a folded corner, so the picture alone hardly says it",
+  "group": "gui",
+  "box": [
+   981,
+   80,
+   36,
+   34
+  ],
+  "size": [
+   64,
+   61
+  ],
+  "kind": "button",
+  "look": "",
+  "also_in": [
+   "live-saveas",
+   "live-saveas-typed",
+   "mousepad-save-as"
+  ]
+ },
+ {
+  "file": "c001011c79714101.png",
+  "dh": "c001011c79714101",
+  "label": "text editor",
+  "source_fixture": "screens/mousepad-quit-dialog.png",
+  "note": "an editor's application icon (a notepad and pencil) at a title bar's left: its window menu",
+  "group": "gui",
+  "box": [
+   197,
+   134,
+   12,
+   14
+  ],
+  "size": [
+   58,
+   64
+  ],
+  "kind": "icon",
+  "look": "colourful picture",
+  "also_in": [
+   "mousepad-quit-top"
+  ]
+ },
+ {
+  "file": "0001010101610101.png",
+  "dh": "0001010101610101",
+  "label": "minimize",
+  "source_fixture": "screens/mousepad-quit-dialog.png",
+  "note": "a window's minimise button, title bar, window behind (greyed)",
+  "group": "gui",
+  "box": [
+   784,
+   135,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "low line",
+  "also_in": [
+   "mousepad-quit-top"
+  ]
+ },
+ {
+  "file": "0001616545650101.png",
+  "dh": "0001616545650101",
+  "label": "maximize",
+  "source_fixture": "screens/mousepad-quit-dialog.png",
+  "note": "a window's maximise button, title bar, window behind (greyed)",
+  "group": "gui",
+  "box": [
+   800,
+   135,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "hollow square",
+  "also_in": [
+   "mousepad-quit-top"
+  ]
+ },
+ {
+  "file": "00016d61216d0101.png",
+  "dh": "00016d61216d0101",
+  "label": "close",
+  "source_fixture": "screens/mousepad-quit-dialog.png",
+  "note": "a window's close button, title bar, window behind (greyed)",
+  "group": "gui",
+  "box": [
+   816,
+   135,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "x-mark",
+  "also_in": [
+   "mousepad-quit-top"
+  ]
+ },
+ {
+  "file": "f0c080808080c0f0.png",
+  "dh": "f0c080808080c0f0",
+  "label": "piece",
+  "source_fixture": "synthetic/A.png",
+  "note": "a black disc on a checkered board (drawn)",
+  "group": "object",
+  "box": [
+   298,
+   42,
+   44,
+   44
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "object",
+  "look": "black disc",
+  "accept": [
+   "black piece",
+   "black stone",
+   "black checker"
+  ],
+  "also_in": [
+   "A2",
+   "AW",
+   "B",
+   "B2",
+   "BW"
+  ]
+ },
+ {
+  "file": "0c0c0e0607030101.png",
+  "dh": "0c0c0e0607030101",
+  "label": "unnameable",
+  "source_fixture": "synthetic/A.png",
+  "note": "a white triangle on a board square (drawn); also a map sprite in P4",
+  "group": "object",
+  "box": [
+   232,
+   296,
+   48,
+   48
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "object",
+  "look": "white triangle pointing up",
+  "accept": [
+   "piece",
+   "pawn",
+   "game piece",
+   "triangle",
+   "white triangle",
+   "arrow",
+   "up arrow",
+   "mountain",
+   "tent"
+  ],
+  "also_in": [
+   "A2",
+   "AW",
+   "P4"
+  ]
+ },
+ {
+  "file": "cc870101010103ce.png",
+  "dh": "cc870101010103ce",
+  "label": "piece",
+  "source_fixture": "synthetic/A.png",
+  "note": "a white disc on a checkered board (drawn)",
+  "group": "object",
+  "box": [
+   297,
+   489,
+   46,
+   46
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "object",
+  "look": "white disc",
+  "accept": [
+   "white piece",
+   "white stone",
+   "white checker"
+  ],
+  "also_in": [
+   "A2",
+   "AW"
+  ]
+ },
+ {
+  "file": "c07133070e1331e0.png",
+  "dh": "c07133070e1331e0",
+  "label": "close",
+  "source_fixture": "synthetic/AW.png",
+  "note": "a drawn window's close button (white x-mark on a blue title bar)",
+  "group": "gui",
+  "box": [
+   625,
+   17,
+   14,
+   14
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "x-mark",
+  "also_in": [
+   "BW",
+   "BX3",
+   "BX4",
+   "CA",
+   "CAL",
+   "D",
+   "DC1",
+   "DC2",
+   "F",
+   "FD",
+   "G",
+   "G2",
+   "HUD",
+   "LO",
+   "LS2",
+   "N",
+   "OC",
+   "OT",
+   "OV",
+   "P3",
+   "P3b",
+   "S",
+   "SEP",
+   "SL",
+   "T",
+   "T2",
+   "TH"
+  ]
+ },
+ {
+  "file": "e0781e07071e78e0.png",
+  "dh": "e0781e07071e78e0",
+  "label": "unnameable",
+  "source_fixture": "synthetic/B.png",
+  "note": "a white triangle on grass (drawn map)",
+  "group": "object",
+  "box": [
+   700,
+   80,
+   30,
+   24
+  ],
+  "size": [
+   64,
+   54
+  ],
+  "kind": "object",
+  "look": "white triangle pointing right",
+  "accept": [
+   "arrow",
+   "right arrow",
+   "triangle",
+   "white triangle",
+   "pointer",
+   "flag",
+   "play"
+  ],
+  "also_in": [
+   "B2",
+   "BW"
+  ]
+ },
+ {
+  "file": "0f0301010101030f.png",
+  "dh": "0f0301010101030f",
+  "label": "unnameable",
+  "source_fixture": "synthetic/B.png",
+  "note": "a yellow disc on grass (drawn map)",
+  "group": "object",
+  "box": [
+   511,
+   211,
+   18,
+   18
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "object",
+  "look": "yellow disc",
+  "accept": [
+   "coin",
+   "gold",
+   "sun",
+   "dot",
+   "circle",
+   "yellow dot",
+   "yellow circle",
+   "ball"
+  ],
+  "also_in": [
+   "B2",
+   "BW",
+   "P4"
+  ]
+ },
+ {
+  "file": "1c18d8d8848480c0.png",
+  "dh": "1c18d8d8848480c0",
+  "label": "unnameable",
+  "source_fixture": "synthetic/B.png",
+  "note": "two dark green discs on grass (drawn map)",
+  "group": "object",
+  "box": [
+   134,
+   489,
+   57,
+   47
+  ],
+  "size": [
+   64,
+   54
+  ],
+  "kind": "object",
+  "look": "green blob",
+  "accept": [
+   "bush",
+   "bushes",
+   "tree",
+   "trees",
+   "shrub",
+   "circles",
+   "green circles"
+  ],
+  "also_in": [
+   "B2",
+   "BW"
+  ]
+ },
+ {
+  "file": "0121213131212101.png",
+  "dh": "0121213131212101",
+  "label": "play",
+  "source_fixture": "synthetic/C.png",
+  "note": "an icon-only toolbar button: a triangle pointing right",
+  "group": "gui",
+  "box": [
+   8,
+   8,
+   40,
+   40
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "button",
+  "look": "triangle pointing right"
+ },
+ {
+  "file": "0101616161610101.png",
+  "dh": "0101616161610101",
+  "label": "stop",
+  "source_fixture": "synthetic/C.png",
+  "note": "an icon-only toolbar button: a filled square",
+  "group": "gui",
+  "box": [
+   64,
+   8,
+   40,
+   40
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "button",
+  "look": "square"
+ },
+ {
+  "file": "0101716161710101.png",
+  "dh": "0101716161710101",
+  "label": "record",
+  "source_fixture": "synthetic/C.png",
+  "note": "an icon-only toolbar button: a red disc",
+  "group": "gui",
+  "box": [
+   120,
+   8,
+   40,
+   40
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "button",
+  "look": "red disc"
+ },
+ {
+  "file": "0111117171111101.png",
+  "dh": "0111117171111101",
+  "label": "add",
+  "source_fixture": "synthetic/C.png",
+  "note": "an icon-only toolbar button: a plus, disabled (grey)",
+  "group": "gui",
+  "box": [
+   176,
+   8,
+   40,
+   40
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "button",
+  "look": "plus"
+ },
+ {
+  "file": "016159c9596c0401.png",
+  "dh": "016159c9596c0401",
+  "label": "search",
+  "source_fixture": "synthetic/C.png",
+  "note": "an icon-only toolbar button: a magnifier, toggled on (blue fill)",
+  "group": "gui",
+  "box": [
+   232,
+   8,
+   40,
+   40
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "button",
+  "look": "ring with handle"
+ },
+ {
+  "file": "01454d71714d4501.png",
+  "dh": "01454d71714d4501",
+  "label": "close",
+  "source_fixture": "synthetic/C.png",
+  "note": "an icon-only toolbar button: an x-mark",
+  "group": "gui",
+  "box": [
+   288,
+   8,
+   40,
+   40
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "button",
+  "look": "x-mark",
+  "accept": [
+   "delete",
+   "remove",
+   "clear"
+  ]
+ },
+ {
+  "file": "3060060614706040.png",
+  "dh": "3060060614706040",
+  "label": "unnameable",
+  "source_fixture": "synthetic/CAL.png",
+  "note": "the digit 2: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   91,
+   92,
+   7,
+   11
+  ],
+  "size": [
+   51,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "2",
+   "two",
+   "number 2",
+   "digit 2",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "3046023436034670.png",
+  "dh": "3046023436034670",
+  "label": "unnameable",
+  "source_fixture": "synthetic/CAL.png",
+  "note": "the digit 3: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   137,
+   92,
+   7,
+   12
+  ],
+  "size": [
+   48,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "3",
+   "three",
+   "number 3",
+   "digit 3",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "183464cccc8c8c0c.png",
+  "dh": "183464cccc8c8c0c",
+  "label": "unnameable",
+  "source_fixture": "synthetic/CAL.png",
+  "note": "the digit 4: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   182,
+   93,
+   9,
+   10
+  ],
+  "size": [
+   60,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "4",
+   "four",
+   "number 4",
+   "digit 4",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "1866435443436678.png",
+  "dh": "1866435443436678",
+  "label": "unnameable",
+  "source_fixture": "synthetic/CAL.png",
+  "note": "the digit 6: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   274,
+   92,
+   8,
+   12
+  ],
+  "size": [
+   51,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "6",
+   "six",
+   "number 6",
+   "digit 6",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "3046030665334670.png",
+  "dh": "3046030665334670",
+  "label": "unnameable",
+  "source_fixture": "synthetic/CAL.png",
+  "note": "the digit 9: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   91,
+   120,
+   7,
+   12
+  ],
+  "size": [
+   48,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "9",
+   "nine",
+   "number 9",
+   "digit 9",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "70de9311111392e8.png",
+  "dh": "70de9311111392e8",
+  "label": "info",
+  "source_fixture": "synthetic/D.png",
+  "note": "an info icon (i in a ring) in a dialog",
+  "group": "gui",
+  "box": [
+   389,
+   89,
+   22,
+   22
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "blue ring with mark"
+ },
+ {
+  "file": "2c68440c0c0c0c0c.png",
+  "dh": "2c68440c0c0c0c0c",
+  "label": "unnameable",
+  "source_fixture": "synthetic/N.png",
+  "note": "the digit 1: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   50,
+   80,
+   6,
+   11
+  ],
+  "size": [
+   47,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "1",
+   "one",
+   "number 1",
+   "digit 1",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "3046060616306040.png",
+  "dh": "3046060616306040",
+  "label": "unnameable",
+  "source_fixture": "synthetic/N.png",
+  "note": "the digit 2: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   101,
+   79,
+   7,
+   12
+  ],
+  "size": [
+   48,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "2",
+   "two",
+   "number 2",
+   "digit 2",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "704c463c303e064c.png",
+  "dh": "704c463c303e064c",
+  "label": "unnameable",
+  "source_fixture": "synthetic/N.png",
+  "note": "the digit 3: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   151,
+   80,
+   8,
+   11
+  ],
+  "size": [
+   54,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "3",
+   "three",
+   "number 3",
+   "digit 3",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "186446180e424e70.png",
+  "dh": "186446180e424e70",
+  "label": "unnameable",
+  "source_fixture": "synthetic/N.png",
+  "note": "the digit 6: text the eyes took for a picture",
+  "group": "text",
+  "box": [
+   301,
+   79,
+   8,
+   13
+  ],
+  "size": [
+   49,
+   64
+  ],
+  "kind": "icon",
+  "look": "",
+  "accept": [
+   "6",
+   "six",
+   "number 6",
+   "digit 6",
+   "number",
+   "digit"
+  ]
+ },
+ {
+  "file": "e08c0606068ce203.png",
+  "dh": "e08c0606068ce203",
+  "label": "search",
+  "source_fixture": "synthetic/P3.png",
+  "note": "an icon button: a magnifier",
+  "group": "gui",
+  "box": [
+   118,
+   66,
+   21,
+   21
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "icon",
+  "look": "ring with handle",
+  "also_in": [
+   "P3b"
+  ]
+ },
+ {
+  "file": "0e0301010101010f.png",
+  "dh": "0e0301010101010f",
+  "label": "coin",
+  "source_fixture": "synthetic/P4.png",
+  "note": "a yellow disc on a game map whose HUD counts gold",
+  "group": "object",
+  "box": [
+   594,
+   214,
+   12,
+   12
+  ],
+  "size": [
+   64,
+   64
+  ],
+  "kind": "object",
+  "look": "yellow disc"
+ }
+]
