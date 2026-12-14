@@ -1,0 +1,392 @@
+{
+ "what": "M41 round 2, arm A (12-14): the SigLIP2 zero-shot namer's fixed word list. Written before any crop was scored, from the freedesktop icon naming spec's actions, apps, devices, emblems and status icons and common toolbar icons; not built from tests/fixtures/seer/labels.json. 'name' is what the namer answers; 'text' (default: name) is what goes into the prompt templates. 'reject' entries (text the eyes may take for a picture, an empty patch) are compared like the rest but answer no name.",
+ "templates": [
+  "an icon of {}.",
+  "a {} button.",
+  "a {} icon in a user interface."
+ ],
+ "rule": {
+  "note": "fixed before scoring: softmax over all entries (prompt-averaged, normalised text embeddings) of the model's own logit_scale * cosine (+ logit_bias); the best entry is the answer if it is not a reject entry and its probability is >= min_prob",
+  "min_prob": 0.5,
+  "loo": "also reported: min_prob chosen leave-one-out (for each crop, the min_prob in 0.00..0.99 step 0.01 that maximises right - (0.85/0.15) * false on the other crops, the go bar's 15% made a break-even; ties to the lowest), and the full sweep",
+  "preprocess": "the model's processor: RGB, resized to 224x224 bilinear (resample 2), rescaled 1/255, normalised mean 0.5 std 0.5"
+ },
+ "words": [
+  {
+   "name": "close",
+   "text": "close (an x mark)"
+  },
+  {
+   "name": "minimize",
+   "text": "minimize window (a low line)"
+  },
+  {
+   "name": "maximize",
+   "text": "maximize window (a square)"
+  },
+  {
+   "name": "restore",
+   "text": "restore window (two overlapping squares)"
+  },
+  {
+   "name": "left arrow",
+   "text": "left arrow (back)"
+  },
+  {
+   "name": "right arrow",
+   "text": "right arrow (forward)"
+  },
+  {
+   "name": "up arrow"
+  },
+  {
+   "name": "down arrow"
+  },
+  {
+   "name": "go to first",
+   "text": "go to first (arrow to a bar)"
+  },
+  {
+   "name": "go to last",
+   "text": "go to last (arrow to a bar)"
+  },
+  {
+   "name": "dropdown",
+   "text": "dropdown (a small downward chevron)"
+  },
+  {
+   "name": "expand",
+   "text": "expand (a chevron)"
+  },
+  {
+   "name": "menu",
+   "text": "menu (three horizontal lines)"
+  },
+  {
+   "name": "more options",
+   "text": "more options (three dots)"
+  },
+  {
+   "name": "search",
+   "text": "search (a magnifying glass)"
+  },
+  {
+   "name": "zoom in"
+  },
+  {
+   "name": "zoom out"
+  },
+  {
+   "name": "settings",
+   "text": "settings (a gear)"
+  },
+  {
+   "name": "add",
+   "text": "add (a plus sign)"
+  },
+  {
+   "name": "remove",
+   "text": "remove (a minus sign)"
+  },
+  {
+   "name": "delete"
+  },
+  {
+   "name": "trash",
+   "text": "trash can"
+  },
+  {
+   "name": "edit",
+   "text": "edit (a pencil)"
+  },
+  {
+   "name": "cut",
+   "text": "cut (scissors)"
+  },
+  {
+   "name": "copy"
+  },
+  {
+   "name": "paste",
+   "text": "paste (a clipboard)"
+  },
+  {
+   "name": "undo"
+  },
+  {
+   "name": "redo"
+  },
+  {
+   "name": "save",
+   "text": "save (a floppy disk)"
+  },
+  {
+   "name": "save as"
+  },
+  {
+   "name": "open",
+   "text": "open file"
+  },
+  {
+   "name": "new document"
+  },
+  {
+   "name": "print",
+   "text": "print (a printer)"
+  },
+  {
+   "name": "folder"
+  },
+  {
+   "name": "new folder",
+   "text": "new folder (a folder with a plus)"
+  },
+  {
+   "name": "file",
+   "text": "file (a page)"
+  },
+  {
+   "name": "text editor",
+   "text": "text editor application (a notepad and pencil)"
+  },
+  {
+   "name": "terminal",
+   "text": "terminal application"
+  },
+  {
+   "name": "web browser",
+   "text": "web browser (a globe)"
+  },
+  {
+   "name": "mail",
+   "text": "mail (an envelope)"
+  },
+  {
+   "name": "calendar"
+  },
+  {
+   "name": "calculator"
+  },
+  {
+   "name": "clock"
+  },
+  {
+   "name": "image",
+   "text": "image (a picture)"
+  },
+  {
+   "name": "camera"
+  },
+  {
+   "name": "music",
+   "text": "music (a note)"
+  },
+  {
+   "name": "video"
+  },
+  {
+   "name": "microphone"
+  },
+  {
+   "name": "volume",
+   "text": "volume (a speaker)"
+  },
+  {
+   "name": "mute"
+  },
+  {
+   "name": "home",
+   "text": "home (a house)"
+  },
+  {
+   "name": "refresh",
+   "text": "refresh (a circular arrow)"
+  },
+  {
+   "name": "stop",
+   "text": "stop (a square)"
+  },
+  {
+   "name": "play",
+   "text": "play (a triangle)"
+  },
+  {
+   "name": "pause",
+   "text": "pause (two bars)"
+  },
+  {
+   "name": "record",
+   "text": "record (a red circle)"
+  },
+  {
+   "name": "skip forward"
+  },
+  {
+   "name": "skip backward"
+  },
+  {
+   "name": "eject"
+  },
+  {
+   "name": "info",
+   "text": "information (an i in a circle)"
+  },
+  {
+   "name": "help",
+   "text": "help (a question mark)"
+  },
+  {
+   "name": "warning",
+   "text": "warning (an exclamation mark in a triangle)"
+  },
+  {
+   "name": "error",
+   "text": "error (a red circle with an x)"
+  },
+  {
+   "name": "ok",
+   "text": "ok (a check mark)"
+  },
+  {
+   "name": "unsaved",
+   "text": "unsaved changes (a dot)"
+  },
+  {
+   "name": "drive",
+   "text": "hard drive"
+  },
+  {
+   "name": "disc",
+   "text": "optical disc"
+  },
+  {
+   "name": "usb drive"
+  },
+  {
+   "name": "computer"
+  },
+  {
+   "name": "network"
+  },
+  {
+   "name": "wifi"
+  },
+  {
+   "name": "bluetooth"
+  },
+  {
+   "name": "battery"
+  },
+  {
+   "name": "power",
+   "text": "power (shut down)"
+  },
+  {
+   "name": "user",
+   "text": "user (a person)"
+  },
+  {
+   "name": "lock",
+   "text": "lock (a padlock)"
+  },
+  {
+   "name": "unlock",
+   "text": "unlock (an open padlock)"
+  },
+  {
+   "name": "star",
+   "text": "star (favourite)"
+  },
+  {
+   "name": "heart"
+  },
+  {
+   "name": "bookmark"
+  },
+  {
+   "name": "bell",
+   "text": "notifications (a bell)"
+  },
+  {
+   "name": "share"
+  },
+  {
+   "name": "download"
+  },
+  {
+   "name": "upload"
+  },
+  {
+   "name": "link",
+   "text": "link (a chain)"
+  },
+  {
+   "name": "attach",
+   "text": "attach (a paper clip)"
+  },
+  {
+   "name": "filter"
+  },
+  {
+   "name": "sort"
+  },
+  {
+   "name": "list view"
+  },
+  {
+   "name": "grid view"
+  },
+  {
+   "name": "pin"
+  },
+  {
+   "name": "cloud"
+  },
+  {
+   "name": "eye",
+   "text": "show (an eye)"
+  },
+  {
+   "name": "chat",
+   "text": "chat (a speech bubble)"
+  },
+  {
+   "name": "location",
+   "text": "location (a map pin)"
+  },
+  {
+   "name": "fullscreen"
+  },
+  {
+   "name": "sidebar"
+  },
+  {
+   "name": "new tab"
+  },
+  {
+   "name": null,
+   "text": "text",
+   "reject": true
+  },
+  {
+   "name": null,
+   "text": "a letter of the alphabet",
+   "reject": true
+  },
+  {
+   "name": null,
+   "text": "a digit, a number",
+   "reject": true
+  },
+  {
+   "name": null,
+   "text": "a word",
+   "reject": true
+  },
+  {
+   "name": null,
+   "text": "an empty background",
+   "reject": true
+  }
+ ]
+}
