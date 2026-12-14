@@ -85,7 +85,8 @@ sudo -u ych curl -s --unix-socket /run/aether-seer/seer.sock http://seer/health
 If the GPU does not load (`/health` says `failed`), the error is in the journal; `RestrictAddressFamilies=AF_UNIX`,
 the `render` group, `DevicePolicy=closed` with `DeviceAllow=char-drm rw` and `SystemCallFilter=@system-service`
 are the first things to look at (relax one at a time, and say which in docs/m41.md). `SEER_DEVICE=CPU` in the unit runs it on the CPU instead
-(only for a comparison: the go measurement is on the GPU).
+(only for a comparison: the go measurement is on the GPU). The unit's `SEER_PRECISION=f32` keeps the iGPU computing
+in f32: at its default f16 it named 2 of the 39 labelled crops otherwise than transformers (docs/m41.md).
 
 ## 5. A forward-only login for the Mac **(sudo)**
 

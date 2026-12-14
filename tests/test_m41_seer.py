@@ -845,7 +845,7 @@ class ConvertTest(unittest.TestCase):
         settings = convert_module.reference_settings(rules)
         self.assertEqual({k: settings[k] for k in rules}, rules)
         self.assertEqual((settings["num_beams"], settings["do_sample"], settings["max_new_tokens"]), (1, False, 20))
-        self.assertEqual(convert_module.rule_sources(gen, rules),
+        self.assertEqual(convert_module.rule_sources(gen, rules, text),
                          {"decoder_start_token_id": "generation_config.json", "eos_token_id": "generation_config.json",
                           "pad_token_id": "generation_config.json", "forced_bos_token_id": "text_config",
                           "forced_eos_token_id": "text_config", "no_repeat_ngram_size": "text_config",
@@ -853,6 +853,34 @@ class ConvertTest(unittest.TestCase):
         source = (DEPLOY / "convert_icon_caption.py").read_text()
         self.assertIn("GenerationConfig(**reference_settings(rules))", source)
         self.assertIn("model.generation_config = gen_cfg", source)
+
+    def test_g16_the_language_model_s_rules_overrule_generation_config(self):
+        """12-14 (on the G16): icon_caption's generation_config.json says eos 1 and pad 0 (<pad> and <s>); the
+        original generate decoded by the text config's (eos 2, pad 1), and so must the reference and the service."""
+        gen = {"_from_model_config": True, "bos_token_id": 2, "decoder_start_token_id": 2, "early_stopping": True,
+               "eos_token_id": 1, "forced_bos_token_id": 0, "forced_eos_token_id": 2, "no_repeat_ngram_size": 3,
+               "num_beams": 3, "pad_token_id": 0, "transformers_version": "4.46.1"}
+        text = {"bos_token_id": 0, "decoder_start_token_id": 2, "eos_token_id": 2, "pad_token_id": 1,
+                "forced_bos_token_id": 0, "forced_eos_token_id": 2, "no_repeat_ngram_size": 3, "min_length": 0,
+                "num_beams": 3, "max_length": 20, "repetition_penalty": 1.0, "encoder_no_repeat_ngram_size": 0,
+                "bad_words_ids": None, "suppress_tokens": None, "d_model": 768}
+        rules = convert_module.generation_rules(gen, text)
+        self.assertEqual(rules, {"decoder_start_token_id": 2, "eos_token_id": 2, "pad_token_id": 1,
+                                 "forced_bos_token_id": 0, "forced_eos_token_id": 2, "no_repeat_ngram_size": 3,
+                                 "min_length": 0, "max_new_tokens": 20})
+        self.assertEqual(convert_module.overruled(gen, rules), {"eos_token_id": 1, "pad_token_id": 0})
+        self.assertEqual(convert_module.rule_sources(gen, rules, text)["eos_token_id"], "text_config")
+        with self.assertRaises(SystemExit):   # a logits rule in the text config the service would not apply
+            convert_module.generation_rules(gen, dict(text, repetition_penalty=1.2))
+
+    def test_g16_a_gpu_is_seen_however_openvino_numbers_it(self):
+        """12-14 (on the G16): OpenVINO lists GPU.0 and GPU.1, never a bare GPU; the check still runs on the iGPU."""
+        present = convert_module.gpu_present
+        self.assertTrue(present(["CPU", "GPU.0", "GPU.1"]))
+        self.assertTrue(present(["CPU", "GPU"]))
+        self.assertFalse(present(["CPU", "NPU"]))
+        source = (DEPLOY / "convert_icon_caption.py").read_text()
+        self.assertNotIn('"GPU" in ov.Core().available_devices', source)
 
     def test_review_image_features_in_every_form(self):
         class Tensor:
@@ -1061,6 +1089,16 @@ class PickDeviceTest(unittest.TestCase):
         core = self._core({"CPU": "Intel(R) Core(TM) Ultra 9 185H", "GPU.0": "NVIDIA GeForce RTX 4060 Laptop GPU (dGPU)",
                            "GPU.1": "Intel(R) Arc(TM) Graphics (iGPU)"})
         self.assertEqual(pick(core, "GPU"), "GPU.1")
+
+    def test_g16_the_model_is_computed_in_f32(self):
+        """12-14 (on the G16): f16 on the iGPU chose other tokens than transformers on 2 of 39 crops; f32 on none."""
+        config = service_module.compile_config
+        self.assertEqual(service_module.PRECISION, "f32")
+        self.assertEqual(config("f32"), {"PERFORMANCE_HINT": "LATENCY", "INFERENCE_PRECISION_HINT": "f32"})
+        self.assertEqual(config(""), {"PERFORMANCE_HINT": "LATENCY"})
+        with self.assertRaises(RuntimeError):
+            config("int8")
+        self.assertIn("\nEnvironment=SEER_PRECISION=f32\n", (DEPLOY / "aether-seer.service").read_text())
 
     def test_only_the_nvidia_gpu_is_refused(self):
         pick = self._pick()

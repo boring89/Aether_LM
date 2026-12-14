@@ -14,7 +14,7 @@ the standard library only; numpy, Pillow and OpenVINO are imported when the mode
 
 One request at a time (the server has one thread), the crops of a request through the model in batches of 16.
 Each crop is stretched to 64x64 (bilinear), as OmniParser does, then rescaled and normalised as the model's
-processor says (manifest.json), prompt ``<CAPTION>``, greedy, at most 20 new tokens, with the logits rules of the
+processor says (manifest.json), prompt ``<CAPTION>``, greedy (computed in f32: ``SEER_PRECISION``), at most 20 new tokens, with the logits rules of the
 model's generation_config.json that the converter checked and recorded (forced BOS and EOS, no repeated 3-grams,
 min length). The model files are checked against the manifest's sha256s before they are loaded.
 """
@@ -43,6 +43,9 @@ SOCKET = os.environ.get("SEER_SOCKET", "/run/aether-seer/seer.sock")
 MODEL_DIR = os.environ.get("SEER_MODEL_DIR", "/var/lib/aether-seer/ir")
 CACHE_DIR = os.environ.get("SEER_CACHE_DIR", "/var/cache/aether-seer")
 DEVICE = os.environ.get("SEER_DEVICE", "GPU")  # "GPU" means the Intel iGPU, chosen by pick_device
+# 12-14 (on the G16): the iGPU computes in f16 by default and then chose other tokens than transformers on 2 of the
+# 39 labelled crops (low-score ones); in f32 it chose the same on all 39, p95 0.38 s a crop (f16: 0.11 s)
+PRECISION = os.environ.get("SEER_PRECISION", "f32")
 
 MAX_BODY = 8 * 1024 * 1024
 MAX_ITEMS = 256
@@ -77,6 +80,17 @@ def pick_device(core, want: str) -> str:
             if "Intel" in name and "dGPU" not in name:
                 return dev
     raise RuntimeError("no integrated Intel GPU: install intel-opencl-icd (the RTX 4060 is never used)")
+
+
+def compile_config(precision: str) -> dict:
+    """OpenVINO's settings for both models: latency first, and the inference precision ("f32", "f16", or "" for the
+    device's default)."""
+    if precision not in ("f32", "f16", ""):
+        raise RuntimeError(f"SEER_PRECISION {precision!r}: f32, f16 or empty")
+    config = {"PERFORMANCE_HINT": "LATENCY"}
+    if precision:
+        config["INFERENCE_PRECISION_HINT"] = precision
+    return config
 
 
 # ---------------------------------------------------------------------------- tokens to text (stdlib)
@@ -184,8 +198,9 @@ class Engine:
     prompt folded in) and ``decoder`` (ids so far, encoder states -> the next token's logits)."""
 
     def __init__(self, model_dir: str | Path = MODEL_DIR, device: str = DEVICE, cache_dir: str | None = CACHE_DIR,
-                 check: bool = True):
+                 check: bool = True, precision: str = PRECISION):
         self.model_dir, self.device, self.cache_dir, self.check = Path(model_dir), device, cache_dir, check
+        self.precision = precision
         self.rev = ""
         self.manifest: dict = {}
 
@@ -205,9 +220,10 @@ class Engine:
                 core.set_property({"CACHE_DIR": str(self.cache_dir)})
             except Exception as exc:  # noqa: BLE001 - a cache is only faster
                 LOG.warning("no kernel cache: %s", exc)
-        config = {"PERFORMANCE_HINT": "LATENCY"}
+        config = compile_config(self.precision)
         self.device = pick_device(core, self.device)
-        LOG.warning("device %s: %s", self.device, core.get_property(self.device, "FULL_DEVICE_NAME"))
+        LOG.warning("device %s: %s (%s)", self.device, core.get_property(self.device, "FULL_DEVICE_NAME"),
+                    self.precision or "default precision")
         self.encoder = core.compile_model(str(self.model_dir / "encoder.xml"), self.device, config)
         self.decoder = core.compile_model(str(self.model_dir / "decoder.xml"), self.device, config)
         tokenizer = json.loads((self.model_dir / "tokenizer.json").read_text(encoding="utf-8"))

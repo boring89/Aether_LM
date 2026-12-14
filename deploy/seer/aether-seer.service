@@ -17,6 +17,7 @@ Environment=SEER_SOCKET=/run/aether-seer/seer.sock
 Environment=SEER_MODEL_DIR=/var/lib/aether-seer/ir
 Environment=SEER_CACHE_DIR=/var/cache/aether-seer
 Environment=SEER_DEVICE=GPU
+Environment=SEER_PRECISION=f32
 RuntimeDirectory=aether-seer
 RuntimeDirectoryMode=0750
 # kept across restarts, so the jail's bind of it (below) stays on the directory the socket is in

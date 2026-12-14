@@ -19,16 +19,17 @@ tokenizer.json by the ``tokenizers`` library.
    the tied embeddings and the cosine table the model computes itself; every source tensor must be used, except the
    DaViT head that Florence-2 never runs. Anything else stops the conversion with the names listed.
 3. **Reference.** ``model.generate`` as OmniParser calls it (the prompt ``<CAPTION>``, ``num_beams=1``,
-   ``do_sample=False``, ``max_new_tokens=20``, and the rules the service applies, from generation_config.json or
-   else the text config: one GenerationConfig made from the manifest's rules, also set as the model's own, so the
-   reference and the service decode by the same rules), with the image tokens laid out as
-   the original and the native processor both do (``<image>`` x N, then ``<s>What does the image describe?</s>``),
+   ``do_sample=False``, ``max_new_tokens=20``, and the rules the service applies, from the text config (the
+   language model's own, which the original ``generate`` used) or else generation_config.json: one
+   GenerationConfig made from the manifest's rules, also set as the model's own, so the reference and the service
+   decode by the same rules), with the image tokens laid out as the original and the native processor both do (``<image>`` x N, then ``<s>What does the image describe?</s>``),
    on the crops given (``--crops``: the labelled set, tests/fixtures/seer/*.png) or drawn ones.
 4. **Export.** ``encoder.xml``: pixels [B, 3, 64, 64] -> the language encoder's states (the image features and the
    prompt's embeddings joined inside); ``decoder.xml``: the ids so far [B, T] and those states -> the next token's
    logits [B, V] (no cache: 20 tokens). fp16 weights unless ``--fp32``.
-5. **Check.** The IR, run by seer_service.py's own ``Engine`` on the CPU (and the GPU when there is one), must choose
-   the reference's tokens for every crop; the largest logit difference at the first free step is recorded.
+5. **Check.** The IR, run by seer_service.py's own ``Engine`` (f32 compute, as the service) on the CPU and the Intel
+   iGPU when there is one, must choose the reference's tokens for every crop; the largest logit difference at the
+   first free step and the reference's captions are recorded.
 6. **Manifest.** manifest.json: sha256 of every file, the image settings, the prompt's ids, the generation rules,
    the versions, the check's results. The service refuses files that do not match it.
 """
@@ -132,9 +133,18 @@ def native_vision(v: dict) -> dict:
             "max_position_embeddings": int(position.get("max_pos_embeddings", 50))}
 
 
+def _from_text(text: dict, key: str) -> bool:
+    return text.get(key) is not None
+
+
 def generation_rules(gen: dict, text: dict) -> dict:
-    """The rules greedy decoding needs, from generation_config.json (falling back on the text config); SystemExit for
-    any rule the service would not apply."""
+    """The rules greedy decoding needs: the text config's first, generation_config.json's where it has none;
+    SystemExit for any rule the service would not apply.
+
+    12-14 (on the G16): the text config comes first because OmniParser's remote-code ``generate`` hands everything to
+    ``language_model.generate``, whose GenerationConfig is made from the text config (``from_pretrained`` loads
+    generation_config.json into the outer model only). icon_caption's generation_config.json says eos 1 and pad 0,
+    which are ``<pad>`` and ``<s>`` in its BART vocabulary; decoding by it would run past ``</s>`` (2)."""
     odd = []
     for key, value in gen.items():
         if key in SUPPORTED or key in IGNORED:
@@ -142,9 +152,12 @@ def generation_rules(gen: dict, text: dict) -> dict:
         if key in NEUTRAL and value == NEUTRAL[key]:
             continue
         odd.append(f"{key}={value!r}")
+    for key, value in text.items():   # the text config's own logits rules must be neutral too
+        if key in NEUTRAL and value is not None and value != NEUTRAL[key]:
+            odd.append(f"text_config.{key}={value!r}")
     if odd:
         raise SystemExit(f"generation rules the service does not apply: {', '.join(odd)}")
-    rules = {k: gen.get(k, text.get(k)) for k in SUPPORTED}
+    rules = {k: text[k] if _from_text(text, k) else gen.get(k) for k in SUPPORTED}
     rules["max_new_tokens"] = MAX_NEW_TOKENS
     for k in ("decoder_start_token_id", "eos_token_id"):
         if rules.get(k) is None:
@@ -152,10 +165,17 @@ def generation_rules(gen: dict, text: dict) -> dict:
     return {k: v for k, v in rules.items() if v is not None}
 
 
-def rule_sources(gen: dict, rules: dict) -> dict:
+def rule_sources(gen: dict, rules: dict, text: dict | None = None) -> dict:
     """Where each rule came from (12-14, review: recorded in the manifest)."""
-    return {k: ("OmniParser" if k == "max_new_tokens" else "generation_config.json" if k in gen else "text_config")
+    text = text or {}
+    return {k: ("OmniParser" if k == "max_new_tokens" else "text_config" if _from_text(text, k)
+                else "generation_config.json" if k in gen else "text_config")
             for k in rules}
+
+
+def overruled(gen: dict, rules: dict) -> dict:
+    """generation_config.json's values that the text config's overrule (recorded in the manifest)."""
+    return {k: gen[k] for k in SUPPORTED if k in gen and k in rules and gen[k] != rules[k]}
 
 
 def reference_settings(rules: dict) -> dict:
@@ -188,6 +208,11 @@ def hidden_states(out):
     if hasattr(out, "shape"):
         return out
     raise SystemExit(f"the vision tower returned {type(out).__name__}: no hidden states in it")
+
+
+def gpu_present(devices) -> bool:
+    """Whether OpenVINO lists any GPU ("GPU", or "GPU.0", "GPU.1"... when there are several)."""
+    return any(d == "GPU" or d.startswith("GPU.") for d in devices)
 
 
 def sha256(path: Path) -> str:
@@ -302,6 +327,8 @@ def main(argv=None) -> int:
     head = weights.get("language_model.lm_head.weight")
     if head is not None and not torch.equal(head.to(shared.dtype), shared):
         raise SystemExit("icon_caption's lm_head is not its shared embedding; the native model ties them")
+    if not torch.equal(model.lm_head.weight, shared):
+        raise SystemExit("the native model's lm_head is not tied to the loaded embedding")
     bias = weights.get("language_model.final_logits_bias")
     if bias is not None and float(bias.abs().max()) != 0.0:
         raise SystemExit("icon_caption has a final_logits_bias; the native model has none")
@@ -319,6 +346,8 @@ def main(argv=None) -> int:
         if (args.src / "generation_config.json").exists() else {}
     rules = generation_rules(gen_raw, text)
     print(f"prompt ids {prompt_ids}; rules {rules}")
+    if overruled(gen_raw, rules):
+        print(f"note: generation_config.json's {overruled(gen_raw, rules)} are not the language model's; not used")
 
     service = _service()
     crops = _crops(args.crops)
@@ -402,7 +431,8 @@ def main(argv=None) -> int:
                 "image": {"side": SIDE, "resample": "bilinear", "rescale_factor": scale,
                           "image_mean": mean.ravel().tolist(), "image_std": std.ravel().tolist()},
                 "prompt": PROMPT, "prompt_text": PROMPT_TEXT, "prompt_ids": prompt_ids, "image_tokens": n_image,
-                "generation": rules, "generation_sources": rule_sources(gen_raw, rules), "fp16": not args.fp32,
+                "generation": rules, "generation_sources": rule_sources(gen_raw, rules, text),
+                "generation_overruled": overruled(gen_raw, rules), "fp16": not args.fp32,
                 "versions": {"python": sys.version.split()[0], "torch": torch.__version__,
                              "transformers": transformers.__version__, "tokenizers": tokenizers.__version__,
                              "safetensors": safetensors.__version__, "openvino": ov.__version__,
@@ -416,7 +446,9 @@ def main(argv=None) -> int:
 
     # 5. the check: the service's own engine on the IR, against the reference
     results = {}
-    devices = ["CPU"] + (["GPU"] if "GPU" in ov.Core().available_devices else [])
+    # 12-14 (on the G16): the devices are named GPU.0 (the Arc iGPU) and GPU.1 (the RTX 4060), never a bare "GPU";
+    # the engine's "GPU" is the integrated Intel one, picked by name (pick_device), never the 4060
+    devices = ["CPU"] + (["GPU"] if gpu_present(ov.Core().available_devices) else [])
     for device in devices:
         engine = service.Engine(args.out, device=device, cache_dir=None)
         engine.load()
@@ -426,19 +458,28 @@ def main(argv=None) -> int:
             got.extend(engine.generate(pixels[k:k + service.RUN_BATCH]))
         seconds = time.perf_counter() - started
         same = sum(1 for (ids, _), want in zip(got, reference) if ids == want)
-        first = engine.decoder([np.array([[rules["decoder_start_token_id"], rules.get("forced_bos_token_id", 0)]],
-                                         dtype=np.int64),
-                                engine.encoder([pixels[:1]])[engine.encoder.output(0)]])[engine.decoder.output(0)]
-        with torch.no_grad():
-            torch_first = decoder(torch.tensor([[rules["decoder_start_token_id"], rules.get("forced_bos_token_id", 0)]]),
-                                  encoder(torch.from_numpy(pixels[:1]))).numpy()
-        results[device] = {"same_tokens": same, "crops": len(crops), "seconds_per_crop": round(seconds / len(crops), 4),
-                           "max_logit_diff": float(np.abs(first - torch_first).max())}
+        start = [rules["decoder_start_token_id"], rules.get("forced_bos_token_id", 0)]
+        # 12-14 (on the G16): the decoder was traced at 2 ids; the longest prefix decoding can reach (1 + 20) is
+        # checked as well, so a causal mask fixed at the traced length would show
+        longest = (start + [t for want in reference for t in want[1:]] * MAX_NEW_TOKENS)[:1 + MAX_NEW_TOKENS]
+        diffs = {}
+        for label, prefix in (("first", start), ("longest", longest)):
+            ids_np = np.array([prefix], dtype=np.int64)
+            got_logits = engine.decoder([ids_np, engine.encoder([pixels[:1]])[engine.encoder.output(0)]])[
+                engine.decoder.output(0)]
+            with torch.no_grad():
+                want_logits = decoder(torch.from_numpy(ids_np), encoder(torch.from_numpy(pixels[:1]))).numpy()
+            diffs[label] = float(np.abs(got_logits - want_logits).max())
+        results[device] = {"device": engine.device, "precision": engine.precision, "same_tokens": same,
+                           "crops": len(crops), "seconds_per_crop": round(seconds / len(crops), 4),
+                           "max_logit_diff": diffs["first"], "max_logit_diff_longest": diffs["longest"],
+                           "longest_ids": len(longest)}
         for (name, _), (ids, score), want in list(zip(crops, got, reference))[:60]:
             mark = "=" if ids == want else "!"
             print(f"{device} {mark} {name}: {engine.detok.decode(ids)!r} ({score:.2f})"
                   + ("" if ids == want else f" vs reference {engine.detok.decode(want)!r}"))
     manifest["verified"] = {"when": time.strftime("%Y-%m-%d %H:%M"), "crops": [n for n, _ in crops],
+                            "reference": {n: engine.detok.decode(want) for (n, _), want in zip(crops, reference)},
                             "results": results}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     print(json.dumps(results, indent=1))
