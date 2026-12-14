@@ -18,6 +18,10 @@ number and can still be clicked.
 
 12-14 (review): what lies in no window, after a window's things, comes under an unnumbered ``outside any window:``,
 else it read as the last window's.
+
+M41 (12-14): a picture the seer (an icon namer on the G16, seer.py) has a hint for says it first among its notes,
+``#3 icon ? x-mark (looks like "close", top right)``: what it looks like to another model, never her name for it
+(``icon "close"``) nor her own guess (``icon "close"? x-mark``).
 """
 
 from __future__ import annotations
@@ -138,6 +142,9 @@ def _notes(e: Element) -> list[str]:
         a, b = grid["cols"]
         notes.append(f"row {grid['row']}, cols {a}-{b}" + "".join(
             f"; {_glyph(ch)} col {col}" for ch, col in grid["marks"]))
+    if e.extra.get("seer") and not e.name:
+        # M41: the seer's hint, first and in other words than her own guess (``"close"?``): not one of her words
+        notes.insert(0, f"looks like {_quote(e.extra['seer'], 26)}")
     return notes
 
 

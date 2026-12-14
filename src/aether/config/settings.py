@@ -95,6 +95,20 @@ VM_KEY = Path(os.environ.get("AETHER_VM_KEY", str(Path.home() / ".ssh" / "aether
 VM_KNOWN_HOSTS = Path(os.environ.get("AETHER_VM_KNOWN_HOSTS",
                                      str(Path.home() / ".ssh" / "aether-vm.known_hosts"))).expanduser()
 VM_FALLBACK = os.environ.get("AETHER_VM_FALLBACK", "local").strip().lower() or "local"
+# M41 (12-14): the seer, an icon namer on the G16's iGPU (deploy/seer; aether.perception.eyes.seer). Off until a go
+# decision; read only by the daemon, as EYES is. Its names are hints, kept apart from her words, at most
+# SEER_NAMES_PER_DAY crops a day. It is reached through an ssh forward of its unix socket to SEER_SOCKET, made by
+# the daemon when SEER_HOST is set (a forward-only login on the G16; by default aetherseer@ the VM's host), else
+# whatever else provides that socket.
+SEER = os.environ.get("AETHER_SEER", "0").strip().lower() in ("1", "true", "yes")
+SEER_NAMES_PER_DAY = int(os.environ.get("AETHER_SEER_NAMES_PER_DAY", "300"))
+SEER_SOCKET = Path(os.environ.get("AETHER_SEER_SOCKET", str(DATA_DIR / "run" / "seer.sock")))
+SEER_REMOTE_SOCKET = os.environ.get("AETHER_SEER_REMOTE_SOCKET", "/run/aether-seer/seer.sock").strip()
+SEER_HOST = os.environ.get("AETHER_SEER_HOST",
+                           f"aetherseer@{VM_HOST.split('@', 1)[1]}" if "@" in VM_HOST else "").strip()
+SEER_KEY = Path(os.environ.get("AETHER_SEER_KEY", str(Path.home() / ".ssh" / "aether-seer"))).expanduser()
+SEER_KNOWN_HOSTS = Path(os.environ.get("AETHER_SEER_KNOWN_HOSTS", str(VM_KNOWN_HOSTS))).expanduser()
+SEER_MIN_SCORE = float(os.environ.get("AETHER_SEER_MIN_SCORE", "0"))
 # M30: step aside (hold the drives, stop the model server) while something else keeps the GPU busy
 YIELD = os.environ.get("AETHER_YIELD", "1").lower() in ("1", "true", "yes")
 NETWORK = os.environ.get("AETHER_NETWORK", "0").lower() in ("1", "true", "yes")

@@ -654,6 +654,36 @@ class Vocabulary:
         self.dirty = True
         return True
 
+    def learn_hint(self, name: str, dh: str, fp: str | None, kind: str = "icon", sd: float = 99.0, shape: str = "",
+                   spot=None) -> bool:
+        """M41 (12-14): the seer's hint for a picture, made a word because what her own click did agrees with it (the
+        caller has checked ``verdict``), exactly as her sight's guess is made sure (``learn_effect``). It is kept as
+        her sight's word, proved by her click (``source: vlm, proved: did, seer: true``), over a click's effect or a
+        guess; never over a label, her own word or a word already proved. False when nothing was kept."""
+        name = clean_name(name)
+        if name is None or (plain(dh, sd) and not fp):
+            return False
+        found = self.find(dh, fp, sd)
+        if found is not None and found[1] <= SAME:
+            w = self.words[found[0]]
+            if w.get("source") in ("told", "label") or (w.get("source") == "vlm" and not w.get("tentative")):
+                return False
+            w.update(name=name, source="vlm", tentative=False, varies=False, proved="did", seer=True,
+                     last=self.today())
+            self._add_picture(found[0], dh, fp, sd)
+            self._remember(found[0], shape, spot)
+        elif not fp:
+            return False
+        else:
+            i = self._new(name, "vlm", kind, dh, fp, sd, tentative=False, shape=shape, spot=spot)
+            self.words[i].update(proved="did", seer=True)
+        self.dirty = True
+        return True
+
+    def knows(self, dh: str, sd: float = 99.0) -> bool:
+        """Has any word (sure or a guess) this exact picture's hash?"""
+        return not plain(dh, sd) and self._by_dh(dh) is not None
+
     def _unlike(self, name: str, shape: str) -> bool:
         """12-14 (live trial): does a word of this name already stand for pictures that do not look like this one?
         Her sight called a 6x6 hollow square (maximise) "minimize" after a 6x2 line (minimise): two drawings, one

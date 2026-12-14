@@ -1,0 +1,6 @@
+# The seer's runtime on the G16 (Python 3.14): the service is the standard library plus these three.
+# The versions are those named in docs/m41.md; install with --only-binary :all: (README.md).
+openvino==2026.5.1
+openvino-telemetry==2026.5.1
+numpy==2.5.5
+pillow==13.0.0

@@ -35,6 +35,16 @@ def _eyes_note() -> str:
     return f"; eyes {known} known, {int(data.get('named_today') or 0)} named today"
 
 
+def _seer_note() -> str:
+    """M41: the seer, from seer.json (written whole and atomically by its thread; "on" as of its last write)."""
+    try:
+        data = json.loads((DATA_DIR / "mind" / "seer.json").read_text())
+    except (OSError, ValueError):
+        return "; seer off"
+    return (f"; seer {'on' if data.get('on') else 'off'}, named {int(data.get('named') or 0)}"
+            f" ({int(data.get('named_today') or 0)} asked today, {int(data.get('promoted') or 0)} made words)")
+
+
 def run(*command: str) -> str:
     try:
         return subprocess.run(command, capture_output=True, text=True, timeout=20).stdout.strip()
@@ -163,7 +173,7 @@ def main() -> int:
             f"chess {chess.get('won', 0)}-{chess.get('lost', 0)}-{chess.get('drawn', 0)} (engine {chess.get('skill', 0)}); "
             f"story {story.get('game', '-')} x{story.get('sessions', 0)}; "
             f"quiz {quiz.get('right', 0)}/{quiz.get('asked', 0)} remembered; "
-            f"desktop {desk.get('won', 0)}/{desk.get('tries', 0)} (level {desk.get('level', 1)}{_eyes_note()}); "
+            f"desktop {desk.get('won', 0)}/{desk.get('tries', 0)} (level {desk.get('level', 1)}{_eyes_note()}{_seer_note()}); "
             f"writings {len(inner.get('writings') or [])}; shelves {len(inner.get('shelves') or {})}")
         exams = inner.get("exams") or []  # M36: the same paper every day
         if exams:

@@ -1,0 +1,13 @@
+# The one-time conversion (convert_icon_caption.py), in a venv of its own on the G16; removed after.
+# torch from the CPU-only index: pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+# then the rest from PyPI: pip install --only-binary :all: -r requirements-convert.txt
+# No einops or timm: transformers' native Florence-2 needs neither.
+torch==2.15.0
+transformers==5.27.1
+tokenizers==0.23.3
+safetensors==0.8.0
+huggingface-hub==2.4.0
+openvino==2026.5.1
+openvino-telemetry==2026.5.1
+numpy==2.5.5
+pillow==13.0.0

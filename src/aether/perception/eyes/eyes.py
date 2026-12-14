@@ -20,7 +20,7 @@ from ..vision import PerceptionError
 from .kit import VERSION, EyesKit
 from .render import render
 from .scene import Element, Scene, build_scene
-from .vocab import SAME, Vocabulary, plain
+from .vocab import SAME, Vocabulary, plain, verdict
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,7 @@ class Eyes:
         self._ids = itertools.count(1)
         # dh -> (png, box, fp, sd, kind, print box, shape, spot): worth asking about
         self._wanted: dict[str, tuple] = {}
+        self.seer = None                      # M41: the seer's hints (seer.py), attached by the daemon when on
 
     # --- the helper ---
 
@@ -102,8 +103,26 @@ class Eyes:
             elif len(self._wanted) < MAX_WANTED and self.vocab.worth_asking(e.dh, sd):
                 self._wanted[e.dh] = (png, e.box, e.fp, sd, e.kind, e.extra.get("pbox") or e.box,
                                       e.extra.get("shape", ""), e.extra.get("spot"))
+            if self.seer is not None and not e.name:
+                self._seer_look(e, png, sd)
         self.vocab.save()
         return scene.lines, scene, raw
+
+    def _seer_look(self, e: Element, png: bytes, sd: float) -> None:
+        """M41: what the seer said a nameless picture looks like (a hint, ``e.extra["seer"]``), or, for a new one,
+        a place in its queue: not plain, not a picture that stood beside different labels, and none her vocabulary
+        has a word or a guess for by its hash. Memory only: the seer's thread does the asking."""
+        if plain(e.dh, sd):
+            return
+        shape = e.extra.get("shape", "")
+        try:
+            hint = self.seer.hint(e.dh, e.fp, sd, shape)
+            if hint:
+                e.extra["seer"] = hint
+            elif not self.vocab.knows(e.dh, sd) and not self.vocab.is_mixed(e.dh, e.fp, sd):
+                self.seer.offer(e.dh, png, e.extra.get("pbox") or e.box, e.fp, sd, shape)
+        except Exception as exc:  # noqa: BLE001 - a hint is a nicety; the view never fails for it
+            log.info("the seer's hints failed: %s", exc)
 
     def view(self, scene: Scene) -> str:
         return render(scene)
@@ -135,8 +154,14 @@ class Eyes:
     def learn_effect(self, element: Element, effect: str | None, png: bytes | None = None) -> None:
         if effect and pictured(element) and not element.name:
             fp = self._print(png, element.extra.get("pbox") or element.box, element.fp)
-            self.vocab.learn_effect(element.dh, fp, effect, element.kind, element.extra.get("sd", 99),
-                                    shape=element.extra.get("shape", ""), spot=element.extra.get("spot"))
+            sd, shape, spot = element.extra.get("sd", 99), element.extra.get("shape", ""), element.extra.get("spot")
+            self.vocab.learn_effect(element.dh, fp, effect, element.kind, sd, shape=shape, spot=spot)
+            # M41: the seer's hint is a word only when what her own click did agrees with it (round 3's rule)
+            hint = element.extra.get("seer")
+            if hint and verdict(hint, effect) == "agree" and \
+                    self.vocab.learn_hint(hint, element.dh, fp, element.kind, sd, shape=shape, spot=spot):
+                if self.seer is not None:
+                    self.seer.note_promoted()
             self.vocab.save()
 
     def new_session(self) -> None:
@@ -187,10 +212,13 @@ class Eyes:
     def stats(self) -> dict:
         out = self.vocab.stats(self.per_day)
         out["namer_calls"] = getattr(self.namer, "calls", 0)
+        out["seer"] = self.seer.stats() if self.seer is not None else {"on": False, "named": 0}
         return out
 
     def close(self) -> None:
         try:
+            if self.seer is not None:
+                self.seer.close()
             self.vocab.save(force=True)
         finally:
             self.kit.close()

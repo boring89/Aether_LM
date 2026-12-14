@@ -1,0 +1,43 @@
+# The seer (M41): OmniParser v2's icon_caption on the G16's iGPU, for Aether's eyes on the Mac.
+# It answers only on its unix socket; the Mac reaches that socket through an ssh forward made by a
+# forward-only login (README.md). No network, a read-only system and home, 4 GB at most.
+[Unit]
+Description=Aether seer: icon names on the Intel iGPU (OpenVINO)
+Documentation=file:///home/ych/aether-seer/app/README.md
+
+[Service]
+Type=simple
+User=ych
+Group=aether-seer
+SupplementaryGroups=render
+ExecStart=/home/ych/aether-seer/venv/bin/python -I /home/ych/aether-seer/app/seer_service.py
+Environment=OPENVINO_TELEMETRY_OPTOUT=1
+Environment=SEER_SOCKET=/run/aether-seer/seer.sock
+Environment=SEER_MODEL_DIR=/var/lib/aether-seer/ir
+Environment=SEER_CACHE_DIR=/var/cache/aether-seer
+Environment=SEER_DEVICE=GPU
+RuntimeDirectory=aether-seer
+RuntimeDirectoryMode=0750
+CacheDirectory=aether-seer
+CacheDirectoryMode=0700
+StateDirectory=aether-seer
+StateDirectoryMode=0750
+UMask=0007
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+Nice=10
+MemoryMax=4G
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

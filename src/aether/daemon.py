@@ -270,6 +270,7 @@ def run() -> int:
         daemon.serve()
     finally:
         app.stop()
+        _detach_seer(app)  # M41: its thread and its ssh forward
         PIDFILE.unlink(missing_ok=True)
     return 0
 
@@ -351,6 +352,43 @@ def _attach_eyes(app) -> None:
         eyes.start()
     except Exception as exc:  # noqa: BLE001 - the desk keeps its M39 lines
         logging.getLogger(__name__).warning("the eyes were not attached: %s", exc)
+        return
+    _attach_seer(app, eyes)
+
+
+def _attach_seer(app, eyes) -> None:
+    """M41 (12-14): the seer's hints for the eyes (AETHER_SEER, off by default): its thread, and the ssh forward of its
+    socket when AETHER_SEER_HOST is set. Without it, or with any trouble here, the eyes work exactly as before."""
+    if not settings.SEER:
+        return
+    try:
+        from .perception.eyes.seer import Seer, SeerClient, SeerTunnel
+        from .perception.eyes.vocab import RECIPE
+
+        tunnel = (SeerTunnel(settings.SEER_HOST, settings.SEER_KEY, settings.SEER_KNOWN_HOSTS, settings.SEER_SOCKET,
+                             settings.SEER_REMOTE_SOCKET) if settings.SEER_HOST else None)
+        seer = Seer(SeerClient(settings.SEER_SOCKET),
+                    crop=lambda png, box: eyes.kit.crop(png, box, pad=RECIPE["pad"], side=RECIPE["side"]),
+                    path=settings.DATA_DIR / "mind" / "seer.json", per_day=settings.SEER_NAMES_PER_DAY,
+                    tunnel=tunnel, min_score=settings.SEER_MIN_SCORE)
+        eyes.seer = seer
+        app.seer = seer
+        seer.start()
+        logging.getLogger(__name__).warning("the seer is on (%d crops a day%s)", seer.per_day,
+                                            f", forwarded from {settings.SEER_HOST}" if tunnel else "")
+    except Exception as exc:  # noqa: BLE001 - the eyes keep working without hints
+        logging.getLogger(__name__).warning("the seer was not attached: %s", exc)
+
+
+def _detach_seer(app) -> None:
+    """At shutdown: the seer's thread stops, its forward closes, its hints are kept."""
+    seer = getattr(app, "seer", None)
+    if seer is None:
+        return
+    try:
+        seer.close()
+    except Exception as exc:  # noqa: BLE001 - shutting down regardless
+        logging.getLogger(__name__).warning("the seer did not stop cleanly: %s", exc)
 
 
 def _pace(app, where: str | None) -> None:
