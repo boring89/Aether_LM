@@ -15,8 +15,11 @@ only run/, work/ and snapshots/ (made by the admin, mode 0700) belong to aetherv
 qemu as aethervm can then neither change this script nor the golden image every boot starts from.
 
 Verbs (every one but ``bridge`` prints exactly one JSON line, exit status 0 or 1):
-  info                          {"ok":true,"arch":...,"golden":bool,"version":1}
-  start <name> [--fresh]        {"ok":true,"cid":int,"cpus":int,"memory_mb":int}
+  info                          {"ok":true,"arch":...,"golden":bool,"version":1,
+                                 "net":{"golden":bool,"proxy":"on|off|cut|absent"},"features":["net"]}
+  start <name> [--fresh] [--net]  {"ok":true,"cid":int,"cpus":int,"memory_mb":int}
+                                (--net, M42: a CID in 200-215 and a new overlay on golden-net.qcow2, which
+                                trusts the proxy's CA; every other VM gets a CID in 100-199)
   stop <name>                   {"ok":true}
   status <name>                 {"ok":true,"alive":bool}
   console <name> [--tail N]     {"ok":true,"text":"..."}
@@ -26,15 +29,25 @@ Verbs (every one but ``bridge`` prints exactly one JSON line, exit status 0 or 1
   drop-snapshot <name> <snap>   {"ok":true}
   restore <name> <snap> [--check]  {"ok":true}  (--check: every refusal but RUNNING, nothing changed)
   bridge <name>                 raw bytes: stdin -> vsock(cid, 5000) -> stdout, until either side closes
+  net-status                    {"ok":true,"proxy":..,"golden":bool,"flags":{..},"status":{..}|null}  (M42)
+  net-log <name> [--tail N]     {"ok":true,"cid":int|null,"lines":[...]}  the proxy's log lines of that VM's
+                                last net boot (its CID, since it started), today's and yesterday's files
+  net-off / net-on              {"ok":true,"off":bool}  create / remove netflag/OFF (the proxy reads it)
 Errors: {"ok":false,"code":"<CODE>","message":"..."}.
 
 State under ROOT (/srv/aether-vm, or AETHER_VMCTL_ROOT):
   images/golden.qcow2           the provisioned image, read-only (every boot gets an overlay on it)
+  images/golden-net.qcow2       M42: the same image plus the proxy's CA and the vsock forwarder (--net only)
   work/<name>.qcow2             the VM's overlay; work/<name>.fresh marks one made by --fresh
+  work/<name>.net               M42: {cid, started} of its last --net boot (kept until a plain start)
   work/<name>.efi.vars          its EFI variable store
   run/<name>.pid .cid .log      the running qemu
   run/<name>.console            the console socket; run/<name>.console.log what it printed this boot
   snapshots/<name>/<snap>.qcow2 a copy of the stopped overlay, with <snap>.json {host, arch, made, backing}
+  netflag/OFF                   M42: the network off switch (netflag/ is aethervm's, 0755, made by the setup)
+
+Outside ROOT, read only (M42, docs/m42.md): the proxy's /var/lib/aether-net/status.json, its request logs in
+/var/log/aether-net, and the root-owned off switch /etc/aether-net/OFF.
 """
 
 from __future__ import annotations
@@ -49,9 +62,11 @@ import shlex
 import shutil
 import signal
 import socket
+import stat as stat_module
 import subprocess
 import sys
 import time
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -60,6 +75,16 @@ ROOT = Path("/srv/aether-vm")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 VSOCK_PORT = 5000
 FIRST_CID = 100
+# M42 (docs/m42.md §1): the proxy serves only CIDs 200-215, so a VM started without --net can never get one
+CIDS = (100, 199)
+NET_CIDS = (200, 215)
+NET_STATE_DIR = Path("/var/lib/aether-net")  # the proxy's status.json
+NET_LOG_DIR = Path("/var/log/aether-net")  # its requests-YYYY-MM-DD.jsonl
+ROOT_FLAG = Path("/etc/aether-net/OFF")  # root-owned: only the user's sudo removes it
+NET_STALE = 180.0  # status.json older than this: the proxy is absent (it rewrites it at least once a minute)
+MAX_NET_TAIL = 500
+LOG_FIELDS = ("t", "cid", "method", "scheme", "host", "port", "path", "status", "bytes_in", "bytes_out", "ms",
+              "address", "verdict", "detail", "count")
 CPUS, MEMORY_MB = 4, 4096
 CORES = "12-19"  # the 185H's efficiency cores: the model server keeps the performance cores
 KEEP_SNAPSHOTS = 5
@@ -272,13 +297,19 @@ class Runner:
 
 class Ctl:
     def __init__(self, root: Path | None = None, runner: Runner | None = None, *, host: str | None = None,
-                 arch: str | None = None, ovmf_code: str = OVMF_CODE, ovmf_vars: str = OVMF_VARS):
+                 arch: str | None = None, ovmf_code: str = OVMF_CODE, ovmf_vars: str = OVMF_VARS,
+                 net_state: Path = NET_STATE_DIR, net_log: Path = NET_LOG_DIR, root_flag: Path = ROOT_FLAG,
+                 clock=time.time):
         self.root = Path(root or os.environ.get("AETHER_VMCTL_ROOT") or ROOT)
         self.runner = runner or Runner()
         self.host = host or socket.gethostname()
         self.arch = arch or platform.machine()
         self.ovmf_code, self.ovmf_vars = ovmf_code, ovmf_vars
         self.golden = self.root / "images" / "golden.qcow2"
+        self.golden_net = self.root / "images" / "golden-net.qcow2"
+        self.netflag = self.root / "netflag"
+        self.net_state, self.net_logs, self.root_flag = Path(net_state), Path(net_log), Path(root_flag)
+        self.clock = clock
         self.run_dir = self.root / "run"
         self.work = self.root / "work"
         self.snap_root = self.root / "snapshots"
@@ -329,21 +360,37 @@ class Ctl:
         except (OSError, ValueError):
             return None
 
-    def _free_cid(self) -> int:
+    def _free_cid(self, net: bool = False) -> int:
+        """The lowest free CID of the VM's range: 200-215 for --net, 100-199 for every other (M42: before, a
+        workshop could drift into any number; now it can never reach the range the proxy serves)."""
         used = set()
         for path in self.run_dir.glob("*.cid") if self.run_dir.exists() else ():
             other = path.name[:-len(".cid")]
             if NAME.fullmatch(other) and self.alive(other):
                 used.add(self._cid(other))
-        cid = FIRST_CID
-        while cid in used:
-            cid += 1
-        return cid
+        first, last = NET_CIDS if net else CIDS
+        for cid in range(first, last + 1):
+            if cid not in used:
+                return cid
+        raise CtlError("NO_CID", f"every CID in {first}-{last} is in use")
 
-    def _backing_id(self) -> str:
+    def _net_marker(self, name: str) -> Path:
+        return self.work / f"{name}.net"
+
+    def _net_boot(self, name: str) -> dict | None:
+        """{cid, started} of the VM's last --net boot, or None if its last boot was a plain one."""
+        try:
+            found = json.loads(self._net_marker(name).read_text())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return {"cid": None, "started": 0.0}  # unreadable: still a net VM (no snapshot), with no log lines
+        return found if isinstance(found, dict) else {"cid": None, "started": 0.0}
+
+    def _backing_id(self, golden: Path | None = None) -> str:
         """Which golden image an overlay sits on (a snapshot is useless on another one)."""
         try:
-            stat = self.golden.stat()
+            stat = (golden or self.golden).stat()
         except OSError:
             return ""
         return f"{stat.st_size}:{stat.st_mtime_ns}"
@@ -351,19 +398,27 @@ class Ctl:
     # verbs ------------------------------------------------------------
 
     def info(self) -> dict:
-        return {"arch": self.arch, "golden": self.golden.is_file(), "version": VERSION}
+        # M42: VERSION stays 1 (the live daemon checks it); "net" and "features" are new keys it ignores
+        return {"arch": self.arch, "golden": self.golden.is_file(), "version": VERSION,
+                "net": {"golden": self.golden_net.is_file(), "proxy": self._proxy()[0]}, "features": ["net"]}
 
-    def start(self, name: str, fresh: bool = False) -> dict:
+    def start(self, name: str, fresh: bool = False, net: bool = False) -> dict:
         with self._locked(name):
             if self.alive(name):
                 raise CtlError("RUNNING", f"{name} is already running")
-            if not self.golden.is_file():
+            golden = self.golden_net if net else self.golden
+            if not golden.is_file():
+                if net:
+                    raise CtlError("NO_GOLDEN_NET", f"{golden} does not exist (build it with --net-image first)")
                 raise CtlError("NO_GOLDEN", f"{self.golden} does not exist (provision it first)")
             overlay, marker = self.overlay(name), self.work / f"{name}.fresh"
             efi_vars = self.work / f"{name}.efi.vars"
+            was_net = self._net_boot(name) is not None
+            # M42: a net VM is fresh at every boot (no snapshots), and an overlay never changes its golden
+            fresh = fresh or net or was_net
             if fresh or not overlay.exists():
                 overlay.unlink(missing_ok=True)
-                self.runner.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", str(self.golden), "-F", "qcow2",
+                self.runner.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", str(golden), "-F", "qcow2",
                                  str(overlay)])
                 efi_vars.unlink(missing_ok=True)
             if fresh:
@@ -375,9 +430,13 @@ class Ctl:
             console = self._run_file(name, ".console")
             console.unlink(missing_ok=True)
             self._run_file(name, ".console.log").unlink(missing_ok=True)  # this boot's output only
-            cid = self._free_cid()
+            cid = self._free_cid(net)
             argv = qemu_command(name, cid, overlay=overlay, efi_vars=efi_vars, console=console,
                                 console_log=self._run_file(name, ".console.log"), ovmf_code=self.ovmf_code)
+            if net:  # before qemu: a crash between the two must not leave a net disk that looks plain
+                self._net_marker(name).write_text(json.dumps({"cid": cid, "started": round(self.clock(), 3)}) + "\n")
+            else:
+                self._net_marker(name).unlink(missing_ok=True)
             pid = self.runner.spawn(argv, self._run_file(name, ".log"))
             self._run_file(name, ".pid").write_text(f"{pid}\n")
             self._run_file(name, ".cid").write_text(f"{cid}\n")
@@ -438,6 +497,8 @@ class Ctl:
     def snapshot(self, name: str, snap: str) -> dict:
         image, meta = self._snap(name, snap)
         with self._locked(name):
+            if self._net_boot(name) is not None:
+                raise CtlError("NET_NO_SNAPSHOT", f"{name} is a net VM: it is fresh at every boot (M42)")
             overlay = self.overlay(name)
             if not overlay.exists():
                 raise CtlError("NO_DISK", f"{name} has no disk to snapshot")
@@ -445,7 +506,7 @@ class Ctl:
             os.chmod(image.parent, 0o700)
             with self._frozen(name):
                 shutil.copyfile(overlay, image)
-            meta.write_text(json.dumps({"host": self.host, "arch": self.arch, "backing": self._backing_id(),
+            meta.write_text(json.dumps({"host": self.host, "arch": self.arch, "backing": self._backing_id(self.golden),
                                         "made": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "at": time.time()}) + "\n")
             return {"dropped": self._prune(name)}
 
@@ -509,6 +570,8 @@ class Ctl:
         with self._locked(name):
             if not image.exists():
                 raise CtlError("NOT_FOUND", f"no snapshot {snap} of {name}")
+            if self._net_boot(name) is not None:
+                raise CtlError("NET_NO_SNAPSHOT", f"{name} is a net VM: start it without --net first")
             try:
                 made = json.loads(meta.read_text())
             except (OSError, ValueError):
@@ -516,7 +579,7 @@ class Ctl:
             if made.get("host") != self.host or made.get("arch") != self.arch:
                 raise CtlError("WRONG_HOST", f"snapshot {snap} was made on {made.get('host')} "
                                              f"({made.get('arch')}), this is {self.host} ({self.arch})")
-            if made.get("backing") != self._backing_id():
+            if made.get("backing") != self._backing_id(self.golden):
                 raise CtlError("GOLDEN_CHANGED", f"snapshot {snap} sits on an older golden image")
             if check:
                 return {}
@@ -525,6 +588,114 @@ class Ctl:
             shutil.copyfile(image, self.overlay(name))
             (self.work / f"{name}.fresh").unlink(missing_ok=True)  # a restored disk is kept on stop
             return {}
+
+    # the network (M42, docs/m42.md §3) ------------------------------------
+
+    def _read_status(self) -> dict | None:
+        """The proxy's status.json (at most 64 kB), or None."""
+        try:
+            with open(self.net_state / "status.json", "rb") as fh:
+                found = json.loads(fh.read(65536))
+        except (OSError, ValueError):
+            return None
+        return found if isinstance(found, dict) else None
+
+    def _proxy(self) -> tuple[str, dict | None]:
+        """("on" | "off" | "cut" | "absent", the status). Absent: no status file, a clean stop, or a file older
+        than NET_STALE (the proxy rewrites it at least once a minute)."""
+        status = self._read_status()
+        if status is None or status.get("state") not in ("on", "off", "cut"):
+            return "absent", status
+        try:
+            age = self.clock() - (self.net_state / "status.json").stat().st_mtime
+        except OSError:
+            return "absent", status
+        if age > NET_STALE:
+            return "absent", status
+        return str(status["state"]), status
+
+    def _flag(self, path: Path) -> bool | str:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return "unreadable"  # the proxy counts it as OFF (it fails closed)
+        return True
+
+    def net_status(self) -> dict:
+        state, status = self._proxy()
+        kept = None
+        if isinstance(status, dict):  # only the keys the proxy writes (docs/m42.md §2.6)
+            kept = {k: status.get(k) for k in ("version", "state", "off_by", "cut", "today", "connections",
+                                                 "ca_sha256", "updated")}
+        flag_dir = self._flag(self.netflag)
+        return {"proxy": state, "golden": self.golden_net.is_file(),
+                "flags": {"netflag": self._flag(self.netflag / "OFF") if flag_dir is True else "flag_dir_missing",
+                          "root": self._flag(self.root_flag)},
+                "status": kept}
+
+    def net_log(self, name: str, tail: int = 100) -> dict:
+        """The proxy's log lines of the VM's last net boot: its CID, since that boot started, from yesterday's
+        and today's files (local dates, as the proxy names them). Paths are cut to 512 characters."""
+        boot = self._net_boot(check_name(name))
+        if not boot or not isinstance(boot.get("cid"), int):
+            return {"cid": None, "lines": []}
+        cid, started = boot["cid"], float(boot.get("started") or 0.0)
+        now = self.clock()
+        days = sorted({time.strftime("%Y-%m-%d", time.localtime(now - 86400)),
+                       time.strftime("%Y-%m-%d", time.localtime(now))})
+        kept: deque = deque(maxlen=tail)
+        for day in days:
+            try:
+                fh = open(self.net_logs / f"requests-{day}.jsonl", "rb")
+            except OSError:
+                continue
+            with fh:
+                for raw in fh:
+                    if b'"cid":%d' % cid not in raw.replace(b" ", b""):
+                        continue
+                    try:
+                        line = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(line, dict) or line.get("cid") != cid:
+                        continue
+                    if not isinstance(line.get("t"), (int, float)) or line["t"] < started:
+                        continue
+                    record = {k: line[k] for k in LOG_FIELDS if k in line}
+                    if isinstance(record.get("path"), str):
+                        record["path"] = record["path"][:512]
+                    if isinstance(record.get("detail"), str):
+                        record["detail"] = record["detail"][:200]
+                    kept.append(record)
+        return {"cid": cid, "lines": list(kept)}
+
+    def _netflag_dir(self) -> Path:
+        try:
+            info = os.lstat(self.netflag)
+        except FileNotFoundError:
+            raise CtlError("NO_NETFLAG", f"{self.netflag} does not exist (the setup makes it)") from None
+        if not stat_module.S_ISDIR(info.st_mode):
+            raise CtlError("NO_NETFLAG", f"{self.netflag} is not a folder")
+        return self.netflag
+
+    def net_off(self) -> dict:
+        try:
+            folder = self._netflag_dir()
+        except CtlError:
+            return {"off": True}  # no flag folder: the proxy already counts the network as off
+        fd = os.open(folder / "OFF", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            os.write(fd, time.strftime("%Y-%m-%d %H:%M:%S\n").encode())
+        finally:
+            os.close(fd)
+        return {"off": True}
+
+    def net_on(self) -> dict:
+        """Removes netflag/OFF only: the root flag and a cut stay (they are the user's and the proxy's)."""
+        (self._netflag_dir() / "OFF").unlink(missing_ok=True)
+        return {"off": self._flag(self.root_flag) is not False}
 
     def bridge(self, name: str, stdin=None, stdout=None) -> None:
         """Pump raw bytes between the ssh channel and the guest agent until either side closes."""
@@ -577,8 +748,18 @@ def parse(words: list[str]) -> tuple[str, tuple, dict]:
         return verb, (), {}
     if verb in ("stop", "status", "snapshots", "bridge") and len(rest) == 1:
         return verb, (check_name(rest[0]),), {}
-    if verb == "start" and len(rest) in (1, 2) and (len(rest) == 1 or rest[1] == "--fresh"):
-        return verb, (check_name(rest[0]),), {"fresh": len(rest) == 2}
+    if verb == "start" and 1 <= len(rest) <= 3 and len(set(rest[1:])) == len(rest) - 1 \
+            and set(rest[1:]) <= {"--fresh", "--net"}:
+        return verb, (check_name(rest[0]),), {"fresh": "--fresh" in rest[1:], "net": "--net" in rest[1:]}
+    if verb in ("net-status", "net-off", "net-on") and not rest:
+        return verb, (), {}
+    if verb == "net-log" and len(rest) in (1, 3) and (len(rest) == 1 or rest[1] == "--tail"):
+        options = {}
+        if len(rest) == 3:
+            if not re.fullmatch(r"[0-9]{1,3}", rest[2]) or not 1 <= int(rest[2]) <= MAX_NET_TAIL:
+                raise CtlError("BAD_COMMAND", f"--tail takes 1..{MAX_NET_TAIL}")
+            options["tail"] = int(rest[2])
+        return verb, (check_name(rest[0]),), options
     if verb in ("snapshot", "drop-snapshot", "restore") and len(rest) == 2:
         return verb, (check_name(rest[0]), check_name(rest[1])), {}
     if verb == "restore" and len(rest) == 3 and rest[2] == "--check":
@@ -599,7 +780,8 @@ def check_install(ctl: Ctl, script: Path | None = None) -> None:
     if os.geteuid() == 0:
         raise CtlError("INSECURE_INSTALL", "aether-vmctl never runs as root")
     script = Path(script or __file__).resolve()
-    for path in (script, script.parent, ctl.root, ctl.golden.parent, ctl.golden):
+    # M42: golden-net.qcow2 too (the CA every net VM trusts is in it)
+    for path in (script, script.parent, ctl.root, ctl.golden.parent, ctl.golden, ctl.golden_net):
         if path.exists() and os.access(path, os.W_OK):
             raise CtlError("INSECURE_INSTALL", f"{path} can be written by this user; it must belong to root")
 

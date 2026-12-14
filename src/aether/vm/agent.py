@@ -120,27 +120,54 @@ def op_list(path="."):
 PYTHON = "/usr/bin/python3"
 RUN_LIMIT = 20  # seconds (the host waits 30 s for any reply)
 OUTPUT_LIMIT = 8000  # characters of stdout and of stderr
+# M42 (docs/m42.md §4): how a program may run. "workshop" is what py.run always did. "online" is the net VM's:
+# 120 s (the host waits 140 s), no address-space cap (V8, the JVM and some Go/Rust binaries reserve far more
+# than 1 GB; the VM's 4 GB is the real cap), files up to 256 MB, so a program can download one and run it.
+PROFILES = {
+    "workshop": {"seconds": RUN_LIMIT, "as": 384 << 20, "fsize": 4 << 20, "nproc": 64},
+    "online": {"seconds": 120, "as": None, "fsize": 256 << 20, "nproc": 64},
+}
+# M42: the guest's only way out is the forwarder on 127.0.0.1:3128 (socat to the G16's proxy over vsock); the
+# proxy's CA is in the system store of the golden-net image. Constant: nothing the host sends is put here.
+CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+PROXY_ENV = {
+    "http_proxy": "http://127.0.0.1:3128", "https_proxy": "http://127.0.0.1:3128",
+    "HTTP_PROXY": "http://127.0.0.1:3128", "HTTPS_PROXY": "http://127.0.0.1:3128",
+    "no_proxy": "localhost,127.0.0.1", "NO_PROXY": "localhost,127.0.0.1",
+    "SSL_CERT_FILE": CA_BUNDLE, "REQUESTS_CA_BUNDLE": CA_BUNDLE, "CURL_CA_BUNDLE": CA_BUNDLE, "PIP_CERT": CA_BUNDLE,
+}
 
 
-def _limits(cpu=True):
-    for limit, value in (((resource.RLIMIT_CPU, RUN_LIMIT),) if cpu else ()) + ((resource.RLIMIT_AS, 384 << 20),
-                         (resource.RLIMIT_FSIZE, 4 << 20), (resource.RLIMIT_NPROC, 64)):
+def _limits(cpu=True, profile="workshop"):
+    rules = PROFILES[profile]
+    pairs = ((resource.RLIMIT_CPU, rules["seconds"]),) if cpu else ()
+    if rules["as"] is not None:
+        pairs += ((resource.RLIMIT_AS, rules["as"]),)
+    pairs += ((resource.RLIMIT_FSIZE, rules["fsize"]), (resource.RLIMIT_NPROC, rules["nproc"]))
+    for limit, value in pairs:
         try:
             resource.setrlimit(limit, (value, value))
         except (ValueError, OSError):  # not every kernel takes every limit (tests run this on macOS)
             pass
 
 
-def op_run(path, timeout=RUN_LIMIT):
-    """Run a Python file of the world with python3, in the world, limited; never with the display."""
+def op_run(path, timeout=RUN_LIMIT, proxy=False, profile="workshop"):
+    """Run a Python file of the world with python3, in the world, limited; never with the display.
+    ``proxy`` and ``profile`` (M42): the proxy's variables, and the online VM's limits."""
+    if not isinstance(proxy, bool):
+        raise Fault("BAD_REQUEST", "proxy must be true or false")
+    if not isinstance(profile, str) or profile not in PROFILES:
+        raise Fault("BAD_REQUEST", f"profile must be one of {', '.join(PROFILES)}")
     full = world_path(path)
     if not full.endswith(".py") or not os.path.isfile(full):
         raise Fault("NOT_FOUND", f"{path} is not a Python file in the world")
+    cap = PROFILES[profile]["seconds"]
+    env = {"PATH": "/usr/bin:/bin", "HOME": WORLD, "LANG": "C.UTF-8", **(PROXY_ENV if proxy else {})}
     started = time.monotonic()
     try:
         done = subprocess.run([PYTHON, "-I", full], cwd=os.path.dirname(full), capture_output=True,
-                              timeout=min(float(timeout), RUN_LIMIT), preexec_fn=_limits, stdin=subprocess.DEVNULL,
-                              env={"PATH": "/usr/bin:/bin", "HOME": WORLD, "LANG": "C.UTF-8"})
+                              timeout=min(float(timeout), cap), preexec_fn=lambda: _limits(profile=profile),
+                              stdin=subprocess.DEVNULL, env=env)
         code, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as exc:
         code, out, err = None, exc.stdout or b"", (exc.stderr or b"") + b"\n[stopped: took too long]"

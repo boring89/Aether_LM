@@ -95,6 +95,10 @@ VM_KEY = Path(os.environ.get("AETHER_VM_KEY", str(Path.home() / ".ssh" / "aether
 VM_KNOWN_HOSTS = Path(os.environ.get("AETHER_VM_KNOWN_HOSTS",
                                      str(Path.home() / ".ssh" / "aether-vm.known_hosts"))).expanduser()
 VM_FALLBACK = os.environ.get("AETHER_VM_FALLBACK", "local").strip().lower() or "local"
+# M42 (docs/m42.md): a second VM on the G16 whose only way out is the filtering proxy there (Online.*). Off unless
+# AETHER_VM_NET=1, and only with AETHER_VM_HOST naming the G16; never on this Mac (its VM has no proxy).
+VM_NET = os.environ.get("AETHER_VM_NET", "0").strip().lower() in ("1", "true", "yes")
+VM_NET_RUNS_DAILY = int(os.environ.get("AETHER_VM_NET_RUNS_DAILY", "60"))
 # M30: step aside (hold the drives, stop the model server) while something else keeps the GPU busy
 YIELD = os.environ.get("AETHER_YIELD", "1").lower() in ("1", "true", "yes")
 NETWORK = os.environ.get("AETHER_NETWORK", "0").lower() in ("1", "true", "yes")
