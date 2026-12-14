@@ -519,6 +519,22 @@ class VMNetScriptTest(unittest.TestCase):
         self.assertIn("sudo rm /etc/aether-net/OFF", text)
         self.assertIn("vm_net.py on", text)
 
+    def test_status_shows_the_denied_addresses_and_a_full_log(self):
+        # 12-14 (review): the WAN address changes with the ISP, so status shows what is denied, to compare
+        self.link.net = {**NET, "proxy": "cut",
+                         "status": {**NET["status"], "state": "cut", "deny": ["203.0.113.7/32"],
+                                    "cut": {"reason": "LOG_CAP", "at": None, "until": 2e9, "sticky": False}}}
+        self.script.main(["status"], out=self.said.append)
+        text = "\n".join(self.said)
+        self.assertIn("denied addresses: 203.0.113.7/32", text)
+        self.assertIn("router's status page", text)
+        self.assertIn("log is full", text)
+        self.assertNotIn("cut.json", text)   # removing the file would not reopen a full day
+        self.said.clear()
+        self.link.net = {**NET, "status": {**NET["status"], "deny": []}}
+        self.script.main(["status"], out=self.said.append)
+        self.assertIn("denied addresses: NONE", "\n".join(self.said))
+
     def test_log_off_and_on(self):
         self.script.main(["log", "--tail", "9"], out=self.said.append)
         self.assertEqual(self.link.calls[-1], ("net-log", "online", "--tail", "9"))

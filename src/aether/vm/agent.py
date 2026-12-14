@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import resource  # imported here, not in a forked child: an import there can fail in a threaded agent
+import select
+import signal
 import socket
 import subprocess
 import threading
@@ -151,9 +153,65 @@ def _limits(cpu=True, profile="workshop"):
             pass
 
 
+def _kill_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _zombie_or_gone(pid, proc_root):
+    try:
+        with open(os.path.join(proc_root, str(pid), "stat"), "rb") as fh:
+            return fh.read().rsplit(b")", 1)[1].split()[0] in (b"Z", b"X")
+    except (OSError, IndexError):
+        return True
+
+
+def sweep_cgroup(proc_root="/proc", cgroup_root="/sys/fs/cgroup", rounds=5):
+    """Kill every process of the agent's own cgroup (aether-agent.service) but the agent (M42, 12-14 review).
+    A program cannot leave that cgroup (its folder belongs to root), so this also catches what double-forked
+    or called setsid(). Only after an online run: the online VM runs nothing else of the agent's. Returns the
+    pids it signalled; nothing where there is no cgroup v2 (the Mac's tests)."""
+    try:
+        with open(os.path.join(proc_root, "self", "cgroup")) as fh:
+            group = next(line[3:].strip() for line in fh if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return []
+    procs = os.path.join(cgroup_root, group.lstrip("/"), "cgroup.procs")
+    me, killed = os.getpid(), []
+    for _ in range(rounds):
+        try:
+            with open(procs) as fh:
+                pids = [int(p) for p in fh.read().split() if p.isdigit()]
+        except OSError:
+            return killed
+        left = [p for p in pids if p != me and not _zombie_or_gone(p, proc_root)]
+        if not left:
+            break
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed.append(pid)
+            except (ProcessLookupError, PermissionError):
+                pass
+        time.sleep(0.05)
+    return killed
+
+
+def run_limit(timeout, profile):
+    """How long a run may take: what the host asked, at most the profile's cap."""
+    return min(float(timeout), PROFILES[profile]["seconds"])
+
+
 def op_run(path, timeout=RUN_LIMIT, proxy=False, profile="workshop"):
     """Run a Python file of the world with python3, in the world, limited; never with the display.
-    ``proxy`` and ``profile`` (M42): the proxy's variables, and the online VM's limits."""
+    ``proxy`` and ``profile`` (M42): the proxy's variables, and the online VM's limits.
+
+    12-14 (review): the program gets its own session, and when it exits (or its time is up) its whole process
+    group is killed, so a child it left behind neither holds the reply up (it kept the pipes open, and the run
+    looked like a timeout) nor outlives the run. After an online run everything else in the agent's cgroup is
+    killed too (a double fork leaves the group, never the cgroup), so the 120 s cap is the time online."""
     if not isinstance(proxy, bool):
         raise Fault("BAD_REQUEST", "proxy must be true or false")
     if not isinstance(profile, str) or profile not in PROFILES:
@@ -161,16 +219,56 @@ def op_run(path, timeout=RUN_LIMIT, proxy=False, profile="workshop"):
     full = world_path(path)
     if not full.endswith(".py") or not os.path.isfile(full):
         raise Fault("NOT_FOUND", f"{path} is not a Python file in the world")
-    cap = PROFILES[profile]["seconds"]
     env = {"PATH": "/usr/bin:/bin", "HOME": WORLD, "LANG": "C.UTF-8", **(PROXY_ENV if proxy else {})}
+    limit = run_limit(timeout, profile)
     started = time.monotonic()
+    proc = subprocess.Popen([PYTHON, "-I", full], cwd=os.path.dirname(full), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, preexec_fn=lambda: _limits(profile=profile),
+                            stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+    keep = OUTPUT_LIMIT * 4  # bytes of each stream kept while reading (a program may print far more)
+    bufs = {proc.stdout.fileno(): bytearray(), proc.stderr.fileno(): bytearray()}
+    reading, done_at, late = list(bufs), None, False
+
+    def end_run():
+        _kill_group(proc.pid)  # the program is done or out of time: whatever it started goes too
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        if profile == "online":
+            sweep_cgroup()
+        return time.monotonic()
+
     try:
-        done = subprocess.run([PYTHON, "-I", full], cwd=os.path.dirname(full), capture_output=True,
-                              timeout=min(float(timeout), cap), preexec_fn=lambda: _limits(profile=profile),
-                              stdin=subprocess.DEVNULL, env=env)
-        code, out, err = done.returncode, done.stdout, done.stderr
-    except subprocess.TimeoutExpired as exc:
-        code, out, err = None, exc.stdout or b"", (exc.stderr or b"") + b"\n[stopped: took too long]"
+        while reading:
+            if done_at is None and (proc.poll() is not None or time.monotonic() - started >= limit):
+                late = proc.poll() is None
+                done_at = end_run()
+            if done_at is not None and time.monotonic() - done_at > 2.0:
+                break  # something outside the group still holds a pipe (a workshop setsid): stop reading
+            for fd in select.select(reading, [], [], 0.1)[0]:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    reading.remove(fd)
+                    continue
+                bufs[fd] += chunk
+                if len(bufs[fd]) > keep:
+                    del bufs[fd][:-keep]
+        if done_at is None:  # the program closed both streams but goes on
+            try:
+                proc.wait(timeout=max(0.0, limit - (time.monotonic() - started)))
+            except subprocess.TimeoutExpired:
+                late = True
+            end_run()
+    finally:
+        proc.stdout.close()
+        proc.stderr.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    code = None if late else proc.returncode
+    out, err = (bytes(b) for b in bufs.values())
+    if late:
+        err += b"\n[stopped: took too long]"
     return {"code": code, "seconds": round(time.monotonic() - started, 2),
             "stdout": out.decode(errors="replace")[-OUTPUT_LIMIT:],
             "stderr": err.decode(errors="replace")[-OUTPUT_LIMIT:]}

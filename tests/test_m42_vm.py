@@ -51,6 +51,25 @@ def load_agent(name="guest_agent_m42"):
     return agent
 
 
+def wait_for(check, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def today(t=None):
     return time.strftime("%Y-%m-%d", time.localtime(time.time() if t is None else t))
 
@@ -255,7 +274,7 @@ class NetVerbsTest(G16Root):
         self.assertTrue(reply["golden"])
         self.assertEqual(reply["flags"], {"netflag": False, "root": False})
         self.assertEqual(set(reply["status"]), {"version", "state", "off_by", "cut", "today", "connections",
-                                                "ca_sha256", "updated"})
+                                                "ca_sha256", "deny", "updated"})
         self.call("net-off")
         self.root_flag.write_text("")
         self.assertEqual(self.call("net-status")["flags"], {"netflag": True, "root": True})
@@ -345,13 +364,15 @@ class AgentProfileTest(unittest.TestCase):
 
     def test_the_online_profile_has_120_s_no_address_cap_and_256_mb_files(self):
         seen = []
-        with mock.patch.object(self.agent.subprocess, "run",
-                               side_effect=lambda *a, **k: seen.append(k) or SimpleNamespace(
-                                   returncode=0, stdout=b"", stderr=b"")):
+        real = self.agent.subprocess.Popen
+        with mock.patch.object(self.agent.subprocess, "Popen", side_effect=lambda *a, **k: seen.append(k) or
+                               real(*a, **k)):
             self.agent.op_run("online/p.py", timeout=500, proxy=True, profile="online")
             self.agent.op_run("online/p.py", timeout=500)
-        self.assertEqual([k["timeout"] for k in seen], [120, 20])
+        self.assertEqual((self.agent.run_limit(500, "online"), self.agent.run_limit(500, "workshop"),
+                          self.agent.run_limit(5, "online")), (120, 20, 5))
         self.assertNotIn("http_proxy", seen[1]["env"])
+        self.assertTrue(all(k["start_new_session"] for k in seen))
         for profile, expected in (("online", {"CPU": 120, "FSIZE": 256 << 20, "NPROC": 64}),
                                   ("workshop", {"CPU": 20, "AS": 384 << 20, "FSIZE": 4 << 20, "NPROC": 64})):
             limits = {}
@@ -365,6 +386,79 @@ class AgentProfileTest(unittest.TestCase):
             self.agent._limits(cpu=False)  # the games' processes: as before
         self.assertNotIn(self.agent.resource.RLIMIT_CPU, limits)
         self.assertEqual(limits[self.agent.resource.RLIMIT_AS], (384 << 20, 384 << 20))
+
+    def let_it_fork(self):
+        # RLIMIT_NPROC counts all of the user's processes: 64 is plenty in the guest, never on a desktop Mac
+        soft = self.agent.resource.getrlimit(self.agent.resource.RLIMIT_NPROC)[0]
+        for profile in ("workshop", "online"):
+            patcher = mock.patch.dict(self.agent.PROFILES[profile], nproc=soft)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def leftover(self, program: str, profile: str):
+        pidfile = self.world / "child.pid"
+        (self.world / "online" / "bg.py").write_text(program.replace("PIDFILE", repr(str(pidfile))))
+        started = time.monotonic()
+        done = self.agent.op_run("online/bg.py", proxy=profile == "online", profile=profile)
+        self.assertTrue(wait_for(pidfile.exists), done)
+        return done, time.monotonic() - started, int(pidfile.read_text())
+
+    def test_a_child_left_behind_is_killed_and_does_not_hold_the_run(self):
+        self.let_it_fork()
+        # 12-14 (review): it kept the pipes open, so a program that exited 0 at once was reported as a timeout
+        # after the whole cap, and the child went on fetching after the run
+        program = ("import subprocess, sys\n"
+                   "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                   "open(PIDFILE, 'w').write(str(p.pid))\nprint('done')\n")
+        for profile in ("workshop", "online"):
+            with self.subTest(profile=profile):
+                done, seconds, pid = self.leftover(program, profile)
+                self.assertEqual((done["code"], done["stdout"]), (0, "done\n"))
+                self.assertLess(seconds, 10)
+                self.assertTrue(wait_for(lambda: not alive(pid)), f"{pid} outlived the run")
+
+    def test_a_timeout_kills_the_whole_group(self):
+        self.let_it_fork()
+        program = ("import subprocess, sys, time\n"
+                   "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                   "open(PIDFILE, 'w').write(str(p.pid))\ntime.sleep(60)\n")
+        pidfile = self.world / "child.pid"
+        (self.world / "online" / "slow.py").write_text(program.replace("PIDFILE", repr(str(pidfile))))
+        done = self.agent.op_run("online/slow.py", timeout=2)
+        self.assertIsNone(done["code"])
+        self.assertIn("took too long", done["stderr"])
+        self.assertTrue(wait_for(lambda: not alive(int(pidfile.read_text()))))
+
+    def test_the_cgroup_sweep_catches_a_double_fork(self):
+        # setsid() leaves the process group, never the cgroup: after an online run everything in the agent's
+        # cgroup but the agent is killed (fake /proc and /sys/fs/cgroup here: the Mac has neither)
+        escaped = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(lambda: (escaped.poll() is None and escaped.kill(), escaped.wait()))
+        fake = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, fake, True)
+        (fake / "proc" / "self").mkdir(parents=True)
+        (fake / "proc" / "self" / "cgroup").write_text("0::/system.slice/aether-agent.service\n")
+        for pid, state in ((os.getpid(), "S"), (escaped.pid, "S")):
+            (fake / "proc" / str(pid)).mkdir()
+            (fake / "proc" / str(pid) / "stat").write_text(f"{pid} (python3) {state} 1 2 3\n")
+        group = fake / "cg" / "system.slice" / "aether-agent.service"
+        group.mkdir(parents=True)
+        (group / "cgroup.procs").write_text(f"{os.getpid()}\n{escaped.pid}\n")
+        killed = self.agent.sweep_cgroup(proc_root=str(fake / "proc"), cgroup_root=str(fake / "cg"), rounds=2)
+        self.assertEqual(set(killed), {escaped.pid})   # never the agent itself
+        self.assertEqual(escaped.wait(timeout=5), -signal.SIGKILL)
+        self.assertEqual(self.agent.sweep_cgroup(proc_root=str(fake / "none")), [])   # no cgroup v2: nothing
+        calls = []
+        with mock.patch.object(self.agent, "sweep_cgroup", side_effect=lambda *a, **k: calls.append(1) or []):
+            self.agent.op_run("online/p.py", proxy=True, profile="online")
+            self.agent.op_run("online/p.py")
+        self.assertEqual(calls, [1])   # only after an online run
+
+    def test_output_is_kept_to_its_tail(self):
+        (self.world / "online" / "loud.py").write_text("import sys\nsys.stdout.write('x' * 300000 + 'END')\n")
+        done = self.agent.op_run("online/loud.py")
+        self.assertEqual((done["code"], len(done["stdout"])), (0, self.agent.OUTPUT_LIMIT))
+        self.assertTrue(done["stdout"].endswith("xEND"))
 
     def test_unknown_values_are_bad_requests(self):
         ours, theirs = socket.socketpair()
@@ -648,6 +742,16 @@ class OnlineComponentTest(OnlineBase):
         self.assertEqual(len((self.mac / "vm-net" / "log.jsonl").read_text().splitlines()), 4)
         self.assertEqual(self.g16.calls.count("start online --fresh --net"), 1)
         self.assertEqual(self.component.status()["runs_today"], 2)
+        # 12-14 (review): a line logged between runs is mirrored as such, never credited to the next run
+        with open(self.logs / f"requests-{today()}.jsonl", "a") as fh:
+            fh.write(json.dumps({"t": time.time(), "cid": 200, "method": "GET", "host": "between.example.org",
+                                 "bytes_in": 7, "verdict": "ok"}) + "\n")
+        third = self.run_online(self.program([{"method": "GET", "host": "www.iana.org", "bytes_in": 3,
+                                               "verdict": "ok"}]))
+        self.assertEqual((third.value["net"]["hosts"], third.value["net"]["requests"]), (["www.iana.org"], 1))
+        mirror = [json.loads(l) for l in (self.mac / "vm-net" / "log.jsonl").read_text().splitlines()]
+        self.assertEqual([(m["host"], m.get("between_runs", False)) for m in mirror[-2:]],
+                         [("between.example.org", True), ("www.iana.org", False)])
 
     def test_its_files_go_beside_it_in_the_online_folder(self):
         result = self.run_online("import os, sys\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n"
@@ -878,11 +982,34 @@ class GovernanceTest(unittest.TestCase):
         self.assertFalse(policy.is_allowed("Cognition", "EXEC", "VM.Run"))
 
     def test_the_budget_and_the_size_filter(self):
-        import inspect
+        # 12-14 (review): what governance does with the default budgets, not what the source says
         from aether.app import application
-        source = inspect.getsource(application.Application.__init__)
-        self.assertIn('BudgetRule("Drives", "Online.Run", 20, 3600)', source)
-        self.assertIn('SizeFilter("Online.Run", "code", 20_000)', source)
+        from aether.app.application import Application
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "ws").mkdir()
+        with mock.patch.object(application.settings, "VM_HOST", G16):
+            app = Application(SimpleNamespace(chat=None), workspace=tmp / "ws", data_dir=tmp / "data", body=None,
+                              vectors=False, budgets=None, perception=False, library=False, identity=False,
+                              maintenance=False, online=True)
+        self.assertIsInstance(app.online, OnlineComponent)
+        dmz = DMZ("Online")
+        app.online.define(dmz)
+        run = dmz.capabilities["Online.Run"]
+        self.assertEqual(run.risk, Risk.MEDIUM)
+        security = app.security
+        self.assertIs(app.core.security, security)
+        program = {"name": "p.py", "code": "print(1)\n"}
+        big = security.check_request("Drives", run, {"name": "p.py", "code": "x" * 20_001})
+        self.assertEqual((big.outcome, big.code), ("deny", "TOO_LARGE"))   # before the component, and no budget spent
+        self.assertEqual(security.check_request("Drives", run, {"name": "p.py", "code": "x" * 20_000}).outcome,
+                         "allow")
+        with self.assertLogs(security.log, "WARNING"):   # "Drives has used 80% of a budget …"
+            for _ in range(19):
+                self.assertEqual(security.check_request("Drives", run, program).outcome, "allow")
+            over = security.check_request("Drives", run, program)   # the 21st in an hour
+        self.assertEqual((over.outcome, over.code), ("deny", "RATE_LIMITED"))
+        self.assertEqual(security.check_request("User", run, program).outcome, "allow")   # the Drives' budget only
 
 
 if __name__ == "__main__":

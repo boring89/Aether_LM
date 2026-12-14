@@ -80,10 +80,14 @@ def lift_hints(net: dict, host: str) -> list[str]:
     status = net.get("status") if isinstance(net.get("status"), dict) else {}
     cut = status.get("cut") if isinstance(status.get("cut"), dict) else None
     flags = net.get("flags") if isinstance(net.get("flags"), dict) else {}
-    if cut and (cut.get("sticky") or not isinstance(cut.get("until"), (int, float))):
+    full_log = bool(cut) and cut.get("reason") == "LOG_CAP"
+    if full_log:   # 12-14 (review): removing cut.json does not reopen a full day
+        hints.append("the day's request log is full: the network stays cut until local midnight (a restart "
+                     "does not reopen it)")
+    if cut and (cut.get("sticky") or (not full_log and not isinstance(cut.get("until"), (int, float)))):
         hints.append(f"a sticky cut ({cut.get('reason') or 'anomaly'}): lift it on the G16 with "
                      f"`ssh <you>@{host}` then `sudo rm {CUT_FILE}`")
-    elif cut:
+    elif cut and not full_log:
         hints.append(f"a cut ({cut.get('reason') or 'anomaly'}) lifts by itself at "
                      f"{time.strftime('%m-%d %H:%M', time.localtime(cut['until']))}; or now: `sudo rm {CUT_FILE}`")
     if flags.get("root") not in (None, False):
@@ -94,6 +98,11 @@ def lift_hints(net: dict, host: str) -> list[str]:
         hints.append(f"netflag: {flags.get('netflag')} (the proxy counts it as off)")
     if not net.get("golden"):
         hints.append("no golden-net image yet (docs/m42.md §8 B)")
+    deny = status.get("deny")
+    if isinstance(deny, list):   # 12-14 (review): the WAN address changes with the ISP; compare by eye
+        hints.append("denied addresses: " + (", ".join(map(str, deny)) or "NONE") + " (the household's WAN address "
+                     "must be among them: compare with the router's status page; to change it, edit "
+                     "/srv/aether-net/netproxy.json with sudo and restart aether-net)")
     return hints
 
 

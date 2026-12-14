@@ -15,7 +15,9 @@ programs that run in the online VM, whose only way out is the G16's filtering pr
 - **What it keeps.** Its notes, as memories (origin ``read``) that name the internet and the hosts; one life-log
   entry of kind ``online`` with ``source: "internet"`` and the hosts. Nothing from a session goes into its
   questions, surprises, lessons or goals, and while a session is under way the goals propose nothing
-  (``online_busy``): internet material never feeds ``Self.Propose`` or ``Tasks.Propose``.
+  (``online_busy``), so a session itself never feeds ``Self.Propose`` or ``Tasks.Propose``. Its notes are ordinary
+  (marked) memories afterwards, as M32's readings are: a dream or a later reading may draw on them, and anything
+  they later inspire still goes through governance.
 - **Outcome.** Notes kept and not given up: a good outcome; given up or nothing found: a disappointment (as
   making's). A refusal (``ONLINE_OFF``, ``ONLINE_AWAY``, ``ONLINE_BUDGET``), a broken VM or someone coming back:
   no verdict, as M39's desktop.

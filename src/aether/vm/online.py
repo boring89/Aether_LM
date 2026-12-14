@@ -269,6 +269,7 @@ class OnlineComponent(VMComponent):
             return refused
         self._ensure_up()
         self._put_program(FOLDER, name, code, files)
+        self._catch_up()
         self._count_run()
         try:
             value = self.vm.call("py.run", path=f"{FOLDER}/{name}", timeout=RUN_SECONDS, proxy=True, profile="online")
@@ -281,16 +282,31 @@ class OnlineComponent(VMComponent):
         return Result.completed(source=self.name, message=f"ran {name} online: exit {value.get('code')}",
                                 value=result)
 
+    def _new_lines(self) -> tuple[list[dict], list[dict]]:
+        """(the last 500 lines of the online VM's boot, those newer than any already handed out); VMError."""
+        lines = [l for l in self.vm.net_log(500).get("lines") or [] if isinstance(l, dict)]
+        new = [l for l in lines if isinstance(l.get("t"), (int, float)) and l["t"] > self._seen_t]
+        if new:
+            self._seen_t = max(l["t"] for l in new)
+        return lines, new
+
+    def _catch_up(self) -> None:
+        """12-14 (review): what the proxy logged since the last run but before this one starts (something of the
+        VM's own between runs) is mirrored as ``between_runs`` and never credited to this run."""
+        try:
+            _, new = self._new_lines()
+        except VMError as exc:
+            self.log.info("no net-log from the G16 before the run: %s", exc)
+            return
+        self._mirror([{**l, "between_runs": True} for l in new])
+
     def _net_of_run(self) -> dict:
         """The proxy's lines newer than any earlier run's (no clocks compared: the G16's log times are its own),
         summarized, and appended to the Mac's mirror."""
         try:
-            lines = [l for l in self.vm.net_log(500).get("lines") or [] if isinstance(l, dict)]
+            lines, new = self._new_lines()
         except VMError as exc:
             return {"error": f"no log from the proxy: {exc}"}
-        new = [l for l in lines if isinstance(l.get("t"), (int, float)) and l["t"] > self._seen_t]
-        if new:
-            self._seen_t = max(l["t"] for l in new)
         self._mirror(new)
         summary = summarize(new)
         if len(lines) >= 500 and len(new) == len(lines):

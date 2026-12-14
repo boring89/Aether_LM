@@ -628,7 +628,7 @@ class Ctl:
         kept = None
         if isinstance(status, dict):  # only the keys the proxy writes (docs/m42.md §2.6)
             kept = {k: status.get(k) for k in ("version", "state", "off_by", "cut", "today", "connections",
-                                                 "ca_sha256", "updated")}
+                                                 "ca_sha256", "deny", "updated")}
         flag_dir = self._flag(self.netflag)
         return {"proxy": state, "golden": self.golden_net.is_file(),
                 "flags": {"netflag": self._flag(self.netflag / "OFF") if flag_dir is True else "flag_dir_missing",

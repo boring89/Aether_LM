@@ -45,6 +45,10 @@ proxy)
   grep -q '^User=aethernet$' "$UNIT" || die "$UNIT: not the aether-net unit"
   id aethervm >/dev/null 2>&1 || die "aethervm is missing: the M38 VM setup comes first"
   /usr/bin/python3 -I "$PROXY" check-config --config "$CONFIG" || die "$CONFIG is not a valid proxy config"
+  # the service refuses to start without it too (check_service_config): a name resolving to the WAN address
+  # would otherwise hairpin to the router
+  /usr/bin/python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["deny_addresses"] else 1)' \
+    "$CONFIG" || die "$CONFIG: deny_addresses is empty; put the household's WAN address in it first (\"deny_addresses\": [\"<WAN-IP>/32\"], from the router's status page)"
 
   step "A1 1/6 user aethernet (no shell, no password, no extra groups)"
   if ! id aethernet >/dev/null 2>&1; then

@@ -6,6 +6,8 @@ treated as public only through the constructor's lab_networks (never a config ke
 certificates are minted with the openssl CLI (OpenSSL 3 and LibreSSL alike); those tests skip without one.
 """
 
+import errno
+import io
 import json
 import os
 import shutil
@@ -20,6 +22,7 @@ import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from helpers import wait_until
@@ -324,6 +327,9 @@ class ConfigTest(unittest.TestCase):
         for raw in ({"lab_networks": ["127.0.0.0/8"]}, {"listen_port": "3128"}, {"allowed_cids": [[1, 5]]},
                     {"allowed_cids": []}, {"deny_addresses": ["nope"]}, {"post_allow": [{"host": "x.lan", "path": "/",
                     "max_body": 1}]}, {"post_allow": [{"host": "a.com", "path": "x", "max_body": 1}]},
+                    {"post_allow": [{"host": "a.com", "path": "/s/../x", "max_body": 1}]},
+                    {"post_allow": [{"host": "a.com", "path": "/s%2Fx", "max_body": 1}]},
+                    {"post_allow": [{"host": "a.com", "path": "/s?q=1", "max_body": 1}]},
                     {"state_dir": "relative"}, {"tick": True}, {"version": 2}, {"requests_per_day": 1.5}):
             with self.subTest(raw=raw):
                 with self.assertRaises(np.SetupError):
@@ -742,6 +748,27 @@ class TunnelTest(ProxyCase):
             with self.subTest(raw=raw[:30]):
                 self.assertEqual(self.code_of(self.https(proxy, raw.encode())), code)
         self.assertEqual(len(lab.hits), 1)
+        # 12-14 (review): matched by segments, and nothing an origin server could normalise elsewhere
+        for path in ("/postadmin", "/post/../x", "/post/./x", "/post/%2e%2e/x", "/post/%2E%2E/x", "/post%2F..%2Fx",
+                     "/post%2fx", "/post\\..\\x", "/post/%5c", "/x/../post"):
+            with self.subTest(path=path):
+                raw = f"POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\n\r\nx"
+                self.assertEqual(self.code_of(self.https(proxy, raw.encode())), "METHOD")
+        self.assertEqual(len(lab.hits), 1)
+        out = self.https(proxy, f"POST /post/sub HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\n\r\nx".encode())
+        self.assertTrue(out.endswith(b"got 1"), out)
+
+    def test_post_paths_by_segment(self):
+        self.assertTrue(np._under("/post", "/post"))
+        self.assertTrue(np._under("/post/a/b", "/post"))
+        self.assertTrue(np._under("/post/a", "/post/"))
+        self.assertTrue(np._under("/anything", "/"))
+        self.assertFalse(np._under("/postadmin", "/post"))
+        self.assertFalse(np._under("/pos", "/post"))
+        for odd in ("/a/../b", "/a/./b", "/a/..", "/a%2e%2e", "/a%2F", "/a\\b", "/a%5Cb"):
+            self.assertTrue(np._odd_post_path(odd), odd)
+        for fine in ("/search", "/a.b/c..d/", "/v1.2/x", "/%41"):
+            self.assertFalse(np._odd_post_path(fine), fine)
 
 
 @needs_openssl
@@ -928,7 +955,56 @@ class AnomalyTest(ProxyCase):
         for _ in range(10):
             proxy.log({"cid": 201, "verdict": "ok", "path": "/" + "p" * 60})
         self.assertEqual(proxy.gate(), ("CUT", "LOG_CAP"))
-        self.assertLessEqual(sum(p.stat().st_size for p in (self.tmp / "log").glob("requests-*")), 500)
+        size = sum(p.stat().st_size for p in (self.tmp / "log").glob("requests-*"))
+        self.assertLessEqual(size, 500)
+        self.assertGreater(size, 0)   # the line that reached the cap is written, and those that still fit
+        # 12-14 (review): the first cut lifts after 6 h, but a full day stays shut until local midnight
+        self.now[0] += 6 * 3600 + 1
+        self.assertEqual(proxy.gate(), ("CUT", "LOG_CAP"))
+        self.assertFalse((self.tmp / "state" / "cut.json").exists())
+        status = proxy.status()
+        self.assertEqual((status["state"], status["cut"]["reason"], status["cut"]["sticky"]), ("cut", "LOG_CAP", False))
+        self.assertGreater(status["cut"]["until"], self.now[0])
+        self.assertEqual(proxy._day(status["cut"]["until"]), proxy._day(self.now[0] + 86400))
+        again = self.make(start=False, log_cap_bytes=500)   # a restart does not reopen a full day
+        self.assertEqual(again.gate(), ("CUT", "LOG_CAP"))
+        self.now[0] += 12 * 3600   # the next day
+        self.assertIsNone(again.gate())
+
+    def test_the_cap_keeps_room_for_open_connections(self):
+        proxy = self.make(start=False, connections_total=1, url_max=100)
+        self.assertEqual(proxy.log_reserve, 2 * (2 * 100 + 4096))
+        proxy.config["log_cap_bytes"] = proxy.log_reserve + 300
+        proxy.log({"cid": 201, "verdict": "ok", "path": "/a"})
+        self.assertIsNone(proxy.gate())
+        proxy.log({"cid": 201, "verdict": "ok", "path": "/" + "b" * 250})   # past cap - reserve: cut, but written
+        self.assertEqual(proxy.gate(), ("CUT", "LOG_CAP"))
+        proxy.log({"cid": 201, "verdict": "CUT", "path": "/c"})   # a connection that was open still gets its line
+        self.assertEqual([l["path"][:2] for l in self.lines()], ["/a", "/b", "/c"])
+
+    def test_a_log_that_cannot_be_written_turns_it_off(self):
+        lab = self.lab()
+        proxy = self.make(http=lab)
+        real, errors = np._append, []
+
+        def full(path, data):
+            if path.name.startswith("requests-"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, data)
+        hook = threading.excepthook
+        threading.excepthook = lambda args: errors.append(args.exc_value)
+        self.addCleanup(setattr, threading, "excepthook", hook)
+        with mock.patch.object(np, "_append", side_effect=full), mock.patch.object(np.sys, "stderr", io.StringIO()):
+            first = self.get(proxy)
+            self.assertTrue(first.startswith(b"HTTP/1.1 200"), first)   # the one request that found it out
+            self.assertTrue(wait_until(lambda: proxy.gate() is not None))
+            self.assertEqual(proxy.gate(), ("OFF", "log_unwritable"))
+            self.assertEqual(self.code_of(self.get(proxy)), "OFF")
+        self.assertEqual(len(lab.hits), 1)
+        self.assertEqual(errors, [])   # nothing escaped _serve
+        self.assertEqual(proxy.gate(), ("OFF", "log_unwritable"))   # until a restart
+        events = [json.loads(l)["event"] for l in (self.tmp / "log" / "events.jsonl").read_text().splitlines()]
+        self.assertIn("log_unwritable", events)
 
     def test_a_restart_loop(self):
         proxy = self.make(start=False, restarts_per_hour=2)
@@ -1019,6 +1095,9 @@ class AnomalyTest(ProxyCase):
         status = json.loads((self.tmp / "state" / "status.json").read_text())
         self.assertEqual((status["version"], status["state"], status["off_by"], status["cut"], status["connections"]),
                          (1, "on", None, None, 0))
+        self.assertEqual(status["deny"], [])
+        denied = self.make(start=False, deny_addresses=["203.0.113.7"])
+        self.assertEqual(denied.status()["deny"], ["203.0.113.7/32"])
         self.assertEqual({k: status["today"][k] for k in ("requests", "hosts", "blocked")},
                          {"requests": 1, "hosts": 1, "blocked": 1})
         self.assertEqual(os.stat(self.tmp / "state" / "status.json").st_mode & 0o777, 0o644)
@@ -1102,6 +1181,27 @@ class CertificateTest(unittest.TestCase):
                 self.assertFalse(handshake(store.path("printer.lan"), store.leaf_key, store.ca_crt, "printer.lan"))
                 with self.assertRaises(np.Refuse):
                     store.mint("a.com -x", store.path("x"))
+
+    def test_a_host_longer_than_a_cn(self):
+        # 12-14 (review): openssl refuses a CN over 64 characters; the SAN carries the name
+        host = "a" * 60 + ".s3.us-west-2.amazonaws.com"
+        self.assertGreater(len(host), 64)
+        np.check_host(host)
+        for i, binary in enumerate(OPENSSLS):
+            with self.subTest(openssl=binary):
+                store = np.CertStore(self.tmp / f"long{i}", binary)
+                store.init_ca()
+                store.context(host)
+                text = subprocess.run([binary, "x509", "-in", str(store.path(host)), "-noout", "-text"],
+                                      capture_output=True, text=True, check=True).stdout
+                self.assertIn(f"DNS:{host}", text)
+                self.assertIn(np.LONG_HOST_CN, text)
+                self.assertTrue(handshake(store.path(host), store.leaf_key, store.ca_crt, host))
+                short = "b" * 50 + ".example.org"   # up to 64 the CN is still the host
+                store.context(short)
+                self.assertIn(f"CN={short}", subprocess.run(
+                    [binary, "x509", "-in", str(store.path(short)), "-noout", "-subject"],
+                    capture_output=True, text=True, check=True).stdout.replace(" = ", "="))
 
     def test_certificates_start_an_hour_back_where_openssl_can(self):
         # 12-14 (live test): the fresh guest's clock was 1.4 s behind the G16's: "certificate is not yet valid"
@@ -1202,6 +1302,19 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertIn("aether-netproxy:", done.stderr)
 
+    def test_the_service_needs_the_wan_address_denied(self):
+        # 12-14 (review): fail closed; --test and check-config still take [] (tests, the pre-root live test)
+        args = SimpleNamespace(test=False, listen=None, test_cid=None, max_seconds=None)
+        with mock.patch.object(np, "check_install"), mock.patch.object(np, "Proxy") as proxy:
+            with self.assertRaises(np.SetupError) as caught:
+                np._serve_main(args, self.write_config())
+            self.assertIn("deny_addresses is empty", str(caught.exception))
+            proxy.assert_not_called()
+        with self.assertRaises(np.SetupError):
+            np.check_service_config(np.make_config({"deny_addresses": []}))
+        np.check_service_config(np.make_config({"deny_addresses": ["203.0.113.7/32"]}))
+        self.assertEqual(run_cli("check-config", "--config", str(self.write_config())).returncode, 0)
+
     @needs_openssl
     def test_init_ca_and_a_test_serve(self):
         config = self.write_config()
@@ -1296,6 +1409,10 @@ class G16FilesTest(unittest.TestCase):
         self.assertNotIn("/var/lib/aether-net/ca", script.replace("/var/lib/aether-net/ca/ca.crt", "")
                          .replace("/var/lib/aether-net/ca/private (0700", ""))
         self.assertIn('[ "$(stat -c %U "$f")" = "$OWNER" ]', script)
+        # 12-14 (review): A1 stops on an empty deny_addresses before installing anything
+        check = script.index('["deny_addresses"] else 1)')
+        self.assertLess(check, script.index("A1 1/6"))
+        self.assertIn("deny_addresses is empty", script)
 
 
 if __name__ == "__main__":

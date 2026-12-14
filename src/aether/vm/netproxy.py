@@ -429,6 +429,8 @@ def make_config(raw: dict) -> dict:
         if not isinstance(entry["path"], str) or not entry["path"].startswith("/") \
                 or not _TARGET.match(entry["path"].encode("ascii", "replace")):
             raise SetupError("post_allow: path must start with /")
+        if _odd_post_path(entry["path"]) or "?" in entry["path"]:
+            raise SetupError("post_allow: no dot segments, no %2e/%2f/%5c, no backslash, no query in the path")
         if not isinstance(entry["max_body"], int) or not 0 <= entry["max_body"] <= MB:
             raise SetupError("post_allow: max_body is at most 1 MB")
     for key in ("state_dir", "log_dir", "flag_dir", "root_flag", "openssl"):
@@ -546,6 +548,7 @@ def _hostname_ok(name: str) -> bool:
 
 
 REQ_CONFIG = "[req]\ndistinguished_name = dn\n[dn]\n"
+LONG_HOST_CN = "aether-netproxy leaf"   # the subject of a leaf whose host is longer than a CN may be
 
 
 def fingerprint(cert_path: Path) -> str:
@@ -710,7 +713,10 @@ class CertStore:
             ext.write_text("[leaf]\nbasicConstraints = critical,CA:FALSE\nkeyUsage = critical,digitalSignature\n"
                            f"extendedKeyUsage = serverAuth\nsubjectAltName = DNS:{host}\n"
                            "subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n")
-            _openssl(self.openssl, ["req", "-new", "-key", str(self.leaf_key), "-subj", f"/CN={host}",
+            # 12-14 (review): a CN holds at most 64 characters (openssl refuses more); the SAN, which is what
+            # clients check, always carries the full name
+            cn = host if len(host) <= 64 else LONG_HOST_CN
+            _openssl(self.openssl, ["req", "-new", "-key", str(self.leaf_key), "-subj", f"/CN={cn}",
                                     "-config", str(conf), "-out", str(csr)], conf)
             _openssl(self.openssl, ["x509", "-req", "-in", str(csr), "-CA", str(self.ca_crt), "-CAkey",
                                     str(self.ca_key), "-set_serial", str(secrets.randbits(127) | 1),
@@ -824,7 +830,18 @@ class Proxy:
         self.dirty = False
         self.status_last = None
         self.status_written = 0.0
+        # 12-14 (review): a full day's log is a gate (gate() refuses until local midnight), and so is a log that
+        # cannot be written; room is kept below the cap for the lines of the connections already open
+        self.log_reserve = (config["connections_total"] + 1) * (2 * config["url_max"] + 4096)
+        self.log_broken = False
         self.log_capped_day = None
+        today = self._day(self.clock())
+        try:
+            if (self.log_dir / f"requests-{today}.jsonl").stat().st_size + self.log_reserve > \
+                    config["log_cap_bytes"]:
+                self.log_capped_day = today   # a restart does not reopen a full day
+        except OSError:
+            pass
         self.state = self._load_state()
         self.certs = CertStore(self.state_dir, config["openssl"], config["cert_days"], config["cert_renew_days"],
                                config["cert_cache_max"], config["mint_rate"])
@@ -1098,9 +1115,13 @@ class Proxy:
             pass
         except OSError:
             return ("OFF", "flag_unreadable")
+        if self.log_broken:
+            return ("OFF", "log_unwritable")
         cut = self.read_cut()
         if cut is not None:
             return ("CUT", str(cut.get("reason")))
+        if self.log_capped_day == self._day(self.clock()):
+            return ("CUT", "LOG_CAP")   # after the cut's 6 h too: nothing is served that could not be logged
         return None
 
     def read_cut(self, lift: bool = True):
@@ -1159,24 +1180,38 @@ class Proxy:
 
     # -- files ---------------------------------------------------------
     def log(self, rec: dict) -> None:
+        """One line per request in today's file. Reaching the cap (less the reserve kept for open connections)
+        cuts the network and keeps it shut until local midnight (gate()); a line is still written while it
+        fits. A write that fails turns the network off (``log_unwritable``) until the proxy is restarted: it
+        never serves requests it cannot log."""
         now = self.clock()
         line = (json.dumps({"t": round(now, 3), **rec}, separators=(",", ":")) + "\n").encode("ascii")
         day = self._day(now)
         path = self.log_dir / f"requests-{day}.jsonl"
-        size = 0
+        cap = self.config["log_cap_bytes"]
+        size, capped, broken = 0, False, None
         with self.log_lock:
-            if self.log_capped_day == day:
-                return
             try:
-                size = path.stat().st_size
-            except FileNotFoundError:
-                pass
-            if size + len(line) > self.config["log_cap_bytes"]:
-                self.log_capped_day = day
-            else:
-                _append(path, line)
-                return
-        self.cut("LOG_CAP", {"log_bytes": size})
+                try:
+                    size = path.stat().st_size
+                except FileNotFoundError:
+                    pass
+                written = size + len(line) <= cap
+                if written:
+                    _append(path, line)
+                    size += len(line)
+                if self.log_capped_day != day and (not written or size + self.log_reserve > cap):
+                    self.log_capped_day, capped = day, True
+            except OSError as exc:
+                if not self.log_broken:
+                    self.log_broken, broken = True, exc
+        if broken is not None:
+            sys.stderr.write(f"aether-netproxy: the request log cannot be written ({broken!r}); the network is "
+                             "off until the proxy is restarted\n")
+            self.event("log_unwritable", error=repr(broken)[:200])
+            self.kill_all("OFF")
+        elif capped:
+            self.cut("LOG_CAP", {"log_bytes": size})
 
     def event(self, kind: str, **fields) -> None:
         line = (json.dumps({"t": round(self.clock(), 3), "event": kind, **fields}, separators=(",", ":")) + "\n")
@@ -1209,8 +1244,13 @@ class Proxy:
                      "bytes_out": st["bytes_out"], "hosts": len(st["hosts"]), "blocked": st["blocked"]}
             connections = len(self.conns)
         state = "on" if gate is None else ("cut" if gate[0] == "CUT" else "off")
+        if cut is None and state == "cut":   # LOG_CAP after its cut lifted: shut until local midnight
+            t = time.localtime(now)
+            cut = {"reason": gate[1], "at": None, "sticky": False,
+                   "until": time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))}
         return {"version": VERSION, "state": state, "off_by": gate[1] if state == "off" else None,
                 "cut": {k: cut.get(k) for k in ("reason", "at", "until", "sticky")} if cut else None,
+                "deny": [str(n) for n in self.deny],
                 "today": today, "connections": connections, "ca_sha256": self.certs.ca_sha256(),
                 "pid": os.getpid(), "updated": round(now, 3)}
 
@@ -1485,9 +1525,13 @@ class Proxy:
                 raise Refuse("BODY", f"a {method} has no body")
             return 0
         if method == "POST":
+            # 12-14 (review): the path is matched as segments, never as a string prefix, and a path an origin
+            # server could normalise elsewhere (/search/../admin, /search/%2e%2e/x, /search%2Fx) is refused
             bare = path.split("?", 1)[0]
+            if _odd_post_path(bare):
+                raise Refuse("METHOD", f"POST to {host}: dot segments, encoded dots or slashes, or a backslash")
             rule = next((r for r in self.config["post_allow"]
-                         if r["host"] == host and bare.startswith(r["path"])), None)
+                         if r["host"] == host and _under(bare, r["path"])), None)
             if rule is None:
                 raise Refuse("METHOD", f"POST to {host}{bare} is not on the allowlist")
             if value is None:
@@ -1634,6 +1678,18 @@ class Proxy:
                 raise Refuse("UPSTREAM", "the upstream closed early")
 
 
+def _odd_post_path(path: str) -> bool:
+    """A POST path that an origin server might resolve to somewhere else than it reads."""
+    low = path.lower()
+    return "\\" in path or any(e in low for e in ("%2e", "%2f", "%5c")) or \
+        any(s in (".", "..") for s in path.split("/"))
+
+
+def _under(path: str, allowed: str) -> bool:
+    """``path`` is ``allowed`` or below it, segment by segment (/post matches /post and /post/x, not /postx)."""
+    return path == allowed or path.startswith(allowed.rstrip("/") + "/")
+
+
 def _append(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
     try:
@@ -1701,12 +1757,23 @@ def main(argv=None) -> int:
         return 2
 
 
+def check_service_config(config: dict) -> None:
+    """What the service needs beyond a valid config (12-14, review). ``deny_addresses`` must name the household's
+    WAN address: is_public() passes it, and a name resolving to it would hairpin to the router. --test and
+    check-config still take an empty list (the tests and the pre-root live test)."""
+    if not config["deny_addresses"]:
+        raise SetupError("deny_addresses is empty: put the household's WAN address in it first "
+                         "(\"deny_addresses\": [\"<WAN-IP>/32\"], from the router's status page; docs/m42.md §8)")
+
+
 def _serve_main(args, config_path: Path) -> int:
     if not args.test:
         if args.listen or args.test_cid is not None or args.max_seconds is not None:
             raise SetupError("--listen, --test-cid and --max-seconds are for --test only")
         check_install(Path(__file__).resolve(), config_path)
     config = load_config(config_path)
+    if not args.test:
+        check_service_config(config)
     peer_cid = None
     listen = "vsock"
     if args.test:
