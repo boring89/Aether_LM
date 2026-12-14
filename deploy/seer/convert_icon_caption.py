@@ -19,7 +19,9 @@ tokenizer.json by the ``tokenizers`` library.
    the tied embeddings and the cosine table the model computes itself; every source tensor must be used, except the
    DaViT head that Florence-2 never runs. Anything else stops the conversion with the names listed.
 3. **Reference.** ``model.generate`` as OmniParser calls it (the prompt ``<CAPTION>``, ``num_beams=1``,
-   ``do_sample=False``, ``max_new_tokens=20``, the rest of generation_config.json), with the image tokens laid out as
+   ``do_sample=False``, ``max_new_tokens=20``, and the rules the service applies, from generation_config.json or
+   else the text config: one GenerationConfig made from the manifest's rules, also set as the model's own, so the
+   reference and the service decode by the same rules), with the image tokens laid out as
    the original and the native processor both do (``<image>`` x N, then ``<s>What does the image describe?</s>``),
    on the crops given (``--crops``: the labelled set, tests/fixtures/seer/*.png) or drawn ones.
 4. **Export.** ``encoder.xml``: pixels [B, 3, 64, 64] -> the language encoder's states (the image features and the
@@ -148,6 +150,44 @@ def generation_rules(gen: dict, text: dict) -> dict:
         if rules.get(k) is None:
             raise SystemExit(f"no {k} in generation_config.json or the text config")
     return {k: v for k, v in rules.items() if v is not None}
+
+
+def rule_sources(gen: dict, rules: dict) -> dict:
+    """Where each rule came from (12-14, review: recorded in the manifest)."""
+    return {k: ("OmniParser" if k == "max_new_tokens" else "generation_config.json" if k in gen else "text_config")
+            for k in rules}
+
+
+def reference_settings(rules: dict) -> dict:
+    """12-14 (review): the reference's GenerationConfig is made from the very rules the service applies (and set as
+    the model's own, which ``generate`` fills unset values from), greedy, so the two decode by one set of rules."""
+    return dict(rules, num_beams=1, do_sample=False)
+
+
+def image_features(out):
+    """The projected image features from ``get_image_features``, whatever this transformers returns (12-14, review):
+    an output whose ``pooler_output`` is the projection (5.20.2, read on this Mac), a tuple (last_hidden_state,
+    pooler_output), or the tensor itself (as 4.5x's native code returned). The caller checks the shape."""
+    pooled = getattr(out, "pooler_output", None)
+    if pooled is not None:
+        return pooled
+    if isinstance(out, (tuple, list)) and out:
+        return out[1] if len(out) > 1 else out[0]
+    if hasattr(out, "shape"):
+        return out
+    raise SystemExit(f"get_image_features returned {type(out).__name__}: no image features in it")
+
+
+def hidden_states(out):
+    """The vision tower's last hidden state: from an output's ``last_hidden_state``, a tuple's first, or a tensor."""
+    states = getattr(out, "last_hidden_state", None)
+    if states is not None:
+        return states
+    if isinstance(out, (tuple, list)) and out:
+        return out[0]
+    if hasattr(out, "shape"):
+        return out
+    raise SystemExit(f"the vision tower returned {type(out).__name__}: no hidden states in it")
 
 
 def sha256(path: Path) -> str:
@@ -294,20 +334,21 @@ def main(argv=None) -> int:
     # 3. the reference: generate as OmniParser does, the image tokens where the processor puts them
     core = model.model
     with torch.no_grad():
-        feats = core.get_image_features(torch.from_numpy(pixels[:1]))
-        feats = feats.pooler_output if hasattr(feats, "pooler_output") else feats[1]
+        feats = image_features(core.get_image_features(torch.from_numpy(pixels[:1])))
+        if feats.dim() != 3 or int(feats.shape[0]) != 1 or int(feats.shape[-1]) != int(text_cfg.d_model):
+            raise SystemExit(f"image features of shape {tuple(feats.shape)}: not [1, N, {text_cfg.d_model}]")
         n_image = int(feats.shape[1])
         placeholder = int(text_cfg.pad_token_id)
         if placeholder in prompt_ids:
             raise SystemExit("the pad token is in the prompt; no free id for the image placeholders")
         model.config.image_token_id = placeholder
-        gen_cfg = GenerationConfig(**{k: v for k, v in gen_raw.items() if not k.startswith("_")})
+        gen_cfg = GenerationConfig(**reference_settings(rules))
+        model.generation_config = gen_cfg   # what generate fills unset values from: the same rules, nothing more
         reference = []
         for k in range(len(crops)):
             ids = torch.tensor([[placeholder] * n_image + prompt_ids])
             outs = model.generate(input_ids=ids, pixel_values=torch.from_numpy(pixels[k:k + 1]),
-                                  attention_mask=torch.ones_like(ids), generation_config=gen_cfg,
-                                  max_new_tokens=MAX_NEW_TOKENS, num_beams=1, do_sample=False)
+                                  attention_mask=torch.ones_like(ids), generation_config=gen_cfg)
             seq = [int(t) for t in outs[0].tolist()]
             reference.append(seq[1:] if seq and seq[0] == rules["decoder_start_token_id"] else seq)
     print(f"reference: {n_image} image tokens a 64 px crop")
@@ -320,7 +361,7 @@ def main(argv=None) -> int:
             self.register_buffer("prompt", torch.tensor([prompt_ids], dtype=torch.long), persistent=False)
 
         def forward(self, pixel_values):
-            image = self.core.multi_modal_projector(self.core.vision_tower(pixel_values).last_hidden_state)
+            image = self.core.multi_modal_projector(hidden_states(self.core.vision_tower(pixel_values)))
             words = self.core.get_input_embeddings()(self.prompt).expand(pixel_values.shape[0], -1, -1)
             embeds = torch.cat([image, words.to(image.dtype)], dim=1)
             # no mask: every crop has the same 64 px and the same prompt, so nothing is padding (as the ones the
@@ -361,7 +402,7 @@ def main(argv=None) -> int:
                 "image": {"side": SIDE, "resample": "bilinear", "rescale_factor": scale,
                           "image_mean": mean.ravel().tolist(), "image_std": std.ravel().tolist()},
                 "prompt": PROMPT, "prompt_text": PROMPT_TEXT, "prompt_ids": prompt_ids, "image_tokens": n_image,
-                "generation": rules, "fp16": not args.fp32,
+                "generation": rules, "generation_sources": rule_sources(gen_raw, rules), "fp16": not args.fp32,
                 "versions": {"python": sys.version.split()[0], "torch": torch.__version__,
                              "transformers": transformers.__version__, "tokenizers": tokenizers.__version__,
                              "safetensors": safetensors.__version__, "openvino": ov.__version__,

@@ -74,8 +74,9 @@ class FakeEngine:
 
     rev, device = "test-rev", "FAKE"
 
-    def __init__(self, captions: dict[bytes, str], delay: float = 0.0, gate: threading.Event | None = None):
-        self.captions, self.delay, self.gate = captions, delay, gate
+    def __init__(self, captions: dict[bytes, str], delay: float = 0.0, gate: threading.Event | None = None,
+                 per_crop: float = 0.0):
+        self.captions, self.delay, self.gate, self.per_crop = captions, delay, gate, per_crop
         self.seen: list[int] = []
 
     def load(self):
@@ -84,8 +85,8 @@ class FakeEngine:
 
     def name(self, pngs):
         self.seen.append(len(pngs))
-        if self.delay:
-            time.sleep(self.delay)
+        if self.delay or self.per_crop:
+            time.sleep(self.delay + self.per_crop * len(pngs))
         return [(self.captions.get(p), 0.9 if p in self.captions else 0.1) for p in pngs]
 
 
@@ -216,6 +217,62 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(gone.ready())
         self.assertEqual(gone.fails, 1)
 
+    def test_review_a_call_that_ran_out_of_time_is_waited_out_not_failed_again(self):
+        """12-14 (review): the service (one thread) finishes a call its caller gave up on; the health after it
+        would queue behind it and fail too."""
+        self.gate.set()
+        self.warm.join(5)
+        self.engine.delay = 0.3
+        slow = SeerClient(self.served.path, timeout=0.1, clock=self.clock)
+        with self.assertRaises(SeerError):
+            slow.name([("0001130705130101", crop("0001130705130101"))])
+        self.assertEqual((slow.fails, slow.calls), (1, 1))
+        self.assertFalse(slow.ready(), "the service is still at it: not asked")
+        self.assertEqual((slow.fails, slow.calls), (1, 1), "and not a failure")
+        self.engine.delay = 0.0
+        time.sleep(0.5)
+        self.clock.t += 0.2
+        self.assertTrue(slow.ready())
+        self.assertEqual(slow.fails, 0)
+
+    def test_review_ten_crops_at_nine_tenths_of_a_crop_s_time_never_rest(self):
+        """The go bar's 1 s a crop under a 2 s deadline, scaled down: one crop a call leaves room, and the seer
+        never rests (two a call used all of it, and three timeouts rested it)."""
+        self.gate.set()
+        self.warm.join(5)
+        self.engine.per_crop = 0.18
+        client = SeerClient(self.served.path, timeout=0.4, per_crop=0.4, clock=self.clock)
+        seer = Seer(client, crop=lambda png, box: png, today=Days("2026-12-14"))
+        seer.start(thread=False)
+        dhs = sorted(p.stem for p in SET.glob("*.png"))[:10]
+        for dh in dhs:
+            self.assertTrue(seer.offer(dh, crop(dh), (1, 2, 12, 12)))
+        steps = 0
+        while seer.queue and steps < 20:
+            self.assertTrue(seer.step())
+            steps += 1
+        self.assertEqual((len(seer.queue), client.failures, client.cooling()), (0, 0, False))
+        self.assertEqual(self.engine.seen, [1] * 10, "one crop a call")
+        self.assertEqual(seer.named_today, 10)
+
+    def test_review_a_model_that_failed_to_load_rests_it(self):
+        class Broken(FakeEngine):
+            def load(self):
+                raise RuntimeError("no GPU")
+
+        served = Served(Broken({}))
+        try:
+            client = SeerClient(served.path, clock=self.clock)
+            self.assertEqual(client.health()["state"], "failed")
+            self.assertFalse(client.ready())
+            self.assertFalse(client.ready())
+            self.assertTrue(client.cooling(), "three failed healths: resting, not asked on every wake")
+            self.assertEqual(client.calls, 3)
+            self.assertFalse(client.ready())
+            self.assertEqual(client.calls, 3)
+        finally:
+            served.close()
+
 
 class FakeClient:
     """The seer, answering from a table and counting its calls; ready unless told."""
@@ -230,6 +287,10 @@ class FakeClient:
 
     def cool_left(self):
         return 0.0
+
+    def note_failure(self, why):
+        self.failures += 1
+        self.noted = why
 
     def ready(self):
         return self.up
@@ -312,14 +373,29 @@ class HintCacheTest(unittest.TestCase):
     def test_the_forward_is_kept_up_before_a_call(self):
         tunnel = mock.Mock()
         tunnel.ensure.return_value = False
+        tunnel.take_failure.return_value = None
         self.seer.tunnel = tunnel
         self.seer.offer(DH[1], b"png", (1, 2, 12, 12))
         self.assertFalse(self.seer.step())
         self.assertEqual(self.client.calls, 0)
         tunnel.ensure.return_value = True
         self.assertTrue(self.seer.step())
+        self.assertEqual(self.client.failures, 0)
         self.seer.close()
         tunnel.stop.assert_called_once()
+
+    def test_review_a_forward_that_never_came_up_is_a_failure_and_none_starts_after_close(self):
+        tunnel = mock.Mock()
+        tunnel.ensure.return_value = False
+        tunnel.take_failure.return_value = "the forward ended before it came up (exit 255)"
+        self.seer.tunnel = tunnel
+        self.seer.offer(DH[1], b"png", (1, 2, 12, 12))
+        self.assertFalse(self.seer.step())
+        self.assertEqual((self.client.failures, self.client.noted[:11]), (1, "the forward"))
+        self.seer.close()
+        tunnel.ensure.reset_mock()
+        self.assertFalse(self.seer.step())
+        tunnel.ensure.assert_not_called()
 
     def test_the_cache_is_capped(self):
         with mock.patch.object(seer_module, "MAX_HINTS", 3):
@@ -443,12 +519,48 @@ class LearnHintTest(unittest.TestCase):
         self.assertTrue(self.v.knows(DH[5]))
         self.assertFalse(self.v.knows("0000000000000000"))
 
+    def test_through_her_click_a_hint_agreeing_with_it_is_a_word(self):
+        self.assertTrue(self.v.learn_effect(DH[1], BASE, "close", shape=XMARK, hint="close"))
+        self.assertEqual(self.v.match(DH[1], BASE, shape=XMARK), ("close", ""))
+        self.v.learn("gallery", DH[2], at(1.0, 2), source="vlm", shape=XMARK)
+        self.assertTrue(self.v.learn_effect(DH[2], at(1.0, 2), "close", shape=XMARK, hint="close"),
+                        "over her sight's guess")
+        self.v.learn_effect(DH[3], at(1.0, 3), "close", shape=XMARK)
+        self.assertTrue(self.v.learn_effect(DH[3], at(1.0, 3), "close", shape=XMARK, hint="exit"),
+                        "over a click's word this click repeats")
+        self.assertFalse(self.v.learn_effect(DH[4], at(1.0, 4), "menu", shape=XMARK, hint="close"),
+                         "a click that does not agree")
+
+    def test_review_menu_then_close_is_no_word(self):
+        """12-14 (review): the picture did two things; the click that cleared its word does not make one."""
+        self.v.learn_effect(DH[1], BASE, "menu", shape=XMARK)
+        self.assertFalse(self.v.learn_effect(DH[1], BASE, "close", shape=XMARK, hint="close"))
+        self.assertIsNone(self.v.find(DH[1], BASE))
+        self.assertEqual(self.v.words, [])
+
+    def test_review_a_mixed_picture_takes_no_hint(self):
+        self.v.mark_mixed(DH[1], BASE)
+        self.assertFalse(self.v.learn_effect(DH[1], BASE, "close", shape=XMARK, hint="close"))
+        self.assertFalse(self.v.learn_hint("close", DH[1], BASE, shape=XMARK))
+        self.assertFalse(any(w.get("source") == "vlm" for w in self.v.words))
+
+    def test_review_a_name_of_pictures_unlike_it_is_not_kept(self):
+        """As in the live case (the hollow square called "minimize" after the low line was): a name already kept
+        for a picture of another shape is not made a word for this one."""
+        self.v.learn("close", DH[1], BASE, source="told", shape=XMARK)
+        self.assertFalse(self.v.learn_hint("close", DH[3], at(1.0, 3), shape=SQUARE))
+        self.assertFalse(self.v.learn_effect(DH[2], at(1.0, 2), "close", shape=SQUARE, hint="close"))
+        self.assertEqual(self.v.match(DH[2], at(1.0, 2), shape=SQUARE), ("", "close"),
+                         "only the click's own tentative word")
+
 
 class TunnelTest(unittest.TestCase):
     def setUp(self):
         self.dir = short_dir()
         self.clock = Clock()
         self.started = []
+        self.kwargs = []
+        self.killed = []
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -460,6 +572,8 @@ class TunnelTest(unittest.TestCase):
             def __init__(self):
                 self.code = None
                 test.started.append(argv)
+                test.kwargs.append(kw)
+                self.pid = 40000 + len(test.started)
 
             def poll(self):
                 return self.code
@@ -474,9 +588,10 @@ class TunnelTest(unittest.TestCase):
                 self.code = -9
         return Process()
 
-    def tunnel(self):
+    def tunnel(self, command_of=lambda pid: None):
         return SeerTunnel("aetherseer@192.168.0.249", "~/.ssh/aether-seer", "/k/known", self.dir / "seer.sock",
-                          popen=self.popen, clock=self.clock)
+                          popen=self.popen, clock=self.clock, command_of=command_of,
+                          kill=lambda pid, sig: self.killed.append((pid, sig)))
 
     def test_the_command_is_a_pinned_forward_only_ssh(self):
         argv = self.tunnel().argv()
@@ -511,6 +626,97 @@ class TunnelTest(unittest.TestCase):
         t.stop()
         self.assertFalse((self.dir / "seer.sock").exists())
         sock.close()
+
+    def test_review_in_the_daemon_s_group_and_never_started_after_stop(self):
+        t = self.tunnel()
+        t.ensure()
+        self.assertNotIn("start_new_session", self.kwargs[0], "launchd's stop of the daemon ends it too")
+        t.stop()
+        self.clock.t += 60
+        self.assertFalse(t.ensure())
+        self.assertEqual(len(self.started), 1, "a step still running after close starts no ssh")
+        self.assertIsNone(t.take_failure(), "stopped: no failure")
+
+    def test_review_a_stale_socket_is_removed_before_ssh_starts(self):
+        old = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old.bind(str(self.dir / "seer.sock"))
+        old.close()
+        t = self.tunnel()
+        self.assertFalse(t.ensure())
+        self.assertFalse((self.dir / "seer.sock").exists())
+        self.assertFalse(t.ensure(), "logging in: not up")
+
+    def test_review_a_forward_that_ended_before_it_came_up_is_a_failure(self):
+        t = self.tunnel()
+        t.ensure()
+        t.process.code = 255
+        self.clock.t += 31
+        t.ensure()
+        self.assertIn("before it came up (exit 255)", t.take_failure())
+        self.assertIsNone(t.take_failure(), "said once")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(str(self.dir / "seer.sock"))
+        self.assertTrue(t.ensure())
+        t.process.code = 255
+        self.clock.t += 31
+        t.ensure()
+        self.assertIsNone(t.take_failure(), "it came up, then ended: no failure of its own")
+        sock.close()
+
+    def test_review_its_pid_is_kept_and_one_left_before_is_ended(self):
+        t = self.tunnel()
+        t.ensure()
+        pidfile = self.dir / "seer.pid"
+        self.assertEqual(pidfile.read_text().strip(), str(t.process.pid))
+        self.assertEqual(pidfile.stat().st_mode & 0o777, 0o600)
+        ours = " ".join(t.argv())
+        alive = self.tunnel(command_of=lambda pid: (os.getpid(), ours))
+        alive.ensure()
+        self.assertEqual(self.killed, [], "its parent lives (another run keeps it): left alone")
+        (self.dir / "seer.pid").write_text("40001\n")
+        again = self.tunnel(command_of=lambda pid: (1, ours) if pid == 40001 else None)
+        again.ensure()
+        self.assertEqual(self.killed, [(40001, seer_module.signal.SIGTERM)])
+        self.assertEqual(pidfile.read_text().strip(), "40003")
+        other = self.tunnel(command_of=lambda pid: (1, "ssh -N -L /else:/run/x aetherseer@192.168.0.249"))
+        other.ensure()
+        self.assertEqual(len(self.killed), 1, "not our forward: left alone")
+        t.process.code = 0
+        t.stop()
+
+    def test_review_a_real_process_left_before_is_ended(self):
+        """A forward whose daemon died: its parent is gone (a shell that started it in the background and ended)."""
+        local = self.dir / "seer.sock"
+        target = "aetherseer@192.168.0.249"
+        line = (f"'{sys.executable}' -c 'import time; time.sleep(60)' -L {local}:/run/aether-seer/seer.sock {target}"
+                " >/dev/null 2>&1 & echo $!")
+        pid = int(subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, timeout=10).stdout)
+
+        def gone() -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+        try:
+            for _ in range(50):
+                if (seer_module._command_of(pid) or (0, ""))[0] == 1:
+                    break
+                time.sleep(0.05)
+            ppid, seen = seer_module._command_of(pid)
+            self.assertEqual(ppid, 1)
+            self.assertIn(f"-L {local}:/run/aether-seer/seer.sock {target}", seen)
+            (self.dir / "seer.pid").write_text(f"{pid}\n")
+            t = SeerTunnel(target, "k", "k", local, popen=self.popen, clock=self.clock)
+            t.ensure()
+            for _ in range(100):
+                if gone():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(gone())
+        finally:
+            if not gone():
+                os.kill(pid, 9)
 
 
 class ServicePartsTest(unittest.TestCase):
@@ -631,17 +837,80 @@ class ConvertTest(unittest.TestCase):
             convert_module.generation_rules(dict(florence, repetition_penalty=1.3), {})
         self.assertTrue(convert_module.generation_rules(dict(florence, repetition_penalty=1.0), {}))
 
+    def test_review_the_reference_decodes_by_the_service_s_rules(self):
+        """12-14 (review): a rule only the text config has is applied by both, and its source is recorded."""
+        gen = {"decoder_start_token_id": 2, "eos_token_id": 2, "pad_token_id": 1}
+        text = {"forced_bos_token_id": 0, "forced_eos_token_id": 2, "no_repeat_ngram_size": 3}
+        rules = convert_module.generation_rules(gen, text)
+        settings = convert_module.reference_settings(rules)
+        self.assertEqual({k: settings[k] for k in rules}, rules)
+        self.assertEqual((settings["num_beams"], settings["do_sample"], settings["max_new_tokens"]), (1, False, 20))
+        self.assertEqual(convert_module.rule_sources(gen, rules),
+                         {"decoder_start_token_id": "generation_config.json", "eos_token_id": "generation_config.json",
+                          "pad_token_id": "generation_config.json", "forced_bos_token_id": "text_config",
+                          "forced_eos_token_id": "text_config", "no_repeat_ngram_size": "text_config",
+                          "max_new_tokens": "OmniParser"})
+        source = (DEPLOY / "convert_icon_caption.py").read_text()
+        self.assertIn("GenerationConfig(**reference_settings(rules))", source)
+        self.assertIn("model.generation_config = gen_cfg", source)
+
+    def test_review_image_features_in_every_form(self):
+        class Tensor:
+            def __init__(self, name):
+                self.name, self.shape = name, (1, 5, 768)
+
+        class Output:
+            def __init__(self, **kw):
+                self.__dict__.update(kw)
+
+        projected, hidden = Tensor("projected"), Tensor("hidden")
+        pick = convert_module.image_features
+        self.assertIs(pick(Output(last_hidden_state=hidden, pooler_output=projected)), projected)
+        self.assertIs(pick((hidden, projected)), projected)
+        self.assertIs(pick(projected), projected, "a plain tensor of a 1-crop batch is no tuple to index")
+        self.assertIs(pick((projected,)), projected)
+        with self.assertRaises(SystemExit):
+            pick(Output(last_hidden_state=hidden, pooler_output=None))
+        states = convert_module.hidden_states
+        self.assertIs(states(Output(last_hidden_state=hidden)), hidden)
+        self.assertIs(states((hidden, projected)), hidden)
+        self.assertIs(states(hidden), hidden)
+        with self.assertRaises(SystemExit):
+            states(Output())
+
 
 class DeployTest(unittest.TestCase):
     def test_the_unit_is_locked_down(self):
         unit = (DEPLOY / "aether-seer.service").read_text()
         for line in ("User=ych", "SupplementaryGroups=render", "PrivateNetwork=yes", "ProtectSystem=strict",
-                     "ProtectHome=read-only", "Nice=10", "MemoryMax=4G", "RuntimeDirectory=aether-seer",
+                     "Nice=10", "MemoryMax=4G", "RuntimeDirectory=aether-seer",
                      "CacheDirectory=aether-seer", "StateDirectory=aether-seer",
                      "Environment=OPENVINO_TELEMETRY_OPTOUT=1", "Environment=SEER_SOCKET=/run/aether-seer/seer.sock",
-                     "NoNewPrivileges=yes"):
+                     "NoNewPrivileges=yes",
+                     # 12-14 (review): no home but its own two folders, no /run/user (ych's session bus), no device
+                     # but the GPU's, the model read-only
+                     "ProtectHome=tmpfs", "BindReadOnlyPaths=/home/ych/aether-seer/venv /home/ych/aether-seer/app",
+                     "InaccessiblePaths=/run/user", "DevicePolicy=closed", "DeviceAllow=char-drm rw",
+                     "ReadOnlyPaths=-/var/lib/aether-seer/ir", "SystemCallFilter=@system-service",
+                     "ProtectProc=invisible", "ProtectClock=yes", "RestrictNamespaces=yes", "CapabilityBoundingSet=",
+                     "RuntimeDirectoryPreserve=yes"):
             self.assertIn(f"\n{line}\n", unit)
         self.assertNotIn("PrivateDevices", unit, "the iGPU is a device")
+        self.assertNotIn("ProtectHome=read-only", unit, "tmpfs: ych's home is not there at all")
+        root = [l for l in unit.splitlines() if "=+" in l]
+        self.assertEqual(len(root), 1, "one step as root: the jail's bind")
+        self.assertIn("mount --bind /run/aether-seer /srv/aether-seer-jail/run/aether-seer", root[0])
+        self.assertIn("remount,bind,ro", root[0])
+
+    def test_review_the_forward_only_login_is_chrooted(self):
+        """12-14 (review): permitopen/PermitOpen limit TCP only; a jail limits which unix sockets a -L reaches."""
+        readme = (DEPLOY / "README.md").read_text()
+        match = readme[readme.index("Match User aetherseer"):]
+        match = match[:match.index("```")]
+        self.assertIn("ChrootDirectory /srv/aether-seer-jail", match)
+        self.assertIn("AllowStreamLocalForwarding local", match)
+        self.assertIn("-L /tmp/seer-no.sock:/run/dbus/system_bus_socket", readme, "the check that it holds")
+        self.assertNotIn("reaches only this socket", readme)
 
     def test_pinned(self):
         runtime = (DEPLOY / "requirements-runtime.txt").read_text().split("\n")

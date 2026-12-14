@@ -1,6 +1,7 @@
 # The seer (M41): OmniParser v2's icon_caption on the G16's iGPU, for Aether's eyes on the Mac.
 # It answers only on its unix socket; the Mac reaches that socket through an ssh forward made by a
-# forward-only login (README.md). No network, a read-only system and home, 4 GB at most.
+# forward-only login, chrooted to a jail that holds only the socket's directory (README.md). No network, a
+# read-only system, no home but its own venv and app, no devices but the GPU's, 4 GB at most.
 [Unit]
 Description=Aether seer: icon names on the Intel iGPU (OpenVINO)
 Documentation=file:///home/ych/aether-seer/app/README.md
@@ -18,22 +19,47 @@ Environment=SEER_CACHE_DIR=/var/cache/aether-seer
 Environment=SEER_DEVICE=GPU
 RuntimeDirectory=aether-seer
 RuntimeDirectoryMode=0750
+# kept across restarts, so the jail's bind of it (below) stays on the directory the socket is in
+RuntimeDirectoryPreserve=yes
 CacheDirectory=aether-seer
 CacheDirectoryMode=0700
 StateDirectory=aether-seer
 StateDirectoryMode=0750
+# the one step as root ("+": outside this sandbox): the socket's directory, read-only, into the forward-only
+# login's jail (sshd's ChrootDirectory, README step 5), once a boot
+ExecStartPre=+/bin/sh -c 'mountpoint -q /srv/aether-seer-jail/run/aether-seer || { mount --bind /run/aether-seer /srv/aether-seer-jail/run/aether-seer && mount -o remount,bind,ro /srv/aether-seer-jail/run/aether-seer; }'
 UMask=0007
 PrivateNetwork=yes
 ProtectSystem=strict
-ProtectHome=read-only
+# 12-14 (review): no home at all (ych's keys and configs, and /run/user: ych's session bus, whose user manager
+# would start anything outside this sandbox) but the venv and the app, read-only
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/ych/aether-seer/venv /home/ych/aether-seer/app
+InaccessiblePaths=/run/user
+# the model is read, never written (the manifest's sha256s are checked against files the service cannot change)
+ReadOnlyPaths=-/var/lib/aether-seer/ir
+# no device but the GPU's render nodes (and the usual null, zero, random)
+DevicePolicy=closed
+DeviceAllow=char-drm rw
 PrivateTmp=yes
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
 RestrictAddressFamilies=AF_UNIX
 RestrictRealtime=yes
 LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# no MemoryDenyWriteExecute: OpenVINO's CPU plugin (SEER_DEVICE=CPU, and the GPU plugin's host side) compiles code
 Nice=10
 MemoryMax=4G
 Restart=on-failure

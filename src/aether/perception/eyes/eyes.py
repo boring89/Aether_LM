@@ -20,7 +20,7 @@ from ..vision import PerceptionError
 from .kit import VERSION, EyesKit
 from .render import render
 from .scene import Element, Scene, build_scene
-from .vocab import SAME, Vocabulary, plain, verdict
+from .vocab import SAME, Vocabulary, plain
 
 log = logging.getLogger(__name__)
 
@@ -155,13 +155,11 @@ class Eyes:
         if effect and pictured(element) and not element.name:
             fp = self._print(png, element.extra.get("pbox") or element.box, element.fp)
             sd, shape, spot = element.extra.get("sd", 99), element.extra.get("shape", ""), element.extra.get("spot")
-            self.vocab.learn_effect(element.dh, fp, effect, element.kind, sd, shape=shape, spot=spot)
-            # M41: the seer's hint is a word only when what her own click did agrees with it (round 3's rule)
-            hint = element.extra.get("seer")
-            if hint and verdict(hint, effect) == "agree" and \
-                    self.vocab.learn_hint(hint, element.dh, fp, element.kind, sd, shape=shape, spot=spot):
-                if self.seer is not None:
-                    self.seer.note_promoted()
+            # M41: the seer's hint is a word only when what her own click did agrees with it (round 3's rule);
+            # 12-14 (review): judged inside the vocabulary, which still knows what the picture was before the click
+            if self.vocab.learn_effect(element.dh, fp, effect, element.kind, sd, shape=shape, spot=spot,
+                                       hint=element.extra.get("seer")) and self.seer is not None:
+                self.seer.note_promoted()
             self.vocab.save()
 
     def new_session(self) -> None:

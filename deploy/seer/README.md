@@ -5,7 +5,8 @@ MIT) converted to OpenVINO IR and run on the G16's Intel Arc iGPU, behind a unix
 through an ssh forward that the daemon keeps up when `AETHER_SEER=1`. Aether's eyes work exactly as before without
 it; nothing here is needed for them.
 
-Steps marked **(sudo)** are yours to run. Nothing in this folder runs as root, and the service has no network.
+Steps marked **(sudo)** are yours to run. Nothing in this folder runs as root but one bind mount at the service's
+start (the socket's directory into the login's jail, step 5), and the service has no network.
 
 | What | Where on the G16 |
 |---|---|
@@ -13,8 +14,9 @@ Steps marked **(sudo)** are yours to run. Nothing in this folder runs as root, a
 | this folder | `~/aether-seer/app` |
 | conversion venv (temporary) | `~/aether-seer/convert-venv` |
 | runtime venv | `~/aether-seer/venv` |
-| converted model | `~/aether-seer/ir`, installed to `/var/lib/aether-seer/ir` |
+| converted model | `~/aether-seer/ir`, installed to `/var/lib/aether-seer/ir` (owner root, read-only to the service) |
 | socket | `/run/aether-seer/seer.sock` (owner ych, group aether-seer, 0660, in a 0750 directory) |
+| the forward-only login's jail | `/srv/aether-seer-jail` (root), where `/run/aether-seer` is bound read-only |
 | kernel cache | `/var/cache/aether-seer` |
 
 ## 1. The GPU driver **(sudo)**
@@ -64,7 +66,10 @@ venv/bin/pip install --only-binary :all: -r app/requirements-runtime.txt
 
 sudo groupadd --system aether-seer
 sudo install -d -o ych -g aether-seer -m 0750 /var/lib/aether-seer
-sudo cp -r ir /var/lib/aether-seer/ir && sudo chown -R ych:aether-seer /var/lib/aether-seer/ir
+sudo cp -r ir /var/lib/aether-seer/ir
+sudo chown -R root:aether-seer /var/lib/aether-seer/ir && sudo chmod -R u=rwX,g=rX,o= /var/lib/aether-seer/ir
+sudo install -d -o root -g root -m 0755 /srv/aether-seer-jail /srv/aether-seer-jail/run
+sudo install -d -o root -g root -m 0755 /srv/aether-seer-jail/run/aether-seer   # the bind's mount point
 sudo cp app/aether-seer.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now aether-seer
@@ -77,14 +82,18 @@ Check it on the G16 (warming takes a while the first time: the GPU compiles its 
 sudo -u ych curl -s --unix-socket /run/aether-seer/seer.sock http://seer/health
 ```
 
-If the GPU does not load (`/health` says `failed`), the error is in the journal; `RestrictAddressFamilies=AF_UNIX`
-and the `render` group are the first things to look at. `SEER_DEVICE=CPU` in the unit runs it on the CPU instead
+If the GPU does not load (`/health` says `failed`), the error is in the journal; `RestrictAddressFamilies=AF_UNIX`,
+the `render` group, `DevicePolicy=closed` with `DeviceAllow=char-drm rw` and `SystemCallFilter=@system-service`
+are the first things to look at (relax one at a time, and say which in docs/m41.md). `SEER_DEVICE=CPU` in the unit runs it on the CPU instead
 (only for a comparison: the go measurement is on the GPU).
 
 ## 5. A forward-only login for the Mac **(sudo)**
 
-The Mac never logs in as ych for this: a system user whose key may only forward a unix socket, and whose group
-reaches only this socket.
+The Mac never logs in as ych for this: a system user whose key may only forward a unix socket. 12-14 (review):
+`permitopen`/`PermitOpen` limit only TCP forwards; nothing in sshd limits which unix socket a `-L` may reach. So the
+login is **chrooted** to `/srv/aether-seer-jail`, which holds nothing but the socket's directory (bound there,
+read-only, by the unit's `ExecStartPre`): sshd's child for the login runs in the jail, so a forward resolves its
+path there, and `/run/aether-seer/seer.sock` is the only socket it can find.
 
 ```sh
 sudo useradd --system --create-home --shell /usr/sbin/nologin --groups aether-seer aetherseer
@@ -102,6 +111,7 @@ and in `/etc/ssh/sshd_config` (then `sudo systemctl reload ssh`):
 
 ```
 Match User aetherseer
+    ChrootDirectory /srv/aether-seer-jail
     AllowStreamLocalForwarding local
     AllowTcpForwarding no
     PermitListen none
@@ -113,8 +123,23 @@ Match User aetherseer
     ForceCommand /usr/sbin/nologin
 ```
 
+`sudo sshd -t` before the reload: it refuses a jail that is not root's all the way down.
+
 The G16's host key is already pinned on the Mac in `~/.ssh/aether-vm.known_hosts` (the workshop VM's), which the
 seer's forward uses too (`AETHER_SEER_KNOWN_HOSTS`).
+
+Check the jail from the Mac (with the service up). The seer's socket answers through it; any other does not:
+
+```sh
+F="-F /dev/null -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/aether-vm.known_hosts -i $HOME/.ssh/aether-seer"
+ssh $F -N -L /tmp/seer-ok.sock:/run/aether-seer/seer.sock aetherseer@192.168.0.249 &
+sleep 2; curl -s --unix-socket /tmp/seer-ok.sock http://seer/health; kill %1; rm -f /tmp/seer-ok.sock
+ssh $F -N -L /tmp/seer-no.sock:/run/dbus/system_bus_socket aetherseer@192.168.0.249 &
+sleep 2; curl -s --unix-socket /tmp/seer-no.sock http://x/; echo "exit $? (must fail)"; kill %1; rm -f /tmp/seer-no.sock
+```
+
+The first prints the health; the second must fail (ssh says `open failed: connect failed`), and so must any
+other path.
 
 ## 6. On the Mac
 
@@ -131,6 +156,11 @@ AETHER_SEER_NAMES_PER_DAY=300                  # default
 
 ## Updating or removing
 
-A new conversion: steps 3 and the `cp` of step 4, then `sudo systemctl restart aether-seer`. Removing:
-`sudo systemctl disable --now aether-seer`, delete the unit, `/var/lib/aether-seer`, `/var/cache/aether-seer`,
-`~/aether-seer`, the `aetherseer` user and its `Match` block.
+A new conversion: step 3, `sudo rm -rf /var/lib/aether-seer/ir`, the `cp`, `chown` and `chmod` of step 4, then
+`sudo systemctl restart aether-seer`. Removing:
+`sudo systemctl disable --now aether-seer`, `sudo umount /srv/aether-seer-jail/run/aether-seer`, delete the unit,
+`/var/lib/aether-seer`, `/var/cache/aether-seer`, `/srv/aether-seer-jail`, `~/aether-seer`, the `aetherseer` user and
+its `Match` block.
+
+The service runs as ych (as planned). A system user of its own would contain it further (nothing of ych's to read
+or to be); that is for the user to choose.

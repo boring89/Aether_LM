@@ -659,9 +659,14 @@ class Vocabulary:
         """M41 (12-14): the seer's hint for a picture, made a word because what her own click did agrees with it (the
         caller has checked ``verdict``), exactly as her sight's guess is made sure (``learn_effect``). It is kept as
         her sight's word, proved by her click (``source: vlm, proved: did, seer: true``), over a click's effect or a
-        guess; never over a label, her own word or a word already proved. False when nothing was kept."""
+        guess; never over a label, her own word or a word already proved. False when nothing was kept. 12-14
+        (review): called by ``learn_effect`` (``hint=``), which knows what the click found; and, as round 3 keeps
+        her sight's guess, never for a mixed picture (``is_mixed``) or a name already given to pictures unlike this
+        one (``_unlike``: the maximise called "minimize")."""
         name = clean_name(name)
         if name is None or (plain(dh, sd) and not fp):
+            return False
+        if self.is_mixed(dh, fp, sd) or self._unlike(name, shape):
             return False
         found = self.find(dh, fp, sd)
         if found is not None and found[1] <= SAME:
@@ -722,13 +727,28 @@ class Vocabulary:
         self._remember(found[0], shape, spot)
 
     def learn_effect(self, dh: str, fp: str | None, effect: str, kind: str = "icon", sd: float = 99.0,
-                     shape: str = "", spot=None) -> None:
+                     shape: str = "", spot=None, hint: str | None = None) -> bool:
         """What clicking a nameless icon did: a tentative name, made sure the second time, cleared by a
-        different effect."""
+        different effect. M41 (12-14): ``hint`` is the seer's word for the picture; it becomes a word
+        (``learn_hint``) when this click agrees with it and the picture had, before the click, no word, a guess, or
+        a click's word that this click repeats: never when the click cleared a word the picture's clicks disagree
+        on (a menu once, a close now: the picture is not to be trusted yet). True when the hint became a word."""
         name = clean_name(effect)
         if not name or (plain(dh, sd) and not fp):
-            return
+            return False
         found = self.find(dh, fp, sd)
+        hint = clean_name(hint) if hint else None
+        # judged before the click's own word joins the vocabulary (it would make any shape look like the name's)
+        promote = (hint is not None and verdict(hint, name) == "agree" and not self.is_mixed(dh, fp, sd)
+                   and not self._unlike(hint, shape))
+        if promote and found is not None and found[1] <= SAME:
+            before = self.words[found[0]]
+            promote = ((before.get("source") == "vlm" and before.get("tentative"))
+                       or (before.get("source") == "did" and before.get("name") == name))
+        self._effect(found, name, dh, fp, kind, sd, shape, spot)
+        return promote and self.learn_hint(hint, dh, fp, kind, sd, shape=shape, spot=spot)
+
+    def _effect(self, found, name: str, dh: str, fp: str | None, kind: str, sd: float, shape: str, spot) -> None:
         if found is None or found[1] > SAME:
             if not fp:
                 return
