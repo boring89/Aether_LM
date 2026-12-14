@@ -2,7 +2,7 @@
 """M45: one scripted visit to the world, against a real server, and the same visit against the Python
 rules, compared step by step. The server must be freshly started on an empty data folder.
 
-    python scripts/world_smoke.py tcp:127.0.0.1:7471
+    python scripts/world_smoke.py tcp:127.0.0.1:7471   # a server started with --body line (M51)
     python scripts/world_smoke.py ssh:ych@192.168.0.249 --command /home/ych/aether-world/relay.py
     python scripts/world_smoke.py --fake            # the Python world against itself
 
@@ -124,6 +124,23 @@ VISIT = [
     ("camera_take", "cam-2", None),
     ("camera_switch", "cam-1", None),       # off, from far away
     ("look_around", None, None),
+    # M51: sitting, lying, getting up (the rules' part; a server with --body line moves her).
+    ("sit", "bench", None),                 # refused: too far
+    ("sit", "oak-tree", None),              # refused: not a seat
+    ("lie_down", None, None),
+    ("go_to", "pond", None),                # refused: not standing
+    ("sit", None, None),                    # refused: not standing
+    ("camera_place", None, None),           # refused: not standing
+    ("get_up", None, None),
+    ("get_up", None, None),                 # refused: already standing
+    ("sit", None, None),
+    ("look_around", None, None),
+    ("get_up", None, None),
+    ("go_to", "bench", None),
+    ("wait", 30),
+    ("sit", "bench", None),
+    ("look_around", None, None),
+    ("get_up", None, None),
 ]
 
 

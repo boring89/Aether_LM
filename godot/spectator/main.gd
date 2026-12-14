@@ -43,6 +43,14 @@ var cache := {}
 var things := {}       # id -> {node, key}
 var body_node: Node3D
 var body_anim: AnimationPlayer
+## M51: her ragdoll's parts, in the order of godot/world/ragdoll.gd's NAMES, with the same shapes.
+const RAGDOLL := [["box", [0.30, 0.16, 0.18]], ["box", [0.26, 0.18, 0.16]], ["box", [0.32, 0.22, 0.18]],
+	["sphere", [0.10]], ["capsule", [0.045, 0.30]], ["capsule", [0.04, 0.26]], ["box", [0.04, 0.16, 0.08]],
+	["capsule", [0.045, 0.30]], ["capsule", [0.04, 0.26]], ["box", [0.04, 0.16, 0.08]],
+	["capsule", [0.065, 0.42]], ["capsule", [0.05, 0.40]], ["box", [0.09, 0.06, 0.24]],
+	["capsule", [0.065, 0.42]], ["capsule", [0.05, 0.40]], ["box", [0.09, 0.06, 0.24]]]
+var body_pose: Array = []
+var ragdoll_parts: Array = []
 var body_target := Vector3.ZERO
 var body_moving := false
 var ground: MeshInstance3D
@@ -142,7 +150,7 @@ func _network(delta: float) -> void:
 		_send({"op": "subscribe"})
 		next_poll = age
 	if age >= next_poll:
-		next_poll = age + POLL
+		next_poll = age + (POLL if body_pose.is_empty() else 0.15)  # a ragdoll moves too much for two a second
 		_send({"op": "state"})
 	var available := peer.get_available_bytes()
 	if available > 0:
@@ -171,6 +179,7 @@ func _network(delta: float) -> void:
 			time_info = message["time"]
 			weather_info = message["weather"]
 			agent = message.get("agent")
+			body_pose = message.get("pose", [])
 
 
 # ---------------------------------------------------------------------- models
@@ -376,6 +385,29 @@ func _build() -> void:
 		body_node.add_child(figure)
 	body_node.visible = false
 	add_child(body_node)
+	var skin := StandardMaterial3D.new()
+	skin.albedo_color = Color(0.93, 0.86, 0.95)
+	for spec in RAGDOLL:
+		var part := MeshInstance3D.new()
+		match spec[0]:
+			"box":
+				var m := BoxMesh.new()
+				m.size = Vector3(spec[1][0], spec[1][1], spec[1][2])
+				part.mesh = m
+			"sphere":
+				var m := SphereMesh.new()
+				m.radius = spec[1][0]
+				m.height = spec[1][0] * 2.0
+				part.mesh = m
+			_:
+				var m := CapsuleMesh.new()
+				m.radius = spec[1][0]
+				m.height = spec[1][1]
+				part.mesh = m
+		part.material_override = skin
+		part.visible = false
+		add_child(part)
+		ragdoll_parts.append(part)
 	body_anim = body_node.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if body_anim != null:
 		for name in ["idle", "walk"]:
@@ -459,6 +491,7 @@ func _film() -> void:
 		time_info = frame["time"]
 		weather_info = frame["weather"]
 		agent = frame.get("agent")
+		body_pose = frame.get("pose", [])
 		pose = frame["camera"]
 		_sync(1.0)
 		_place_camera()
@@ -516,7 +549,10 @@ func _sync(delta: float) -> void:
 			things[id] = {"node": node, "key": key, "placed": false}
 		var at: Array = _where(o)
 		var target := _on_ground(at[0], at[1])
-		if o["held"]:
+		if o["held"] and not body_pose.is_empty():
+			var hand: Node3D = ragdoll_parts[6]
+			target = hand.global_transform * Vector3(0, -0.1, -0.03)
+		elif o["held"]:
 			var forward := body_node.global_transform.basis.z
 			target = body_node.position + Vector3(0, 0.75, 0) + forward * 0.35
 		elif o["in"] != null and objects.has(o["in"]):
@@ -532,46 +568,58 @@ func _sync(delta: float) -> void:
 			entry["node"].position = entry["node"].position.lerp(target, minf(1.0, delta * 10.0))
 
 	# her
-	body_node.visible = true  # her body stays where she left it, whether she is in it or not
-	var b: Array = world_state["body"]["at"]
-	body_target = _on_ground(b[0], b[1])
-	var walk = world_state["body"]["walk"]
-	if walk != null and film_path == "":  # between two states she keeps walking, as the world moves her
-		var to := Vector2(walk["to"][0], walk["to"][1])
-		var here := Vector2(body_node.position.x, body_node.position.z)
-		var step := float(definition["walk_speed"]) * delta
-		if here.distance_to(to) > step:
-			here = here.move_toward(to, step)
-			if here.distance_to(Vector2(b[0], b[1])) < 1.5:  # never far from what the world last said
-				body_target = _on_ground(here.x, here.y)
-	# only for the eye: "at the pond" is its middle in the rules; she is drawn on the shore
-	var pond: Dictionary = definition["pond"]
-	var from_pond := Vector2(body_target.x - pond["at"][0], body_target.z - pond["at"][1])
-	if from_pond.length() < float(pond["radius"]):
-		var shore := from_pond.normalized() if from_pond.length() > 0.05 else Vector2(0.8, 0.6)
-		body_target = _on_ground(pond["at"][0] + shore.x * float(pond["radius"]), pond["at"][1] + shore.y * float(pond["radius"]))
-	if walk == null:  # and beside a trunk, not inside it
-		for id in objects:
-			var o: Dictionary = objects[id]
-			if o["kind"] != "tree" or o["held"]:
-				continue
-			var away := Vector2(body_target.x - o["at"][0], body_target.z - o["at"][1])
-			if away.length() < 0.9:
-				var out := away.normalized() if away.length() > 0.05 else Vector2(0.6, 0.8)
-				body_target = _on_ground(o["at"][0] + out.x * 0.9, o["at"][1] + out.y * 0.9)
-	var before := body_node.position
-	body_node.position = body_node.position.lerp(body_target, minf(1.0, delta * 8.0)) if walk == null else body_target
-	_cameras()
-	if before.distance_to(body_target) > 20.0:
-		body_node.position = body_target
-	var moved := Vector2(body_node.position.x - before.x, body_node.position.z - before.z)
-	body_moving = walk != null
-	if moved.length() > 0.001:
-		body_node.rotation.y = lerp_angle(body_node.rotation.y, atan2(moved.x, moved.y), minf(1.0, delta * 8.0))
-	if body_anim != null:
-		var wanted := "walk" if body_moving else "idle"
-		if body_anim.current_animation != wanted and body_anim.has_animation(wanted):
-			body_anim.play(wanted, 0.2)
+	var ragdoll := body_pose.size() == ragdoll_parts.size()
+	for i in ragdoll_parts.size():
+		ragdoll_parts[i].visible = ragdoll
+		if ragdoll:
+			var p: Array = body_pose[i]
+			var want := Transform3D(Basis(Quaternion(p[3], p[4], p[5], p[6]).normalized()), Vector3(p[0], p[1], p[2]))
+			ragdoll_parts[i].transform = want if film_path != "" else ragdoll_parts[i].transform.interpolate_with(want, minf(1.0, delta * 12.0))
+	if ragdoll:  # the old figure stays as the place the views follow, unseen
+		body_node.visible = false
+		body_node.position = Vector3(body_pose[0][0], body_pose[0][1] - 0.95, body_pose[0][2])
+		_cameras()
+	else:
+		body_node.visible = true  # her body stays where she left it, whether she is in it or not
+		var b: Array = world_state["body"]["at"]
+		body_target = _on_ground(b[0], b[1])
+		var walk = world_state["body"]["walk"]
+		if walk != null and film_path == "":  # between two states she keeps walking, as the world moves her
+			var to := Vector2(walk["to"][0], walk["to"][1])
+			var here := Vector2(body_node.position.x, body_node.position.z)
+			var step := float(definition["walk_speed"]) * delta
+			if here.distance_to(to) > step:
+				here = here.move_toward(to, step)
+				if here.distance_to(Vector2(b[0], b[1])) < 1.5:  # never far from what the world last said
+					body_target = _on_ground(here.x, here.y)
+		# only for the eye: "at the pond" is its middle in the rules; she is drawn on the shore
+		var pond: Dictionary = definition["pond"]
+		var from_pond := Vector2(body_target.x - pond["at"][0], body_target.z - pond["at"][1])
+		if from_pond.length() < float(pond["radius"]):
+			var shore := from_pond.normalized() if from_pond.length() > 0.05 else Vector2(0.8, 0.6)
+			body_target = _on_ground(pond["at"][0] + shore.x * float(pond["radius"]), pond["at"][1] + shore.y * float(pond["radius"]))
+		if walk == null:  # and beside a trunk, not inside it
+			for id in objects:
+				var o: Dictionary = objects[id]
+				if o["kind"] != "tree" or o["held"]:
+					continue
+				var away := Vector2(body_target.x - o["at"][0], body_target.z - o["at"][1])
+				if away.length() < 0.9:
+					var out := away.normalized() if away.length() > 0.05 else Vector2(0.6, 0.8)
+					body_target = _on_ground(o["at"][0] + out.x * 0.9, o["at"][1] + out.y * 0.9)
+		var before := body_node.position
+		body_node.position = body_node.position.lerp(body_target, minf(1.0, delta * 8.0)) if walk == null else body_target
+		_cameras()
+		if before.distance_to(body_target) > 20.0:
+			body_node.position = body_target
+		var moved := Vector2(body_node.position.x - before.x, body_node.position.z - before.z)
+		body_moving = walk != null
+		if moved.length() > 0.001:
+			body_node.rotation.y = lerp_angle(body_node.rotation.y, atan2(moved.x, moved.y), minf(1.0, delta * 8.0))
+		if body_anim != null:
+			var wanted := "walk" if body_moving else "idle"
+			if body_anim.current_animation != wanted and body_anim.has_animation(wanted):
+				body_anim.play(wanted, 0.2)
 
 	# the sky, the weather, the season
 	var seasons: Array = definition["seasons"]

@@ -28,11 +28,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from aether.world.replay import Replay, frames, load  # noqa: E402
+from aether.world.replay import Replay, frames, load, load_poses  # noqa: E402
 from aether.world.rules import load_definition  # noqa: E402
 
 GODOT = Path.home() / "aether-world-godot/Godot.app/Contents/MacOS/Godot"
-G16_LOG = "ych@192.168.0.249:/srv/aether-world/data/world/events-*.jsonl"
+G16_LOG = ["ych@192.168.0.249:/srv/aether-world/data/world/events-*.jsonl",
+           "ych@192.168.0.249:/srv/aether-world/data/world/poses-*.jsonl"]
 
 
 def main() -> int:
@@ -50,10 +51,12 @@ def main() -> int:
     log = Path(args.log)
     if args.fetch:
         log.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["scp", "-q", "-o", "BatchMode=yes", G16_LOG, str(log) + "/"], check=True)
+        subprocess.run(["scp", "-q", "-o", "BatchMode=yes", G16_LOG[0], str(log) + "/"], check=True)
+        subprocess.run(["scp", "-q", "-o", "BatchMode=yes", G16_LOG[1], str(log) + "/"])  # none before M51
     definition = load_definition()
     events = load(log)
-    replay = Replay(definition, events)
+    poses = load_poses(log)
+    replay = Replay(definition, events, poses)
     recordings = replay.recordings()
     print(f"{len(events)} events, {time.strftime('%m-%d %H:%M', time.localtime(replay.begin))} to "
           f"{time.strftime('%m-%d %H:%M', time.localtime(replay.end))}")
@@ -84,7 +87,7 @@ def main() -> int:
     try:
         count = 0
         with open(work / "frames.jsonl", "w", encoding="utf-8") as f:
-            for frame in frames(definition, events, recording, args.per_second, args.limit):
+            for frame in frames(definition, events, recording, args.per_second, args.limit, poses):
                 f.write(json.dumps(frame, separators=(",", ":")) + "\n")
                 count += 1
         (work / "png").mkdir()

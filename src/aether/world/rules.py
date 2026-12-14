@@ -91,6 +91,9 @@ def r2(x: float) -> float:
     return round(x, 2)
 
 
+STANDING_ONLY = ("go_to", "throw", "balance", "practise", "camera_place", "camera_take")
+
+
 class Rules:
     """The world's state and what may happen in it. ``now`` is real unix time, passed in by the caller."""
 
@@ -120,8 +123,11 @@ class Rules:
             for o in definition["objects"]:
                 self.objects[o["id"]] = self._thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
             self.body = {"at": [float(definition["spawn"][0]), float(definition["spawn"][1])], "holding": None,
-                         "facing": "north", "walk": None}
+                         "facing": "north", "walk": None, "posture": "standing", "seat": None}
         self.places = {p["id"]: p for p in definition["places"]}
+        # M51: with a body in the engine's physics, where she is and when she arrives is the physics' to say:
+        # the server sets ``body["at"]`` and calls ``arrive`` and ``fall``. Off, she walks a straight line.
+        self.physical = False
         self.last_phase = None
         self.last_spell = None
         self.last_hour = None
@@ -136,6 +142,7 @@ class Rules:
                 "surface": bool(props.get("surface")), "capacity": int(props.get("capacity", 0)),
                 "vessel": bool(props.get("vessel")), "water": False, "plant": None,
                 "mass": props.get("mass"), "mark": bool(props.get("mark")), "stand": bool(props.get("stand")),
+                "seat": float(props.get("seat", 0.0)),
                 "at": [float(at[0]), float(at[1])] if at is not None else None, "in": into, "held": False}
 
     def _make(self, kind: str, at=None, into=None) -> dict:
@@ -295,7 +302,7 @@ class Rules:
 
     def _walk(self, now: float) -> None:
         walk = self.body["walk"]
-        if not walk:
+        if not walk or self.physical:
             return
         fx, fz = walk["from"]
         tx, tz = walk["to"]
@@ -369,6 +376,8 @@ class Rules:
         doing = None
         if b["walk"]:
             doing = f"walking to {b['walk']['name']}"
+        elif b["posture"] != "standing":
+            doing = self.posture_text()
         return {"time": self.time(now), "weather": self.weather(now),
                 "self": {"at": [r2(b["at"][0]), r2(b["at"][1])], "place": here["name"], "place_id": here["id"],
                          "facing": b["facing"], "doing": doing,
@@ -391,6 +400,9 @@ class Rules:
         seen = self.visible(now)
         close = [o for o in seen if self.distance(self.where(o)) <= reach]
         far = [o for o in seen if self.distance(self.where(o)) > reach]
+        standing = b["posture"] == "standing"
+        if not standing:
+            out.append({"action": "get_up", "says": "get up"})
         if b["holding"]:
             held = self.objects[b["holding"]]
             out.append({"action": "place", "target": held["id"], "where": "here",
@@ -402,14 +414,17 @@ class Rules:
                     out.append({"action": "place", "target": held["id"], "where": o["id"],
                                 "says": f"put {held['name']} {word} {o['name']}"})
             out.extend(self._hand_actions(now, held, close))
-            out.extend(self._throw_actions(now, held, seen))
+            if standing:
+                out.extend(self._throw_actions(now, held, seen))
             out.append({"action": "look_at", "target": held["id"],
                         "says": f"look closely at {held['name']} in your hand"})
         else:
             for o in close[:OFFER_NEAR]:
                 if o["portable"]:
                     out.append({"action": "pick_up", "target": o["id"], "says": f"pick up {o['name']}"})
-        for o in close:
+        for o in close if standing else []:
+            if o["seat"]:
+                out.append({"action": "sit", "target": o["id"], "says": f"sit on {o['name']}"})
             if o["stand"]:
                 tries = int(self.d["skills"]["balance"]["tries"])
                 out.append({"action": "balance", "target": o["id"], "says": f"stand on {o['name']} and balance"})
@@ -417,6 +432,12 @@ class Rules:
                             "says": f"practise balancing on {o['name']} ({tries} tries)"})
         for o in close[:OFFER_NEAR]:
             out.append({"action": "look_at", "target": o["id"], "says": f"look closely at {o['name']}"})
+        if not standing:
+            for o in far[:OFFER_FAR]:
+                out.append({"action": "look_at", "target": o["id"], "says": f"look closely at {o['name']}"})
+            return out
+        out.append({"action": "sit", "says": "sit down here"})
+        out.append({"action": "lie_down", "says": "lie down here"})
         loose = [o for o in far if not o["in"]]
         loose = [o for o in loose if o["plant"]] + [o for o in loose if not o["plant"]]  # what she planted first
         for o in loose[:OFFER_NEAR]:
@@ -503,6 +524,10 @@ class Rules:
             return {"done": True, "text": f"you stop on the way to {name}"}
         if b["walk"]:
             raise ProtocolError("WALKING", f"walking to {b['walk']['name']}; stop first or wait")
+        if action in ("sit", "lie_down", "get_up"):
+            return self._posture(now, action, target)
+        if b["posture"] != "standing" and action in STANDING_ONLY:
+            raise ProtocolError("NOT_STANDING", f"you are {self.posture_text()}; get up first")
         if action == "go_to":
             return self._go_to(now, target)
         if action == "look_at":
@@ -534,6 +559,84 @@ class Rules:
         if action == "camera_take":
             return self._camera_take(now, target)
         raise ProtocolError("UNKNOWN_ACTION", action)
+
+    # ------------------------------------------------------------------ M51: sitting, lying, getting up, falling
+
+    def posture_text(self) -> str:
+        b = self.body
+        if b["posture"] == "sitting":
+            return f"sitting on {self.objects[b['seat']]['name']}" if b["seat"] in self.objects else "sitting on the ground"
+        if b["posture"] == "lying":
+            return "lying on the ground"
+        return "standing"
+
+    def _posture(self, now: float, action: str, target: str | None) -> dict:
+        b = self.body
+        if action == "get_up":
+            if b["posture"] == "standing":
+                raise ProtocolError("ALREADY_THERE", "you are already standing")
+            was = self.posture_text()
+            b["posture"], b["seat"] = "standing", None
+            self.emit("posture", "you got up", posture="standing", was=was)
+            return {"done": True, "text": "you get up"}
+        if b["posture"] != "standing":
+            raise ProtocolError("NOT_STANDING", f"you are {self.posture_text()}; get up first")
+        if action == "lie_down":
+            b["posture"] = "lying"
+            self.emit("posture", "you lay down on the ground", posture="lying")
+            return {"done": True, "text": "you lie down on the ground"}
+        if target:
+            o = self._object(target)
+            if not o["seat"]:
+                raise ProtocolError("NOT_A_SEAT", f"you cannot sit on {o['name']}")
+            if self.distance(self.where(o)) > float(self.d["reach"]):
+                raise ProtocolError("TOO_FAR", f"{o['name']} is out of reach")
+            b["posture"], b["seat"] = "sitting", o["id"]
+            f = self.feel(now, o)
+            facts = f" ({self.surface_text(f)})" if f else ""
+            self.emit("posture", f"you sat down on {o['name']}", posture="sitting", seat=o["id"], height=o["seat"])
+            return {"done": True, "text": f"you sit down on {o['name']}{facts}"}
+        b["posture"], b["seat"] = "sitting", None
+        self.emit("posture", "you sat down on the ground", posture="sitting", seat=None, height=0.0)
+        return {"done": True, "text": "you sit down on the ground"}
+
+    def arrive(self, now: float, numbers: dict | None = None) -> None:
+        """The physics says she is there (``physical`` only)."""
+        walk = self.body["walk"]
+        if not walk:
+            return
+        self.body["walk"] = None
+        at = self.body["at"]
+        self.emit("arrive", f"you arrived at {walk['name']}", target=walk["target"], at=[r2(at[0]), r2(at[1])],
+                  now_ms=int(round(now * 1000)), **(numbers or {}))
+
+    def halt(self, now: float, numbers: dict | None = None) -> None:
+        """The physics says she can get no nearer (``physical`` only)."""
+        walk = self.body["walk"]
+        if not walk:
+            return
+        self.body["walk"] = None
+        at = self.body["at"]
+        self.emit("stop", f"you could not get any nearer to {walk['name']}; something is in the way",
+                  at=[r2(at[0]), r2(at[1])], now_ms=int(round(now * 1000)), **(numbers or {}))
+
+    def fall(self, now: float, numbers: dict | None = None) -> None:
+        """The physics says she fell (``physical`` only). Facts for her, numbers for the log, nothing else:
+        a fall is not wired into anything (the M49 rule)."""
+        b = self.body
+        at = b["at"]
+        was = b["walk"]["name"] if b["walk"] else None
+        b["walk"], b["posture"], b["seat"] = None, "lying", None
+        dropped = None
+        if b["holding"]:
+            o = self.objects[b["holding"]]
+            o["held"], o["in"], o["at"] = False, None, [r2(at[0]), r2(at[1])]
+            b["holding"], dropped = None, o["name"]
+        text = "you lost your balance and fell; you are lying on the ground"
+        if dropped:
+            text += f"; {dropped} fell from your hand"
+        self.emit("fall", text, at=[r2(at[0]), r2(at[1])], on_the_way_to=was, dropped=dropped,
+                  now_ms=int(round(now * 1000)), **(numbers or {}))
 
     def _break(self, now: float, held: dict, where) -> dict:
         how = self.d["breaks"].get(held["kind"])
@@ -633,6 +736,12 @@ class Rules:
         weight = f"{int(mass * 1000.0 + 0.5)} g" if mass < 1.0 else f"{mass:.1f} kg"
         warmth = "cold" if f["temp_c"] < 8 else "cool" if f["temp_c"] < 18 else "warm"
         return f"{weight}, {f['texture']}, {f['hard']}, {warmth}" + (", wet" if f["wet"] else "")
+
+    @staticmethod
+    def surface_text(f: dict) -> str:
+        """What sitting on a thing tells: its surface, not its weight."""
+        warmth = "cold" if f["temp_c"] < 8 else "cool" if f["temp_c"] < 18 else "warm"
+        return f"{f['texture']}, {f['hard']}, {warmth}" + (", wet" if f["wet"] else "")
 
     def _throwable(self, now: float, held: dict) -> dict | None:
         f = self.feel(now, held)

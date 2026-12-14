@@ -4,16 +4,20 @@ extends RefCounted
 
 const Rules := preload("res://world.gd")
 
-const SERVER := "godot-world/4"
-const PROTOCOL := 4
+## Every logged event, for the scene (M51: her body's gestures).
+signal happened(e: Dictionary)
+
+const SERVER := "godot-world/5"
+const PROTOCOL := 5
 const MAX_LINE := 16384
 const MAX_WAIT := 60.0
 const OPS := ["hello", "observe", "act", "wait", "state", "subscribe", "bye"]
 const ROLES := ["agent", "spectator"]
 const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill",
-	"water", "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take"]
+	"water", "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take", "sit", "lie_down",
+	"get_up"]
 const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
-	"throw", "balance", "practise", "controller", "camera"]
+	"throw", "balance", "practise", "controller", "camera", "posture", "fall"]
 const SAVE_EVERY := 30.0
 const RECENT := 200
 
@@ -27,14 +31,17 @@ var seq := 0
 var events: Array = []
 var saved_at := 0.0
 var id_pattern := RegEx.new()
+var body_kind := "line"
+var motor = null  # M51: her ragdoll, when the body is in the physics
 
 
 static func now() -> float:
 	return Time.get_unix_time_from_system()
 
 
-func _init(world_definition: Dictionary, dir: String) -> void:
+func _init(world_definition: Dictionary, dir: String, kind: String = "line") -> void:
 	definition = world_definition
+	body_kind = kind
 	data_dir = dir
 	id_pattern.compile("^[a-z0-9][a-z0-9-]{0,39}$")
 	DirAccess.make_dir_recursive_absolute(data_dir)
@@ -54,7 +61,8 @@ func _init(world_definition: Dictionary, dir: String) -> void:
 	if state != null:
 		state["epoch"] = roundi(float(state["epoch"]) * 1000.0) / 1000.0
 	rules = Rules.new(definition, t, state)
-	var origin := {"epoch_ms": roundi(rules.epoch * 1000.0), "version": int(definition["version"])}
+	rules.physical = body_kind == "ragdoll"
+	var origin := {"epoch_ms": roundi(rules.epoch * 1000.0), "version": int(definition["version"]), "body": body_kind}
 	rules.tick(t)  # what grew or fell while the server was down is logged after "start"
 	if state == null:
 		event("start", "the world server started", "world", {"server": SERVER, "away": null}.merged(origin))
@@ -96,6 +104,24 @@ func event(kind: String, text: String = "", actor: String = "world", data: Dicti
 	for s in sessions:
 		if s["subscribed"]:
 			send(s, {"event": e})
+	happened.emit(e)
+
+
+## M51: her pose, for drawing and films: one line per moment she moved, in its own file by day.
+func record_pose(pose: Array) -> void:
+	var t := now()
+	var date := Time.get_datetime_dict_from_unix_time(int(t))
+	var path := data_dir.path_join("poses-%04d%02d%02d.jsonl" % [date["year"], date["month"], date["day"]])
+	var f: FileAccess
+	if FileAccess.file_exists(path):
+		f = FileAccess.open(path, FileAccess.READ_WRITE)
+		if f != null:
+			f.seek_end()
+	else:
+		f = FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"t_ms": int(t * 1000.0), "pose": pose}) + "\n")
+		f.close()
 
 
 func flush() -> void:
@@ -251,8 +277,11 @@ func _handle(s: Dictionary, m: Dictionary):
 		return {}
 	if op == "state":
 		var t := now()
-		return {"state": rules.state(), "time": rules.time(t), "weather": rules.weather(t), "seq": seq,
-			"agent": null if agent == null else agent["name"]}
+		var reply := {"state": rules.state(), "time": rules.time(t), "weather": rules.weather(t), "seq": seq,
+			"agent": null if agent == null else agent["name"], "body": body_kind}
+		if motor != null:
+			reply["pose"] = motor.pose()
+		return reply
 	if op == "subscribe":
 		s["subscribed"] = true
 		return {"seq": seq}
@@ -283,12 +312,18 @@ func _handle(s: Dictionary, m: Dictionary):
 					return Rules.refuse("BAD_REQUEST", "params")
 				request["params"][key] = float(value)
 		var ms := int(now() * 1000.0) + 1  # never before a tick that already happened
+		var body_at: Array = [snappedf(rules.body["at"][0], 0.001), snappedf(rules.body["at"][1], 0.001)]
+		if rules.physical:  # the replay puts her where the physics had her (M51)
+			rules.body["at"] = body_at.duplicate()
 		var result: Dictionary = rules.act(ms / 1000.0, request)
 		if result.has("error"):
 			event("refused", "", "aether", {"action": request, "error": result["error"]})
 			return result
 		flush()
-		event("act", "", "record", {"action": request, "now_ms": ms})  # all a replay needs (M50)
+		var record := {"action": request, "now_ms": ms}  # all a replay needs (M50)
+		if rules.physical:
+			record["body_at"] = body_at
+		event("act", "", "record", record)
 		save()
 		return {"result": result, "observation": rules.observe(now(), recent())}
 	# wait: answered from poll() when the body is idle again or the seconds are up

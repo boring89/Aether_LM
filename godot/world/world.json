@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "name": "the meadow",
   "seed": 4517,
   "size": 64,
@@ -394,7 +394,8 @@
       "capacity": 3,
       "desc": "a plain wooden bench facing the pond",
       "mark": true,
-      "stand": true
+      "stand": true,
+      "seat": 0.45
     },
     {
       "id": "table",
@@ -556,6 +557,11 @@
       0.01,
       "soft",
       "light"
+    ],
+    "bench": [
+      30.0,
+      "smooth wood",
+      "hard"
     ]
   },
   "cameras": {

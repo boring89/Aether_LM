@@ -12,6 +12,7 @@ const NEAR_MAX := 12
 const OFFER_NEAR := 6
 const OFFER_FAR := 4
 const FIRST_MADE := 100
+const STANDING_ONLY := ["go_to", "throw", "balance", "practise", "camera_place", "camera_take"]
 const AHEAD := {
 	"north": [0.0, -0.5], "north-east": [0.35, -0.35], "east": [0.5, 0.0], "south-east": [0.35, 0.35],
 	"south": [0.0, 0.5], "south-west": [-0.35, 0.35], "west": [-0.5, 0.0], "north-west": [-0.35, -0.35]}
@@ -34,6 +35,9 @@ var grown := 0.0
 var skills: Dictionary = {}
 var cameras: Dictionary = {}
 var cams := 0
+## M51: with a body in the engine's physics, where she is and when she arrives is the physics' to say: the
+## server sets body["at"] and calls arrive() and fall(). Off, she walks a straight line.
+var physical := false
 
 
 func _init(definition: Dictionary, now: float, state = null) -> void:
@@ -65,7 +69,7 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 		for o in d["objects"]:
 			objects[o["id"]] = _thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
 		body = {"at": [float(d["spawn"][0]), float(d["spawn"][1])], "holding": null, "facing": "north",
-			"walk": null}
+			"walk": null, "posture": "standing", "seat": null}
 	for p in d["places"]:
 		places[p["id"]] = p
 
@@ -93,7 +97,7 @@ static func _thing(oid: String, kind: String, props: Dictionary, at = null, into
 		"surface": bool(props.get("surface", false)), "capacity": int(props.get("capacity", 0)),
 		"vessel": bool(props.get("vessel", false)), "water": false, "plant": null,
 		"mass": props.get("mass"), "mark": bool(props.get("mark", false)), "stand": bool(props.get("stand", false)),
-		"at": place, "in": into, "held": false}
+		"seat": float(props.get("seat", 0.0)), "at": place, "in": into, "held": false}
 
 
 ## A new thing of a kind from the definition's `kinds`, with the next id.
@@ -330,7 +334,7 @@ func _fruit(tree: Dictionary, species: Dictionary, ws: int) -> void:
 
 
 func _walk(now: float) -> void:
-	if body["walk"] == null:
+	if body["walk"] == null or physical:
 		return
 	var walk: Dictionary = body["walk"]
 	var from := Vector2(walk["from"][0], walk["from"][1])
@@ -434,6 +438,8 @@ func observe(now: float, recent: Array = []) -> Dictionary:
 	var doing = null
 	if body["walk"] != null:
 		doing = "walking to %s" % body["walk"]["name"]
+	elif body["posture"] != "standing":
+		doing = posture_text()
 	var practised := {}
 	for name in skills:
 		if skills[name]["tries"] > 0:
@@ -459,6 +465,9 @@ func actions(now: float) -> Array:
 			close.append(o)
 		else:
 			far.append(o)
+	var standing: bool = body["posture"] == "standing"
+	if not standing:
+		menu.append({"action": "get_up", "says": "get up"})
 	if body["holding"] != null:
 		var held: Dictionary = objects[body["holding"]]
 		menu.append({"action": "place", "target": held["id"], "where": "here",
@@ -469,20 +478,29 @@ func actions(now: float) -> Array:
 				menu.append({"action": "place", "target": held["id"], "where": o["id"],
 					"says": "put %s %s %s" % [held["name"], "in" if o["container"] else "on", o["name"]]})
 		menu.append_array(_hand_actions(held, close))
-		menu.append_array(_throw_actions(now, held, seen))
+		if standing:
+			menu.append_array(_throw_actions(now, held, seen))
 		menu.append({"action": "look_at", "target": held["id"],
 			"says": "look closely at %s in your hand" % held["name"]})
 	else:
 		for o in close.slice(0, OFFER_NEAR):
 			if o["portable"]:
 				menu.append({"action": "pick_up", "target": o["id"], "says": "pick up %s" % o["name"]})
-	for o in close:
+	for o in (close if standing else []):
+		if o["seat"]:
+			menu.append({"action": "sit", "target": o["id"], "says": "sit on %s" % o["name"]})
 		if o["stand"]:
 			menu.append({"action": "balance", "target": o["id"], "says": "stand on %s and balance" % o["name"]})
 			menu.append({"action": "practise", "target": o["id"], "says": "practise balancing on %s (%d tries)" % [
 				o["name"], int(d["skills"]["balance"]["tries"])]})
 	for o in close.slice(0, OFFER_NEAR):
 		menu.append({"action": "look_at", "target": o["id"], "says": "look closely at %s" % o["name"]})
+	if not standing:
+		for o in far.slice(0, OFFER_FAR):
+			menu.append({"action": "look_at", "target": o["id"], "says": "look closely at %s" % o["name"]})
+		return menu
+	menu.append({"action": "sit", "says": "sit down here"})
+	menu.append({"action": "lie_down", "says": "lie down here"})
 	var loose := far.filter(func(o): return o["in"] == null and o["plant"] != null)  # what she planted first
 	loose.append_array(far.filter(func(o): return o["in"] == null and o["plant"] == null))
 	for o in loose.slice(0, OFFER_NEAR):
@@ -580,6 +598,10 @@ func act(now: float, request: Dictionary) -> Dictionary:
 		return {"done": true, "text": "you stop on the way to %s" % name}
 	if body["walk"] != null:
 		return refuse("WALKING", "walking to %s; stop first or wait" % body["walk"]["name"])
+	if action in ["sit", "lie_down", "get_up"]:
+		return _posture(now, action, target)
+	if body["posture"] != "standing" and action in STANDING_ONLY:
+		return refuse("NOT_STANDING", "you are %s; get up first" % posture_text())
 	if action == "go_to":
 		return _go_to(now, target)
 	if action == "look_at":
@@ -620,6 +642,98 @@ func act(now: float, request: Dictionary) -> Dictionary:
 	if action == "camera_take":
 		return _camera_take(now, target)
 	return refuse("UNKNOWN_ACTION", action)
+
+
+# ---------------------------------------------------------------------- M51: sitting, lying, getting up, falling
+
+func posture_text() -> String:
+	if body["posture"] == "sitting":
+		if body["seat"] != null and objects.has(body["seat"]):
+			return "sitting on %s" % objects[body["seat"]]["name"]
+		return "sitting on the ground"
+	if body["posture"] == "lying":
+		return "lying on the ground"
+	return "standing"
+
+
+func _posture(now: float, action: String, target) -> Dictionary:
+	if action == "get_up":
+		if body["posture"] == "standing":
+			return refuse("ALREADY_THERE", "you are already standing")
+		var was := posture_text()
+		body["posture"] = "standing"
+		body["seat"] = null
+		emit("posture", "you got up", {"posture": "standing", "was": was})
+		return {"done": true, "text": "you get up"}
+	if body["posture"] != "standing":
+		return refuse("NOT_STANDING", "you are %s; get up first" % posture_text())
+	if action == "lie_down":
+		body["posture"] = "lying"
+		emit("posture", "you lay down on the ground", {"posture": "lying"})
+		return {"done": true, "text": "you lie down on the ground"}
+	if target != null and target != "":
+		if not objects.has(target):
+			return refuse("NO_TARGET", "no such thing: %s" % target)
+		var o: Dictionary = objects[target]
+		if float(o["seat"]) <= 0.0:
+			return refuse("NOT_A_SEAT", "you cannot sit on %s" % o["name"])
+		if distance(where(o)) > float(d["reach"]):
+			return refuse("TOO_FAR", "%s is out of reach" % o["name"])
+		body["posture"] = "sitting"
+		body["seat"] = o["id"]
+		var f = feel(now, o)
+		var facts := (" (%s)" % surface_text(f)) if f != null else ""
+		emit("posture", "you sat down on %s" % o["name"], {"posture": "sitting", "seat": o["id"], "height": o["seat"]})
+		return {"done": true, "text": "you sit down on %s%s" % [o["name"], facts]}
+	body["posture"] = "sitting"
+	body["seat"] = null
+	emit("posture", "you sat down on the ground", {"posture": "sitting", "seat": null, "height": 0.0})
+	return {"done": true, "text": "you sit down on the ground"}
+
+
+## The physics says she is there (physical only).
+func arrive(now: float, numbers: Dictionary = {}) -> void:
+	if body["walk"] == null:
+		return
+	var walk: Dictionary = body["walk"]
+	body["walk"] = null
+	var at: Array = body["at"]
+	emit("arrive", "you arrived at %s" % walk["name"], {"target": walk["target"], "at": [r2(at[0]), r2(at[1])],
+		"now_ms": roundi(now * 1000.0)}.merged(numbers))
+
+
+## The physics says she can get no nearer (physical only).
+func halt(now: float, numbers: Dictionary = {}) -> void:
+	if body["walk"] == null:
+		return
+	var name: String = body["walk"]["name"]
+	body["walk"] = null
+	var at: Array = body["at"]
+	emit("stop", "you could not get any nearer to %s; something is in the way" % name,
+		{"at": [r2(at[0]), r2(at[1])], "now_ms": roundi(now * 1000.0)}.merged(numbers))
+
+
+## The physics says she fell (physical only). Facts for her, numbers for the log, nothing else: a fall is not
+## wired into anything (the M49 rule).
+func fall(now: float, numbers: Dictionary = {}) -> void:
+	var at: Array = body["at"]
+	var was = body["walk"]["name"] if body["walk"] != null else null
+	body["walk"] = null
+	body["posture"] = "lying"
+	body["seat"] = null
+	var dropped = null
+	if body["holding"] != null:
+		var o: Dictionary = objects[body["holding"]]
+		o["held"] = false
+		o["in"] = null
+		o["at"] = [r2(at[0]), r2(at[1])]
+		body["holding"] = null
+		dropped = o["name"]
+	var text := "you lost your balance and fell; you are lying on the ground"
+	if dropped != null:
+		text += "; %s fell from your hand" % dropped
+	emit("fall", text, {"at": [r2(at[0]), r2(at[1])], "on_the_way_to": was, "dropped": dropped,
+		"now_ms": roundi(now * 1000.0)}.merged(numbers))
 
 
 func _break(held: Dictionary) -> Dictionary:
@@ -726,6 +840,13 @@ func feel(now: float, o: Dictionary):
 	var w := weather(now)
 	return {"mass": float(o["mass"] if o["mass"] != null else f[0]), "texture": f[1], "hard": f[2],
 		"temp_c": w["temp_c"], "wet": w["kind"] in ["rain", "snow"] or bool(o["water"])}
+
+
+## What sitting on a thing tells: its surface, not its weight.
+static func surface_text(f: Dictionary) -> String:
+	var t := float(f["temp_c"])
+	var warmth := "cold" if t < 8 else ("cool" if t < 18 else "warm")
+	return "%s, %s, %s" % [f["texture"], f["hard"], warmth] + (", wet" if f["wet"] else "")
 
 
 static func feel_text(f: Dictionary) -> String:

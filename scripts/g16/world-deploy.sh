@@ -9,7 +9,7 @@
 set -euo pipefail
 HOST="${AETHER_G16:-ych@192.168.0.249}"
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-FILES=(project.godot main.tscn main.gd server.gd world.gd body.gd world.json)
+FILES=(project.godot main.tscn main.gd server.gd world.gd body.gd ragdoll.gd gait.json world.json)
 SSH=(ssh -o BatchMode=yes "$HOST")
 
 if [ "${1:-}" = "--stage" ]; then

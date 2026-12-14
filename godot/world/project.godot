@@ -11,3 +11,10 @@ run/low_processor_mode=true
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
+
+[physics]
+
+3d/physics_engine="Jolt Physics"
+jolt_physics_3d/collisions/collision_margin_fraction=0.25
+common/physics_ticks_per_second=120
+common/max_physics_steps_per_frame=12
