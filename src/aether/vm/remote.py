@@ -15,6 +15,10 @@ On the G16 a dedicated user ``aethervm`` runs QEMU/KVM; its authorized key may o
   the VM runs; ``--check``: every refusal but RUNNING, nothing changed);
 - ``bridge <name>``: raw bytes, stdin -> the guest agent (vsock port 5000) -> stdout, until either side closes.
   The agent speaks the same JSON lines as on the Mac, so ``call`` is the Mac VM's, over a pipe.
+- M42 (docs/m42.md §3, §5): ``info`` also gives ``net {golden, proxy}`` and ``features``; ``start <name> [--fresh]
+  --net`` boots a VM on golden-net.qcow2 with a CID the G16's filtering proxy serves; ``net-status``;
+  ``net-log <name> [--tail N]``; ``net-off``. ``net-on`` is deliberately not in VERBS: the daemon can turn the
+  network off, never back on (only ``scripts/vm_net.py on``, run by the user, sends it).
 
 ``SelectingVM`` picks the G16 when it answers, else the Mac's own VM (unless ``AETHER_VM_FALLBACK=none``),
 once per boot: it never moves a running VM.
@@ -37,7 +41,8 @@ from .machine import VMError
 
 LOG = logging.getLogger("aether.vm.remote")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-VERBS = ("info", "start", "stop", "status", "console", "snapshot", "snapshots", "drop-snapshot", "restore", "bridge")
+VERBS = ("info", "start", "stop", "status", "console", "snapshot", "snapshots", "drop-snapshot", "restore", "bridge",
+         "net-status", "net-log", "net-off")
 _ARG = re.compile(r"^(?:[a-z0-9][a-z0-9_-]{0,31}|--[a-z]+|[0-9]{1,6})$")
 _TARGET = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 PROTOCOL_VERSION = 1
@@ -53,7 +58,8 @@ SSH_OPTIONS = ("-F", "/dev/null", "-T", "-x", "-a",
                "-o", "UpdateHostKeys=no", "-o", "PasswordAuthentication=no",
                "-o", "KbdInteractiveAuthentication=no", "-o", "LogLevel=ERROR")
 TIMEOUTS = {"info": 8.0, "status": 10.0, "console": 15.0, "snapshots": 15.0, "start": 90.0, "stop": 60.0,
-            "snapshot": 180.0, "drop-snapshot": 60.0, "restore": 180.0}
+            "snapshot": 180.0, "drop-snapshot": 60.0, "restore": 180.0,
+            "net-status": 10.0, "net-log": 20.0, "net-off": 10.0}
 
 
 def check_name(name: str, what: str = "name") -> str:
@@ -226,9 +232,12 @@ class RemoteVirtualMachine:
     snapshots_every = 60.0
 
     def __init__(self, transport, name: str = "workshop", *, directory: Path | None = None, cpus: int = 4,
-                 memory_mb: int = 4096, call_timeout: float = 30.0):
+                 memory_mb: int = 4096, call_timeout: float = 30.0, net: bool = False):
+        """``net`` (M42): boot on the G16's golden-net image, whose only way out is the filtering proxy. It has
+        nothing to do with ``start(network=True)``, a NIC, which no VM on the G16 ever gets."""
         from .machine import vm_dir
         self.transport, self.name = transport, check_name(name)
+        self.net = bool(net)
         self.host = transport.target
         self.dir = Path(directory or vm_dir().parent / f"vm-{name}-remote")
         self.cpus, self.memory_mb, self.call_timeout = cpus, memory_mb, call_timeout
@@ -262,6 +271,10 @@ class RemoteVirtualMachine:
             return False
         if info.get("version") != PROTOCOL_VERSION or not info.get("golden"):
             LOG.warning("the VM host %s cannot boot the workshop: %s", self.host, info)
+            return False
+        if self.net and not ("net" in (info.get("features") or ())
+                             and isinstance(info.get("net"), dict) and info["net"].get("golden")):
+            LOG.warning("the VM host %s cannot boot a net VM: %s", self.host, info)
             return False
         return True
 
@@ -339,7 +352,8 @@ class RemoteVirtualMachine:
         if self.alive():
             return
         try:
-            reply = self.transport.run("start", self.name, *(["--fresh"] if self._fresh else []))
+            reply = self.transport.run("start", self.name, *(["--fresh"] if self._fresh else []),
+                                       *(["--net"] if self.net else []))
         except VMError:
             # 12-13 (review): a start that timed out or lost its ssh may have left qemu running there (4 GB
             # beside the model server) while the Mac boots its own: always ask the G16 to stop it
@@ -428,6 +442,19 @@ class RemoteVirtualMachine:
         if not reply.get("ok"):
             raise VMError(reply.get("code", "AGENT_ERROR"), reply.get("message", "failed"))
         return reply["value"]
+
+    # the network (M42) ------------------------------------------------------------------------
+
+    def net_status(self) -> dict:
+        """The proxy's state as vmctl sees it: proxy (on|off|cut|absent), golden, flags, status."""
+        return self.transport.run("net-status")
+
+    def net_log(self, tail: int = 100) -> dict:
+        """The proxy's log lines of this VM's last net boot: {cid, lines}."""
+        return self.transport.run("net-log", self.name, "--tail", str(max(1, min(500, int(tail)))))
+
+    def net_off(self) -> dict:
+        return self.transport.run("net-off")
 
     # snapshots (made and kept on the G16) -----------------------------------------------------
 

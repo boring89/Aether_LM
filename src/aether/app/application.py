@@ -223,6 +223,11 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "VM.Desktop")  # M39 (12-13): using the workshop's desktop
         .allow("Drives", Operation.EXEC, "World.*")  # M45: the 3D world (exists only with AETHER_WORLD=1)
         .allow("User", Operation.EXEC, "World.*")
+        # M42 (docs/m42.md §5): the online VM (exists only with AETHER_VM_NET=1). Its own runs for the drives,
+        # status for chat, both for the user; nothing for Cognition, the Operator or Tasks
+        .allow("Drives", Operation.EXEC, "Online.Run")
+        .allow("User", Operation.EXEC, "Online.*")
+        .allow("AetherLM", Operation.EXEC, "Online.Status")
         .allow("AetherLM", Operation.EXEC, "Library.*")
         .allow("Cognition", Operation.EXEC, "Library.*")
         .allow("User", Operation.EXEC, "Library.*")
@@ -324,6 +329,26 @@ def workshop_vm(golden: VirtualMachine, host: str | None = None):
     return SelectingVM(local, remote, fallback=fallback, golden=golden)
 
 
+def online_vm(host: str | None = None):
+    """M42: the online VM, ``online`` on the G16 with net=True, or None. Never on this Mac: a Mac VM has no proxy,
+    so with AETHER_VM_HOST=local (or a host that is not user@host) there is no online VM at all."""
+    import logging
+    from aether.vm.machine import VMError, vm_dir
+    from aether.vm.online import CALL_TIMEOUT
+    from aether.vm.remote import RemoteVirtualMachine, SSHTransport
+    host = settings.VM_HOST if host is None else host
+    if host == "local":
+        logging.getLogger("aether.vm").warning("AETHER_VM_NET=1 needs AETHER_VM_HOST to name the G16: no online VM")
+        return None
+    try:
+        transport = SSHTransport(host, settings.VM_KEY, settings.VM_KNOWN_HOSTS)
+    except VMError as exc:
+        logging.getLogger("aether.vm").error("%s; no online VM", exc)
+        return None
+    return RemoteVirtualMachine(transport, "online", directory=vm_dir().parent / "vm-online-remote",
+                                call_timeout=CALL_TIMEOUT, net=True)
+
+
 def workshop_possible(host: str | None = None) -> bool:
     """May the daemon keep a workshop VM? 12-13: as before, only with a provisioned VM on this Mac, unless
     AETHER_VM_HOST names the G16 (which has its own golden image)."""
@@ -385,6 +410,7 @@ class Application:
         video: bool | None = None,
         craft: bool | None = None,
         world=None,
+        online: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
 
@@ -429,12 +455,14 @@ class Application:
                 SizeFilter("Body.Type", "text", 1_000),
                 SizeFilter("VM.Desktop", "text", 400),  # M39: the guest's xdotool has 15 s for a type
                 SizeFilter("Network.Fetch", "url", 2_000),
+                SizeFilter("Online.Run", "code", 20_000),  # M42
                 OverwriteFilter(workspace),
             ),
             budgets=budgets if budgets is not None else Budgets(DEFAULT_BUDGETS + (
                 BudgetRule("Operator", "Body.*", 300, 3600),
                 BudgetRule("*", "Network.Fetch", 120, 3600),
                 BudgetRule("Drives", "VM.Desktop", 240, 3600),  # M39: a session is at most ~50 requests
+                BudgetRule("Drives", "Online.Run", 20, 3600),  # M42: a session is at most 4 runs
             )),
             approval_timeout=approval_timeout,
         )
@@ -473,6 +501,18 @@ class Application:
             self.vm = VMComponent(workshop_vm(golden), open_apps=(),
                                   fresh_from=golden, on_demand=True, boot_timeout=480.0)
             components.append(self.vm)
+        self.online = None
+        if online is None:  # M42: off unless AETHER_VM_NET=1, and only with the G16 (online_vm says why not)
+            online = settings.VM_NET and data_dir != ":memory:"
+        if online:
+            from aether.vm.online import OnlineComponent
+            remote = online_vm()
+            if remote is not None:
+                base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+                self.online = OnlineComponent(remote, runs_daily=settings.VM_NET_RUNS_DAILY,
+                                              state_path=base / "vm-net" / "runs.json",
+                                              mirror_path=base / "vm-net" / "log.jsonl")
+                components.append(self.online)
         if body == "habitat":
             if self.habitat is None:
                 raise ValueError("body='habitat' needs habitat=True")

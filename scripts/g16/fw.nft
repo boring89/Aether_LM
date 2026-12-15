@@ -1,0 +1,21 @@
+#!/usr/sbin/nft -f
+# M42 (docs/m42.md §2.8, step A3, optional): defence in depth for the VM host user. Installed as
+# /etc/aether-net/fw.nft and loaded by aether-net-fw.service. It leaves ufw's tables alone.
+#
+# aethervm (qemu, aether-vmctl) may make no new outbound IP connection at all: replies on connections it
+# accepted (its ssh forced command) still flow. This closes an M38 gap: code that escaped qemu as aethervm
+# could otherwise reach llama-server :8080, the Mac and the router. vsock is not IP and is not affected.
+#
+# Remove it at any time:  sudo systemctl disable --now aether-net-fw.service
+#                    or:  sudo nft delete table inet aether_net
+
+table inet aether_net
+delete table inet aether_net
+
+table inet aether_net {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skuid "aethervm" ct state established,related accept
+		meta skuid "aethervm" counter drop
+	}
+}

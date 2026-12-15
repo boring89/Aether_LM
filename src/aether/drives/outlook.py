@@ -61,6 +61,10 @@ class OutlookMixin:
         row(f"desktop (level {(self.inner.get('desktop') or {}).get('level', 1)}{eyes})",
             last.get("desktop", 0.0) + self.desktop_every,
             "off" if not self.desktop_on else "" if self._can("VM.Desktop") else "no workshop")
+        # M42: going online (only with the online VM)
+        if self._can("Online.Run"):
+            at, why = self.online_outlook()
+            row("online", at, why)
         # making
         made = {m.get("reading") for m in self.inner.get("makes", [])}
         fresh = [r for r in self.inner["readings"] if r.get("note") and r.get("title") not in made]
