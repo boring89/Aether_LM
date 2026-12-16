@@ -7,17 +7,18 @@ const Rules := preload("res://world.gd")
 ## Every logged event, for the scene (M51: her body's gestures).
 signal happened(e: Dictionary)
 
-const SERVER := "godot-world/5"
-const PROTOCOL := 5
+const SERVER := "godot-world/6"
+const PROTOCOL := 6
 const MAX_LINE := 16384
 const MAX_WAIT := 60.0
 const OPS := ["hello", "observe", "act", "wait", "state", "subscribe", "bye"]
 const ROLES := ["agent", "spectator"]
 const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill",
 	"water", "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take", "sit", "lie_down",
-	"get_up"]
+	"get_up", "mirror", "look_choose", "look_set", "look_text", "look_back"]
+const MAX_TEXT := 200  # M52: her words for a name or pronouns, before the rules clean and shorten them
 const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
-	"throw", "balance", "practise", "controller", "camera", "posture", "fall"]
+	"throw", "balance", "practise", "controller", "camera", "posture", "fall", "mirror", "look"]
 const SAVE_EVERY := 30.0
 const RECENT := 200
 
@@ -300,6 +301,11 @@ func _handle(s: Dictionary, m: Dictionary):
 			if typeof(value) != TYPE_STRING or id_pattern.search(value) == null:
 				return Rules.refuse("NO_TARGET", "bad %s" % key)
 			request[key] = value
+		var words = m.get("text")
+		if words != null:  # her words, for "look_text" (M52)
+			if typeof(words) != TYPE_STRING or words.length() > MAX_TEXT:
+				return Rules.refuse("BAD_REQUEST", "text")
+			request["text"] = words
 		var numbers = m.get("params")
 		if numbers != null:  # a controller's numbers, for "set"
 			if typeof(numbers) != TYPE_DICTIONARY or numbers.size() > 8:

@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "name": "the meadow",
   "seed": 4517,
   "size": 64,
@@ -437,6 +437,17 @@
       ],
       "portable": true,
       "desc": "a long grey feather with a white tip"
+    },
+    {
+      "id": "mirror",
+      "kind": "mirror",
+      "name": "a tall mirror",
+      "at": [
+        0,
+        -1.3
+      ],
+      "mirror": true,
+      "desc": "a tall standing mirror in a wooden frame; you see yourself in it"
     }
   ],
   "body": {
@@ -578,5 +589,699 @@
     "height": 30,
     "yaw": 0,
     "pitch": -42
+  },
+  "look": {
+    "comment": "M52: the parts she may choose at the mirror, one at a time. Nothing is chosen at first (the white figure). 'says' is how a choice is put in plain words ({c}: the colour of the part whose 'colour_of' names it); 'rgb', 'sleeves', 'legs' are for drawing only. A presentation fills in only the parts she has not chosen herself, and every option stays open.",
+    "height_m": 1.65,
+    "text_max": {
+      "name": 24,
+      "pronouns": 24
+    },
+    "parts": [
+      {
+        "id": "presentation",
+        "name": "presentation",
+        "says": "",
+        "options": [
+          {
+            "id": "feminine",
+            "name": "feminine"
+          },
+          {
+            "id": "masculine",
+            "name": "masculine"
+          },
+          {
+            "id": "androgynous",
+            "name": "androgynous"
+          },
+          {
+            "id": "none",
+            "name": "none"
+          }
+        ]
+      },
+      {
+        "id": "hair",
+        "name": "hair style",
+        "bare": "{c}hair",
+        "options": [
+          {
+            "id": "short",
+            "name": "short",
+            "says": "short {c}hair"
+          },
+          {
+            "id": "bob",
+            "name": "bob",
+            "says": "{c}hair in a bob"
+          },
+          {
+            "id": "long",
+            "name": "long",
+            "says": "long {c}hair"
+          },
+          {
+            "id": "ponytail",
+            "name": "ponytail",
+            "says": "{c}hair in a ponytail"
+          },
+          {
+            "id": "twin-tails",
+            "name": "twin tails",
+            "says": "{c}hair in twin tails"
+          },
+          {
+            "id": "braid",
+            "name": "braid",
+            "says": "{c}hair in a braid"
+          },
+          {
+            "id": "bun",
+            "name": "bun",
+            "says": "{c}hair in a bun"
+          },
+          {
+            "id": "spiky",
+            "name": "spiky",
+            "says": "short spiky {c}hair"
+          },
+          {
+            "id": "shaved",
+            "name": "shaved",
+            "says": "a shaved head"
+          },
+          {
+            "id": "none",
+            "name": "no hair",
+            "says": "no hair"
+          }
+        ]
+      },
+      {
+        "id": "hair-colour",
+        "name": "hair colour",
+        "colour_of": "hair",
+        "options": [
+          {
+            "id": "black",
+            "name": "black",
+            "rgb": [
+              0.07,
+              0.06,
+              0.06
+            ]
+          },
+          {
+            "id": "dark-brown",
+            "name": "dark brown",
+            "rgb": [
+              0.22,
+              0.13,
+              0.08
+            ]
+          },
+          {
+            "id": "brown",
+            "name": "brown",
+            "rgb": [
+              0.42,
+              0.26,
+              0.14
+            ]
+          },
+          {
+            "id": "auburn",
+            "name": "auburn",
+            "rgb": [
+              0.55,
+              0.2,
+              0.1
+            ]
+          },
+          {
+            "id": "red",
+            "name": "red",
+            "rgb": [
+              0.75,
+              0.12,
+              0.1
+            ]
+          },
+          {
+            "id": "blonde",
+            "name": "blonde",
+            "rgb": [
+              0.92,
+              0.8,
+              0.45
+            ]
+          },
+          {
+            "id": "silver",
+            "name": "silver",
+            "rgb": [
+              0.8,
+              0.82,
+              0.86
+            ]
+          },
+          {
+            "id": "white",
+            "name": "white",
+            "rgb": [
+              0.97,
+              0.97,
+              0.97
+            ]
+          },
+          {
+            "id": "blue",
+            "name": "blue",
+            "rgb": [
+              0.2,
+              0.35,
+              0.85
+            ]
+          },
+          {
+            "id": "pink",
+            "name": "pink",
+            "rgb": [
+              0.95,
+              0.55,
+              0.72
+            ]
+          },
+          {
+            "id": "green",
+            "name": "green",
+            "rgb": [
+              0.25,
+              0.65,
+              0.4
+            ]
+          },
+          {
+            "id": "purple",
+            "name": "purple",
+            "rgb": [
+              0.5,
+              0.3,
+              0.75
+            ]
+          }
+        ]
+      },
+      {
+        "id": "eyes",
+        "name": "eye colour",
+        "says": "{name} eyes",
+        "options": [
+          {
+            "id": "brown",
+            "name": "brown",
+            "rgb": [
+              0.35,
+              0.2,
+              0.1
+            ]
+          },
+          {
+            "id": "hazel",
+            "name": "hazel",
+            "rgb": [
+              0.5,
+              0.4,
+              0.2
+            ]
+          },
+          {
+            "id": "green",
+            "name": "green",
+            "rgb": [
+              0.2,
+              0.55,
+              0.3
+            ]
+          },
+          {
+            "id": "blue",
+            "name": "blue",
+            "rgb": [
+              0.2,
+              0.45,
+              0.85
+            ]
+          },
+          {
+            "id": "grey",
+            "name": "grey",
+            "rgb": [
+              0.5,
+              0.55,
+              0.6
+            ]
+          },
+          {
+            "id": "amber",
+            "name": "amber",
+            "rgb": [
+              0.85,
+              0.55,
+              0.1
+            ]
+          },
+          {
+            "id": "violet",
+            "name": "violet",
+            "rgb": [
+              0.55,
+              0.3,
+              0.8
+            ]
+          },
+          {
+            "id": "red",
+            "name": "red",
+            "rgb": [
+              0.8,
+              0.12,
+              0.12
+            ]
+          },
+          {
+            "id": "black",
+            "name": "black",
+            "rgb": [
+              0.05,
+              0.05,
+              0.05
+            ]
+          }
+        ]
+      },
+      {
+        "id": "skin",
+        "name": "skin tone",
+        "says": "{name} skin",
+        "options": [
+          {
+            "id": "very-fair",
+            "name": "very fair",
+            "rgb": [
+              0.98,
+              0.89,
+              0.83
+            ]
+          },
+          {
+            "id": "fair",
+            "name": "fair",
+            "rgb": [
+              0.95,
+              0.82,
+              0.72
+            ]
+          },
+          {
+            "id": "light-olive",
+            "name": "light olive",
+            "rgb": [
+              0.87,
+              0.73,
+              0.58
+            ]
+          },
+          {
+            "id": "olive",
+            "name": "olive",
+            "rgb": [
+              0.78,
+              0.62,
+              0.45
+            ]
+          },
+          {
+            "id": "tan",
+            "name": "tan",
+            "rgb": [
+              0.72,
+              0.52,
+              0.36
+            ]
+          },
+          {
+            "id": "brown",
+            "name": "brown",
+            "rgb": [
+              0.55,
+              0.37,
+              0.24
+            ]
+          },
+          {
+            "id": "dark-brown",
+            "name": "dark brown",
+            "rgb": [
+              0.38,
+              0.25,
+              0.16
+            ]
+          },
+          {
+            "id": "deep-brown",
+            "name": "deep brown",
+            "rgb": [
+              0.25,
+              0.16,
+              0.11
+            ]
+          }
+        ]
+      },
+      {
+        "id": "top",
+        "name": "top",
+        "bare": "a {c}top",
+        "options": [
+          {
+            "id": "t-shirt",
+            "name": "t shirt",
+            "says": "a {c}t-shirt",
+            "sleeves": "short"
+          },
+          {
+            "id": "tank-top",
+            "name": "tank top",
+            "says": "a {c}tank top",
+            "sleeves": "none"
+          },
+          {
+            "id": "shirt",
+            "name": "shirt",
+            "says": "a {c}shirt",
+            "sleeves": "long"
+          },
+          {
+            "id": "sweater",
+            "name": "sweater",
+            "says": "a {c}sweater",
+            "sleeves": "long"
+          },
+          {
+            "id": "hoodie",
+            "name": "hoodie",
+            "says": "a {c}hoodie",
+            "sleeves": "long"
+          },
+          {
+            "id": "jacket",
+            "name": "jacket",
+            "says": "a {c}jacket",
+            "sleeves": "long"
+          },
+          {
+            "id": "tunic",
+            "name": "tunic",
+            "says": "a {c}tunic",
+            "sleeves": "long"
+          }
+        ]
+      },
+      {
+        "id": "top-colour",
+        "name": "top colour",
+        "colour_of": "top",
+        "options": "colours"
+      },
+      {
+        "id": "bottom",
+        "name": "legwear",
+        "bare": "{c}legwear",
+        "options": [
+          {
+            "id": "trousers",
+            "name": "trousers",
+            "says": "{c}trousers",
+            "legs": "long"
+          },
+          {
+            "id": "shorts",
+            "name": "shorts",
+            "says": "{c}shorts",
+            "legs": "short"
+          },
+          {
+            "id": "skirt",
+            "name": "skirt",
+            "says": "a {c}skirt",
+            "legs": "skirt"
+          },
+          {
+            "id": "long-skirt",
+            "name": "long skirt",
+            "says": "a long {c}skirt",
+            "legs": "long-skirt"
+          }
+        ]
+      },
+      {
+        "id": "bottom-colour",
+        "name": "legwear colour",
+        "colour_of": "bottom",
+        "options": "colours"
+      },
+      {
+        "id": "accessory",
+        "name": "accessory",
+        "options": [
+          {
+            "id": "none",
+            "name": "none",
+            "says": ""
+          },
+          {
+            "id": "ribbon",
+            "name": "ribbon",
+            "says": "a ribbon in the hair",
+            "rgb": [
+              0.85,
+              0.15,
+              0.2
+            ]
+          },
+          {
+            "id": "glasses",
+            "name": "glasses",
+            "says": "glasses",
+            "rgb": [
+              0.1,
+              0.1,
+              0.12
+            ]
+          },
+          {
+            "id": "hat",
+            "name": "hat",
+            "says": "a hat",
+            "rgb": [
+              0.35,
+              0.25,
+              0.15
+            ]
+          },
+          {
+            "id": "scarf",
+            "name": "scarf",
+            "says": "a scarf",
+            "rgb": [
+              0.8,
+              0.3,
+              0.2
+            ]
+          },
+          {
+            "id": "headband",
+            "name": "headband",
+            "says": "a headband",
+            "rgb": [
+              0.15,
+              0.15,
+              0.2
+            ]
+          },
+          {
+            "id": "flower",
+            "name": "flower",
+            "says": "a flower in the hair",
+            "rgb": [
+              0.95,
+              0.85,
+              0.3
+            ]
+          },
+          {
+            "id": "hair-clip",
+            "name": "hair clip",
+            "says": "a hair clip",
+            "rgb": [
+              0.9,
+              0.9,
+              0.95
+            ]
+          }
+        ]
+      },
+      {
+        "id": "build",
+        "name": "build",
+        "options": [
+          {
+            "id": "slight",
+            "name": "slight",
+            "width": 0.88,
+            "says": "a slight build"
+          },
+          {
+            "id": "average",
+            "name": "average",
+            "width": 1.0,
+            "says": "an average build"
+          },
+          {
+            "id": "sturdy",
+            "name": "sturdy",
+            "width": 1.15,
+            "says": "a sturdy build"
+          }
+        ]
+      }
+    ],
+    "colours": [
+      {
+        "id": "white",
+        "name": "white",
+        "rgb": [
+          0.95,
+          0.95,
+          0.95
+        ]
+      },
+      {
+        "id": "black",
+        "name": "black",
+        "rgb": [
+          0.08,
+          0.08,
+          0.09
+        ]
+      },
+      {
+        "id": "grey",
+        "name": "grey",
+        "rgb": [
+          0.5,
+          0.5,
+          0.52
+        ]
+      },
+      {
+        "id": "navy",
+        "name": "navy",
+        "rgb": [
+          0.1,
+          0.14,
+          0.35
+        ]
+      },
+      {
+        "id": "blue",
+        "name": "blue",
+        "rgb": [
+          0.2,
+          0.4,
+          0.85
+        ]
+      },
+      {
+        "id": "red",
+        "name": "red",
+        "rgb": [
+          0.8,
+          0.15,
+          0.15
+        ]
+      },
+      {
+        "id": "green",
+        "name": "green",
+        "rgb": [
+          0.2,
+          0.55,
+          0.3
+        ]
+      },
+      {
+        "id": "yellow",
+        "name": "yellow",
+        "rgb": [
+          0.95,
+          0.8,
+          0.2
+        ]
+      },
+      {
+        "id": "pink",
+        "name": "pink",
+        "rgb": [
+          0.95,
+          0.6,
+          0.75
+        ]
+      },
+      {
+        "id": "purple",
+        "name": "purple",
+        "rgb": [
+          0.5,
+          0.3,
+          0.7
+        ]
+      },
+      {
+        "id": "brown",
+        "name": "brown",
+        "rgb": [
+          0.45,
+          0.3,
+          0.18
+        ]
+      },
+      {
+        "id": "orange",
+        "name": "orange",
+        "rgb": [
+          0.95,
+          0.5,
+          0.15
+        ]
+      }
+    ],
+    "presentations": {
+      "feminine": {
+        "hair": "long",
+        "build": "slight"
+      },
+      "masculine": {
+        "hair": "short",
+        "build": "average"
+      },
+      "androgynous": {
+        "hair": "bob",
+        "build": "average"
+      },
+      "none": {}
+    }
   }
 }

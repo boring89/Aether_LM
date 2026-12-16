@@ -141,6 +141,40 @@ VISIT = [
     ("sit", "bench", None),
     ("look_around", None, None),
     ("get_up", None, None),
+    # M52: the mirror and her look
+    ("mirror", None, None),                 # refused: no mirror within reach
+    ("look_choose", "hair", None),          # refused: no mirror within reach
+    ("look_back", None, None),
+    ("go_to", "meadow", None),
+    ("wait", 30),
+    ("mirror", None, None),
+    ("look_choose", "hair", None),
+    ("look_set", "hair", "twin-tails"),
+    ("look_set", "hair", "twin-tails"),     # refused: already
+    ("look_set", "hair", "mohawk"),         # refused: no such option
+    ("look_set", "wings", "big"),           # refused: no such part
+    ("look_choose", "presentation", None),
+    ("look_set", "presentation", "androgynous"),
+    ("look_set", "hair-colour", "silver"),
+    ("look_set", "top", "hoodie"),
+    ("look_set", "top-colour", "navy"),
+    ("look_set", "bottom", "skirt"),
+    ("look_set", "accessory", "scarf"),
+    ("look_set", "eyes", "green"),
+    ("look_text", "name", None, "  Mi\u200bra \n [7]"),
+    ("look_text", "pronouns", None, "\u2063 ./ \U0001F600"),  # refused: nothing left of it
+    ("look_text", "pronouns", None, "they/them"),
+    ("look_text", "name", None, "Mira 7"),  # refused: already
+    ("look_text", "name", None, "小雨"),
+    ("look_text", "nickname", None, "x"),   # refused: no such field
+    ("mirror", None, None),
+    ("look_choose", "build", None),
+    ("look_around", None, None),            # takes her away from the lists
+    ("look_set", "build", "sturdy"),
+    ("look_back", None, None),
+    ("lie_down", None, None),
+    ("mirror", None, None),                 # refused: not standing
+    ("get_up", None, None),
 ]
 
 
@@ -196,7 +230,7 @@ def visit(bridge: WorldBridge, show: bool = False) -> list:
     steps.append(("state", {k: (v["name"], v["in"], v["held"], v["water"], v["at"] and [round(c, 1) for c in v["at"]],
                                 (v["plant"] or {}).get("species"))
                             for k, v in state["state"]["objects"].items()}, state["state"]["made"],
-                  state["state"]["skills"], state["state"]["cameras"]))
+                  state["state"]["skills"], state["state"]["cameras"], state["state"]["look"]))
     if show:
         last = bridge.observe()
         print(f"\n{render.describe(last)}\n\nevents so far: {state['seq']}")

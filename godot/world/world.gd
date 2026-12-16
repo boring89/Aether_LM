@@ -12,7 +12,13 @@ const NEAR_MAX := 12
 const OFFER_NEAR := 6
 const OFFER_FAR := 4
 const FIRST_MADE := 100
-const STANDING_ONLY := ["go_to", "throw", "balance", "practise", "camera_place", "camera_take"]
+const STANDING_ONLY := ["go_to", "throw", "balance", "practise", "camera_place", "camera_take",
+	"mirror", "look_choose", "look_set", "look_text"]
+const LOOK_ACTIONS := ["mirror", "look_choose", "look_set", "look_text", "look_back"]
+## M52: characters a name or pronouns may not have, above U+00BF (see text_allowed)
+const TEXT_BARRED := [[0x2000, 0x206F], [0x2190, 0x2BFF], [0x3000, 0x303F], [0xD800, 0xF8FF], [0xFE00, 0xFE0F],
+	[0xFEFF, 0xFEFF], [0xFF00, 0xFF0F], [0xFF1A, 0xFF20], [0xFF3B, 0xFF40], [0xFF5B, 0xFF65], [0xFFF0, 0xFFFF], [0x1F000, 0x1FAFF],
+	[0xE0000, 0x10FFFF]]
 const AHEAD := {
 	"north": [0.0, -0.5], "north-east": [0.35, -0.35], "east": [0.5, 0.0], "south-east": [0.35, 0.35],
 	"south": [0.0, 0.5], "south-west": [-0.35, 0.35], "west": [-0.5, 0.0], "north-west": [-0.35, -0.35]}
@@ -35,6 +41,8 @@ var grown := 0.0
 var skills: Dictionary = {}
 var cameras: Dictionary = {}
 var cams := 0
+## M52: her look; nothing chosen at first. "open": the mirror's list she is in (null, "mirror", a part)
+var look: Dictionary = {}
 ## M51: with a body in the engine's physics, where she is and when she arrives is the physics' to say: the
 ## server sets body["at"] and calls arrive() and fall(). Off, she walks a straight line.
 var physical := false
@@ -52,6 +60,7 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 		skills = state["skills"].duplicate(true)
 		cameras = state["cameras"].duplicate(true)
 		cams = int(state["cams"])
+		look = state["look"].duplicate(true)
 		for c in cameras.values():
 			c["n"] = int(c["n"])
 			c["yaw"] = int(c["yaw"])
@@ -70,6 +79,10 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 			objects[o["id"]] = _thing(o["id"], o["kind"], o, o.get("at"), o.get("in"))
 		body = {"at": [float(d["spawn"][0]), float(d["spawn"][1])], "holding": null, "facing": "north",
 			"walk": null, "posture": "standing", "seat": null}
+		var parts := {}
+		for p in d["look"]["parts"]:
+			parts[p["id"]] = null
+		look = {"parts": parts, "name": null, "pronouns": null, "open": null}
 	for p in d["places"]:
 		places[p["id"]] = p
 
@@ -97,7 +110,8 @@ static func _thing(oid: String, kind: String, props: Dictionary, at = null, into
 		"surface": bool(props.get("surface", false)), "capacity": int(props.get("capacity", 0)),
 		"vessel": bool(props.get("vessel", false)), "water": false, "plant": null,
 		"mass": props.get("mass"), "mark": bool(props.get("mark", false)), "stand": bool(props.get("stand", false)),
-		"seat": float(props.get("seat", 0.0)), "at": place, "in": into, "held": false}
+		"seat": float(props.get("seat", 0.0)), "mirror": bool(props.get("mirror", false)), "at": place, "in": into,
+		"held": false}
 
 
 ## A new thing of a kind from the definition's `kinds`, with the next id.
@@ -112,7 +126,7 @@ func _make(kind: String, at = null, into = null) -> Dictionary:
 func state() -> Dictionary:
 	return {"epoch": epoch, "start_world": start_world, "objects": objects.duplicate(true),
 		"body": body.duplicate(true), "made": made, "grown": grown, "skills": skills.duplicate(true),
-		"cameras": cameras.duplicate(true), "cams": cams}
+		"cameras": cameras.duplicate(true), "cams": cams, "look": look.duplicate(true)}
 
 
 func emit(kind: String, text: String = "", data: Dictionary = {}) -> void:
@@ -440,18 +454,25 @@ func observe(now: float, recent: Array = []) -> Dictionary:
 		doing = "walking to %s" % body["walk"]["name"]
 	elif body["posture"] != "standing":
 		doing = posture_text()
+	elif look["open"] == "mirror":
+		doing = "at the mirror"
+	elif look["open"] != null:
+		doing = "at the mirror, choosing your %s" % _part(look["open"])["name"]
 	var practised := {}
 	for name in skills:
 		if skills[name]["tries"] > 0:
 			practised[name] = {"tries": skills[name]["tries"], "best": skills[name]["best"]}
 	return {"time": time(now), "weather": weather(now),
 		"self": {"at": [r2(body["at"][0]), r2(body["at"][1])], "place": here["name"], "place_id": here["id"],
-			"facing": body["facing"], "doing": doing, "holding": holding, "skills": practised},
+			"facing": body["facing"], "doing": doing, "holding": holding, "skills": practised,
+			"look": look_summary()},
 		"sight": sight(now), "near": near, "places": known, "cameras": camera_list(), "actions": actions(now),
 		"recent": recent.slice(maxi(0, recent.size() - 10))}
 
 
 func actions(now: float) -> Array:
+	if look["open"] != null and body["posture"] == "standing" and body["walk"] == null and not _mirror_near().is_empty():
+		return _mirror_actions()
 	var menu := [{"action": "look_around", "says": "look around"}]
 	if body["walk"] != null:
 		menu.append({"action": "stop", "says": "stop walking to %s" % body["walk"]["name"]})
@@ -468,6 +489,9 @@ func actions(now: float) -> Array:
 	var standing: bool = body["posture"] == "standing"
 	if not standing:
 		menu.append({"action": "get_up", "says": "get up"})
+	var mirror := _mirror_near()
+	if standing and not mirror.is_empty():
+		menu.append({"action": "mirror", "target": mirror["id"], "says": "look in the mirror"})
 	if body["holding"] != null:
 		var held: Dictionary = objects[body["holding"]]
 		menu.append({"action": "place", "target": held["id"], "where": "here",
@@ -582,6 +606,13 @@ func _hand_actions(held: Dictionary, close: Array) -> Array:
 # ---------------------------------------------------------------------- what she may do
 
 func act(now: float, request: Dictionary) -> Dictionary:
+	var result := _act(now, request)
+	if not result.has("error") and not (request["action"] in LOOK_ACTIONS):
+		look["open"] = null  # anything else she does takes her away from the mirror's lists
+	return result
+
+
+func _act(now: float, request: Dictionary) -> Dictionary:
 	_walk(now)
 	grow(now)  # plants are up to this very moment before anything is planted or watered
 	var action: String = request["action"]
@@ -641,6 +672,8 @@ func act(now: float, request: Dictionary) -> Dictionary:
 		return _camera_switch(now, target)
 	if action == "camera_take":
 		return _camera_take(now, target)
+	if action in LOOK_ACTIONS:
+		return _look_act(now, action, target, place, request.get("text"))
 	return refuse("UNKNOWN_ACTION", action)
 
 
@@ -721,6 +754,7 @@ func fall(now: float, numbers: Dictionary = {}) -> void:
 	body["walk"] = null
 	body["posture"] = "lying"
 	body["seat"] = null
+	look["open"] = null
 	var dropped = null
 	if body["holding"] != null:
 		var o: Dictionary = objects[body["holding"]]
@@ -1039,6 +1073,252 @@ func _set_controller(target, numbers) -> Dictionary:
 		params[name] = B.r4(B.clip(float(numbers[name]), float(spec[name][0]), float(spec[name][1])))
 	emit("controller", "you set the numbers of your %s controller" % target, {"skill": target, "params": params.duplicate()})
 	return {"done": true, "text": "you set the numbers of your %s controller" % target, "params": params.duplicate()}
+
+
+# ---------------------------------------------------------------------- M52: the mirror and her look
+
+## Which characters a name or pronouns may have: letters and digits (any script), ' - . /; no punctuation that
+## could look like a menu, no controls, no invisible or private characters, no emoji.
+static func text_allowed(c: int) -> bool:
+	if (c >= 0x30 and c <= 0x39) or (c >= 0x41 and c <= 0x5A) or (c >= 0x61 and c <= 0x7A) or c in [0x27, 0x2D, 0x2E, 0x2F]:
+		return true
+	if c < 0xC0:
+		return false
+	for r in TEXT_BARRED:
+		if c >= r[0] and c <= r[1]:
+			return false
+	return true
+
+
+## Her words for a name or pronouns, made safe to show: kept characters only, any run of spaces as one space,
+## at most `cap` characters. Empty when nothing is left that is a letter or a digit.
+static func clean_text(raw: String, cap: int) -> String:
+	var out := ""
+	var space := false
+	for i in raw.length():
+		var c := raw.unicode_at(i)
+		if c in [0x20, 0x09, 0x0A, 0x0D, 0x3000]:
+			space = true
+			continue
+		if not text_allowed(c):
+			continue
+		if space and out != "":
+			out += " "
+		space = false
+		out += String.chr(c)
+	out = out.left(cap)
+	while out.ends_with(" "):
+		out = out.left(out.length() - 1)
+	for i in out.length():
+		if not (out.unicode_at(i) in [0x27, 0x2D, 0x2E, 0x2F]):
+			return out
+	return ""
+
+
+func _part(pid) -> Dictionary:
+	for p in d["look"]["parts"]:
+		if p["id"] == pid:
+			return p
+	return refuse("NO_TARGET", "no such part of your look: %s" % (str(pid) if pid != null else "?"))
+
+
+func _options(part: Dictionary) -> Array:
+	if typeof(part["options"]) == TYPE_STRING:
+		return d["look"]["colours"]
+	return part["options"]
+
+
+func _option(part: Dictionary, oid) -> Dictionary:
+	for o in _options(part):
+		if o["id"] == oid:
+			return o
+	return refuse("NO_TARGET", "no such %s: %s" % [part["name"], str(oid) if oid != null else "?"])
+
+
+## Each part as it shows: her own choice, else what her presentation fills in, else null.
+func look_now() -> Dictionary:
+	var parts: Dictionary = look["parts"]
+	var pres = parts.get("presentation")
+	var fill: Dictionary = d["look"]["presentations"].get(pres if pres != null else "", {})
+	var now_look := {}
+	for p in d["look"]["parts"]:
+		now_look[p["id"]] = parts[p["id"]] if parts[p["id"]] != null else fill.get(p["id"])
+	return now_look
+
+
+## Her look in simple words, without judgement: "short black hair, green eyes, a blue scarf".
+func look_text() -> String:
+	var now_look := look_now()
+	var said := []
+	for part in d["look"]["parts"]:
+		if part.get("colour_of") != null:
+			continue
+		var colour := ""
+		for other in d["look"]["parts"]:
+			if other.get("colour_of") == part["id"] and now_look[other["id"]] != null:
+				colour = _option(other, now_look[other["id"]])["name"] + " "
+		var text := ""
+		if now_look[part["id"]] != null:
+			var o := _option(part, now_look[part["id"]])
+			text = o["says"] if o.has("says") else part.get("says", "{name}")
+			text = text.replace("{name}", o["name"]).replace("{c}", colour)
+		elif colour != "" and part.has("bare"):
+			text = part["bare"].replace("{c}", colour)
+		if text != "":
+			said.append(text)
+	return ", ".join(said)
+
+
+func look_summary() -> Dictionary:
+	var chosen: bool = look["name"] != null or look["pronouns"] != null
+	for v in look["parts"].values():
+		if v != null:
+			chosen = true
+	return {"chosen": chosen, "says": look_text(), "name": look["name"], "pronouns": look["pronouns"],
+		"presentation": look["parts"].get("presentation")}
+
+
+func _mirror_near() -> Dictionary:
+	var reach := float(d["reach"])
+	var best := {}
+	var best_d := 0.0
+	for o in objects.values():
+		if not o["mirror"] or o["held"]:
+			continue
+		var dist := distance(where(o))
+		if dist > reach:
+			continue
+		if best.is_empty() or dist < best_d or (dist == best_d and o["id"] < best["id"]):
+			best = o
+			best_d = dist
+	return best
+
+
+## The mirror's lists: the parts (one line each), or one part's options. Never all options at once.
+func _mirror_actions() -> Array:
+	var now_look := look_now()
+	var menu := []
+	if look["open"] == "mirror":
+		menu.append({"action": "mirror", "says": "look in the mirror again"})
+		for part in d["look"]["parts"]:
+			var v = now_look[part["id"]]
+			var state: String = "not chosen yet"
+			if v != null:
+				state = "now: " + _option(part, v)["name"]
+				if look["parts"][part["id"]] == null:
+					state += ", from your presentation"
+			menu.append({"action": "look_choose", "target": part["id"],
+				"says": "change your %s (%s)" % [part["name"], state]})
+		for pair in [["name", "the name you go by"], ["pronouns", "your pronouns"]]:
+			var state: String = "not chosen yet" if look[pair[0]] == null else "now: %s" % look[pair[0]]
+			menu.append({"action": "look_text", "target": pair[0], "words": pair[0],
+				"says": "say %s (%s)" % [pair[1], state]})
+		menu.append({"action": "look_back", "says": "step away from the mirror"})
+		return menu
+	var part := _part(look["open"])
+	for o in _options(part):
+		var mark: String = " (as now)" if look["parts"][part["id"]] == o["id"] else ""
+		menu.append({"action": "look_set", "target": part["id"], "where": o["id"],
+			"says": "%s: %s%s" % [part["name"], o["name"], mark]})
+	menu.append({"action": "look_back", "says": "leave your %s as it is" % part["name"]})
+	return menu
+
+
+func mirror_text() -> String:
+	var height := float(d["look"]["height_m"])
+	var said := look_text()
+	var text := ""
+	if said != "":
+		text = "In the mirror you see yourself: %s; about %.2f m tall." % [said, height]
+	else:
+		text = ("In the mirror you see yourself: a white figure made of simple shapes, about %.2f m tall; nothing "
+			+ "about your look is chosen yet.") % height
+	var now_look := look_now()
+	var filled := []
+	for p in d["look"]["parts"]:
+		if look["parts"][p["id"]] == null and now_look[p["id"]] != null:
+			filled.append(p["name"])
+	if look["parts"].get("presentation") != null:
+		text += " Presentation: " + _option(_part("presentation"), look["parts"]["presentation"])["name"]
+		text += (" (it fills in what you have not chosen: %s)." % ", ".join(filled)) if not filled.is_empty() else "."
+	if look["name"] != null:
+		text += " You go by %s." % look["name"]
+	if look["pronouns"] != null:
+		text += " Your pronouns: %s." % look["pronouns"]
+	return text
+
+
+func _look_act(now: float, action: String, target, place, words) -> Dictionary:
+	if action == "look_back":
+		if look["open"] != null and look["open"] != "mirror":
+			look["open"] = "mirror"
+			return {"done": true, "text": "you leave it as it is"}
+		look["open"] = null
+		return {"done": true, "text": "you step away from the mirror"}
+	var mirror := _mirror_near()
+	if mirror.is_empty():
+		return refuse("NO_MIRROR", "there is no mirror within reach")
+	if action == "mirror":
+		if target != null and target != "" and target != mirror["id"]:
+			if not objects.has(target):
+				return _missing(target)
+			var o: Dictionary = objects[target]
+			if not o["mirror"]:
+				return refuse("NO_MIRROR", "%s is not a mirror" % o["name"])
+			if distance(where(o)) > float(d["reach"]):
+				return refuse("TOO_FAR", "%s is out of reach" % o["name"])
+			mirror = o
+		var at := where(mirror)
+		if distance(at) >= 0.5:
+			body["facing"] = direction(at[0] - body["at"][0], at[1] - body["at"][1])
+		look["open"] = "mirror"
+		var text := mirror_text()
+		emit("mirror", "you looked in the mirror", {"target": mirror["id"], "look": look_now(), "name": look["name"],
+			"pronouns": look["pronouns"]})
+		return {"done": true, "text": text, "mirror": mirror["id"]}
+	if action == "look_choose":
+		var part := _part(target)
+		if part.has("error"):
+			return part
+		look["open"] = part["id"]
+		return {"done": true, "text": "you look at your %s in the mirror" % part["name"]}
+	var ws := r2(world_seconds(now))
+	if action == "look_set":
+		var part := _part(target)
+		if part.has("error"):
+			return part
+		var option := _option(part, place)
+		if option.has("error"):
+			return option
+		var old = look["parts"][part["id"]]
+		if old == option["id"]:
+			return refuse("ALREADY_THERE", "your %s is already %s" % [part["name"], option["name"]])
+		look["parts"][part["id"]] = option["id"]
+		look["open"] = "mirror"
+		var said := ""
+		if old == null:
+			said = "you chose %s for your %s" % [option["name"], part["name"]]
+		else:
+			said = "you changed your %s from %s to %s" % [part["name"], _option(part, old)["name"], option["name"]]
+		emit("look", said, {"part": part["id"], "old": old, "new": option["id"], "world_seconds": ws})
+		return {"done": true, "text": said}
+	# look_text: a name or pronouns, in her own words
+	if not (target in ["name", "pronouns"]):
+		return refuse("NO_TARGET", "a name or pronouns")
+	var cap := int(d["look"]["text_max"][target])
+	var cleaned := clean_text(words if typeof(words) == TYPE_STRING else "", cap)
+	if cleaned == "":
+		return refuse("BAD_TEXT", "say the %s in letters or digits, at most %d" % [target, cap])
+	var before = look[target]
+	if before == cleaned:
+		return refuse("ALREADY_THERE", "your %s is already %s" % [target, cleaned])
+	look[target] = cleaned
+	look["open"] = "mirror"
+	var told: String = "you chose %s for your %s" % [cleaned, target]
+	if before != null:
+		told = "you changed your %s from %s to %s" % [target, before, cleaned]
+	emit("look", told, {"part": target, "old": before, "new": cleaned, "world_seconds": ws})
+	return {"done": true, "text": told}
 
 
 # ---------------------------------------------------------------------- cameras: hers, and the one monitor

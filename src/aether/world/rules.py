@@ -91,7 +91,49 @@ def r2(x: float) -> float:
     return round(x, 2)
 
 
-STANDING_ONLY = ("go_to", "throw", "balance", "practise", "camera_place", "camera_take")
+STANDING_ONLY = ("go_to", "throw", "balance", "practise", "camera_place", "camera_take",
+                 "mirror", "look_choose", "look_set", "look_text")
+LOOK_ACTIONS = ("mirror", "look_choose", "look_set", "look_text", "look_back")
+
+
+def text_allowed(c: int) -> bool:
+    """M52: which characters a name or pronouns may have: letters and digits (any script), ' - . /; no
+    punctuation that could look like a menu, no controls, no invisible or private characters, no emoji."""
+    if 0x30 <= c <= 0x39 or 0x41 <= c <= 0x5A or 0x61 <= c <= 0x7A or c in (0x27, 0x2D, 0x2E, 0x2F):
+        return True
+    if c < 0xC0:
+        return False
+    for lo, hi in ((0x2000, 0x206F), (0x2190, 0x2BFF), (0x3000, 0x303F), (0xD800, 0xF8FF), (0xFE00, 0xFE0F),
+                   (0xFEFF, 0xFEFF), (0xFF00, 0xFF0F), (0xFF1A, 0xFF20), (0xFF3B, 0xFF40), (0xFF5B, 0xFF65), (0xFFF0, 0xFFFF),
+                   (0x1F000, 0x1FAFF), (0xE0000, 0x10FFFF)):
+        if lo <= c <= hi:
+            return False
+    return True
+
+
+def clean_text(raw: str, cap: int) -> str:
+    """Her words for a name or pronouns, made safe to show: kept characters only, any run of spaces as one
+    space, at most ``cap`` characters. Empty when nothing is left that is a letter or a digit."""
+    out = ""
+    space = False
+    for ch in raw:
+        c = ord(ch)
+        if c in (0x20, 0x09, 0x0A, 0x0D, 0x3000):
+            space = True
+            continue
+        if not text_allowed(c):
+            continue
+        if space and out:
+            out += " "
+        space = False
+        out += ch
+    out = out[:cap]
+    while out.endswith(" "):
+        out = out[:-1]
+    for ch in out:
+        if ch not in "'-./":
+            return out
+    return ""
 
 
 class Rules:
@@ -110,6 +152,7 @@ class Rules:
             self.skills = copy.deepcopy(state["skills"])
             self.cameras = copy.deepcopy(state["cameras"])
             self.cams = int(state["cams"])
+            self.look = copy.deepcopy(state["look"])
         else:
             self.epoch = float(now)
             self.start_world = float(definition.get("start_hour", 6)) * 3600.0
@@ -118,6 +161,9 @@ class Rules:
             self.grown = self.start_world
             self.cameras = {}
             self.cams = 0
+            # M52: her look; nothing chosen at first. "open": the mirror's list she is in (None, "mirror", a part)
+            self.look = {"parts": {p["id"]: None for p in definition["look"]["parts"]}, "name": None,
+                         "pronouns": None, "open": None}
             self.skills = {name: {"params": B.defaults(spec), "tries": 0, "uses": 0, "best": None}
                            for name, spec in sorted(definition["skills"].items())}
             for o in definition["objects"]:
@@ -142,7 +188,7 @@ class Rules:
                 "surface": bool(props.get("surface")), "capacity": int(props.get("capacity", 0)),
                 "vessel": bool(props.get("vessel")), "water": False, "plant": None,
                 "mass": props.get("mass"), "mark": bool(props.get("mark")), "stand": bool(props.get("stand")),
-                "seat": float(props.get("seat", 0.0)),
+                "seat": float(props.get("seat", 0.0)), "mirror": bool(props.get("mirror")),
                 "at": [float(at[0]), float(at[1])] if at is not None else None, "in": into, "held": False}
 
     def _make(self, kind: str, at=None, into=None) -> dict:
@@ -156,7 +202,8 @@ class Rules:
     def state(self) -> dict:
         return {"epoch": self.epoch, "start_world": self.start_world, "objects": copy.deepcopy(self.objects),
                 "body": copy.deepcopy(self.body), "made": self.made, "grown": self.grown,
-                "skills": copy.deepcopy(self.skills), "cameras": copy.deepcopy(self.cameras), "cams": self.cams}
+                "skills": copy.deepcopy(self.skills), "cameras": copy.deepcopy(self.cameras), "cams": self.cams,
+                "look": copy.deepcopy(self.look)}
 
     def emit(self, event: str, text: str = "", /, **data) -> None:
         self.out.append({"kind": event, "text": text, "data": data})
@@ -378,13 +425,18 @@ class Rules:
             doing = f"walking to {b['walk']['name']}"
         elif b["posture"] != "standing":
             doing = self.posture_text()
+        elif self.look["open"] == "mirror":
+            doing = "at the mirror"
+        elif self.look["open"]:
+            doing = f"at the mirror, choosing your {self._part(self.look['open'])['name']}"
         return {"time": self.time(now), "weather": self.weather(now),
                 "self": {"at": [r2(b["at"][0]), r2(b["at"][1])], "place": here["name"], "place_id": here["id"],
                          "facing": b["facing"], "doing": doing,
                          "holding": {"id": holding["id"], "name": holding["name"],
                                      "water": holding["water"]} if holding else None,
                          "skills": {name: {"tries": k["tries"], "best": k["best"]}
-                                    for name, k in sorted(self.skills.items()) if k["tries"]}},
+                                    for name, k in sorted(self.skills.items()) if k["tries"]},
+                         "look": self.look_summary()},
                 "sight": self.sight(now), "near": near, "places": places, "cameras": self.camera_list(),
                 "actions": self.actions(now), "recent": list(recent or [])[-10:]}
 
@@ -392,6 +444,8 @@ class Rules:
         """What is offered now, the nearest first and never a long list (the model picks by number). Anything
         else the rules allow still works when asked for by id; this is only the menu."""
         b = self.body
+        if self.look["open"] and b["posture"] == "standing" and not b["walk"] and self._mirror_near():
+            return self._mirror_actions()
         out = [{"action": "look_around", "says": "look around"}]
         if b["walk"]:
             out.append({"action": "stop", "says": f"stop walking to {b['walk']['name']}"})
@@ -403,6 +457,9 @@ class Rules:
         standing = b["posture"] == "standing"
         if not standing:
             out.append({"action": "get_up", "says": "get up"})
+        mirror = self._mirror_near()
+        if standing and mirror:
+            out.append({"action": "mirror", "target": mirror["id"], "says": "look in the mirror"})
         if b["holding"]:
             held = self.objects[b["holding"]]
             out.append({"action": "place", "target": held["id"], "where": "here",
@@ -508,6 +565,12 @@ class Rules:
 
     def act(self, now: float, request: dict) -> dict:
         """One action; ``ProtocolError`` when it cannot be done. Answers ``{done, text, ...}``."""
+        result = self._act(now, request)
+        if request["action"] not in LOOK_ACTIONS:
+            self.look["open"] = None  # anything else she does takes her away from the mirror's lists
+        return result
+
+    def _act(self, now: float, request: dict) -> dict:
         self._walk(now)
         self.grow(now)  # plants are up to this very moment before anything is planted or watered
         action = request["action"]
@@ -558,6 +621,8 @@ class Rules:
             return self._camera_switch(now, target)
         if action == "camera_take":
             return self._camera_take(now, target)
+        if action in LOOK_ACTIONS:
+            return self._look_act(now, action, target, where, request.get("text"))
         raise ProtocolError("UNKNOWN_ACTION", action)
 
     # ------------------------------------------------------------------ M51: sitting, lying, getting up, falling
@@ -627,6 +692,7 @@ class Rules:
         at = b["at"]
         was = b["walk"]["name"] if b["walk"] else None
         b["walk"], b["posture"], b["seat"] = None, "lying", None
+        self.look["open"] = None
         dropped = None
         if b["holding"]:
             o = self.objects[b["holding"]]
@@ -883,6 +949,181 @@ class Rules:
             params[name] = B.r4(B.clip(float(numbers[name]), float(spec[name][0]), float(spec[name][1])))
         self.emit("controller", f"you set the numbers of your {target} controller", skill=target, params=dict(params))
         return {"done": True, "text": f"you set the numbers of your {target} controller", "params": dict(params)}
+
+    # ------------------------------------------------------------------ M52: the mirror and her look
+
+    def _part(self, pid: str) -> dict:
+        for p in self.d["look"]["parts"]:
+            if p["id"] == pid:
+                return p
+        raise ProtocolError("NO_TARGET", f"no such part of your look: {pid if pid is not None else '?'}")
+
+    def _options(self, part: dict) -> list[dict]:
+        return self.d["look"]["colours"] if part["options"] == "colours" else part["options"]
+
+    def _option(self, part: dict, oid) -> dict:
+        for o in self._options(part):
+            if o["id"] == oid:
+                return o
+        raise ProtocolError("NO_TARGET", f"no such {part['name']}: {oid if oid is not None else '?'}")
+
+    def look_now(self) -> dict:
+        """Each part as it shows: her own choice, else what her presentation fills in, else None."""
+        parts = self.look["parts"]
+        fill = self.d["look"]["presentations"].get(parts.get("presentation") or "", {})
+        return {p["id"]: parts[p["id"]] if parts[p["id"]] is not None else fill.get(p["id"])
+                for p in self.d["look"]["parts"]}
+
+    def look_text(self) -> str:
+        """Her look in simple words, without judgement: "short black hair, green eyes, a blue scarf"."""
+        now = self.look_now()
+        said = []
+        for part in self.d["look"]["parts"]:
+            if part.get("colour_of"):
+                continue
+            colour = ""
+            for other in self.d["look"]["parts"]:
+                if other.get("colour_of") == part["id"] and now[other["id"]] is not None:
+                    colour = self._option(other, now[other["id"]])["name"] + " "
+            if now[part["id"]] is not None:
+                o = self._option(part, now[part["id"]])
+                text = o["says"] if "says" in o else part.get("says", "{name}")
+                text = text.replace("{name}", o["name"]).replace("{c}", colour)
+            elif colour and part.get("bare"):
+                text = part["bare"].replace("{c}", colour)
+            else:
+                text = ""
+            if text:
+                said.append(text)
+        return ", ".join(said)
+
+    def look_summary(self) -> dict:
+        lk = self.look
+        chosen = any(v is not None for v in lk["parts"].values()) or lk["name"] is not None \
+            or lk["pronouns"] is not None
+        return {"chosen": chosen, "says": self.look_text(), "name": lk["name"], "pronouns": lk["pronouns"],
+                "presentation": lk["parts"].get("presentation")}
+
+    def _mirror_near(self) -> dict | None:
+        reach = float(self.d["reach"])
+        near = [(self.distance(self.where(o)), o["id"], o) for o in self.objects.values()
+                if o["mirror"] and not o["held"] and self.distance(self.where(o)) <= reach]
+        near.sort(key=lambda x: (x[0], x[1]))
+        return near[0][2] if near else None
+
+    def _mirror_actions(self) -> list[dict]:
+        """The mirror's lists: the parts (one line each), or one part's options. Never all options at once."""
+        lk = self.look
+        now = self.look_now()
+        if lk["open"] == "mirror":
+            out = [{"action": "mirror", "says": "look in the mirror again"}]
+            for part in self.d["look"]["parts"]:
+                v = now[part["id"]]
+                if v is None:
+                    state = "not chosen yet"
+                else:
+                    state = "now: " + self._option(part, v)["name"]
+                    if lk["parts"][part["id"]] is None:
+                        state += ", from your presentation"
+                out.append({"action": "look_choose", "target": part["id"],
+                            "says": f"change your {part['name']} ({state})"})
+            for field, what in (("name", "the name you go by"), ("pronouns", "your pronouns")):
+                state = f"now: {lk[field]}" if lk[field] is not None else "not chosen yet"
+                out.append({"action": "look_text", "target": field, "words": field,
+                            "says": f"say {what} ({state})"})
+            out.append({"action": "look_back", "says": "step away from the mirror"})
+            return out
+        part = self._part(lk["open"])
+        out = []
+        for o in self._options(part):
+            mark = " (as now)" if lk["parts"][part["id"]] == o["id"] else ""
+            out.append({"action": "look_set", "target": part["id"], "where": o["id"],
+                        "says": f"{part['name']}: {o['name']}{mark}"})
+        out.append({"action": "look_back", "says": f"leave your {part['name']} as it is"})
+        return out
+
+    def mirror_text(self) -> str:
+        lk = self.look
+        height = float(self.d["look"]["height_m"])
+        said = self.look_text()
+        if said:
+            text = f"In the mirror you see yourself: {said}; about {height:.2f} m tall."
+        else:
+            text = (f"In the mirror you see yourself: a white figure made of simple shapes, about {height:.2f} m "
+                    "tall; nothing about your look is chosen yet.")
+        filled = [p["name"] for p in self.d["look"]["parts"]
+                  if lk["parts"][p["id"]] is None and self.look_now()[p["id"]] is not None]
+        if lk["parts"].get("presentation") is not None:
+            text += " Presentation: " + self._option(self._part("presentation"), lk["parts"]["presentation"])["name"]
+            text += f" (it fills in what you have not chosen: {', '.join(filled)})." if filled else "."
+        if lk["name"] is not None:
+            text += f" You go by {lk['name']}."
+        if lk["pronouns"] is not None:
+            text += f" Your pronouns: {lk['pronouns']}."
+        return text
+
+    def _look_act(self, now: float, action: str, target, where, words) -> dict:
+        lk = self.look
+        if action == "look_back":
+            if lk["open"] and lk["open"] != "mirror":
+                lk["open"] = "mirror"
+                return {"done": True, "text": "you leave it as it is"}
+            lk["open"] = None
+            return {"done": True, "text": "you step away from the mirror"}
+        mirror = self._mirror_near()
+        if mirror is None:
+            raise ProtocolError("NO_MIRROR", "there is no mirror within reach")
+        if action == "mirror":
+            if target and target != mirror["id"]:
+                o = self._object(target)
+                if not o["mirror"]:
+                    raise ProtocolError("NO_MIRROR", f"{o['name']} is not a mirror")
+                if self.distance(self.where(o)) > float(self.d["reach"]):
+                    raise ProtocolError("TOO_FAR", f"{o['name']} is out of reach")
+                mirror = o
+            at = self.where(mirror)
+            b = self.body
+            if self.distance(at) >= 0.5:
+                b["facing"] = direction(at[0] - b["at"][0], at[1] - b["at"][1])
+            lk["open"] = "mirror"
+            text = self.mirror_text()
+            self.emit("mirror", "you looked in the mirror", target=mirror["id"], look=self.look_now(),
+                      name=lk["name"], pronouns=lk["pronouns"])
+            return {"done": True, "text": text, "mirror": mirror["id"]}
+        if action == "look_choose":
+            part = self._part(target)
+            lk["open"] = part["id"]
+            return {"done": True, "text": f"you look at your {part['name']} in the mirror"}
+        ws = r2(self.world_seconds(now))
+        if action == "look_set":
+            part = self._part(target)
+            option = self._option(part, where)
+            old = lk["parts"][part["id"]]
+            if old == option["id"]:
+                raise ProtocolError("ALREADY_THERE", f"your {part['name']} is already {option['name']}")
+            lk["parts"][part["id"]] = option["id"]
+            lk["open"] = "mirror"
+            if old is None:
+                said = f"you chose {option['name']} for your {part['name']}"
+            else:
+                said = f"you changed your {part['name']} from {self._option(part, old)['name']} to {option['name']}"
+            self.emit("look", said, part=part["id"], old=old, new=option["id"], world_seconds=ws)
+            return {"done": True, "text": said}
+        # look_text: a name or pronouns, in her own words
+        if target not in ("name", "pronouns"):
+            raise ProtocolError("NO_TARGET", "a name or pronouns")
+        cap = int(self.d["look"]["text_max"][target])
+        text = clean_text(words if isinstance(words, str) else "", cap)
+        if not text:
+            raise ProtocolError("BAD_TEXT", f"say the {target} in letters or digits, at most {cap}")
+        old = lk[target]
+        if old == text:
+            raise ProtocolError("ALREADY_THERE", f"your {target} is already {text}")
+        lk[target] = text
+        lk["open"] = "mirror"
+        said = f"you chose {text} for your {target}" if old is None else f"you changed your {target} from {old} to {text}"
+        self.emit("look", said, part=target, old=old, new=text, world_seconds=ws)
+        return {"done": True, "text": said}
 
     # ------------------------------------------------------------------ cameras: hers, and the one monitor
 

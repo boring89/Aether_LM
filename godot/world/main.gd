@@ -21,7 +21,7 @@ const COLOURS := {
 	"bench": Color(0.5, 0.35, 0.2), "table": Color(0.5, 0.35, 0.2), "cup": Color(0.6, 0.4, 0.3),
 	"lantern": Color(0.85, 0.7, 0.3), "feather": Color(0.7, 0.7, 0.75), "seed": Color(0.4, 0.25, 0.1),
 	"twig": Color(0.55, 0.4, 0.25), "hammer": Color(0.5, 0.5, 0.5), "quill": Color(0.9, 0.9, 0.95),
-	"cairn": Color(0.6, 0.6, 0.6), "plant": Color(0.3, 0.65, 0.25)}
+	"cairn": Color(0.6, 0.6, 0.6), "plant": Color(0.3, 0.65, 0.25), "mirror": Color(0.75, 0.8, 0.85)}
 
 var server
 var definition: Dictionary
@@ -206,6 +206,8 @@ func _shape(kind: String) -> Mesh:
 			box.size = Vector3(1.5, 0.45, 0.4)
 		"table":
 			box.size = Vector3(0.9, 0.75, 0.9)
+		"mirror":  # M52: drawn only; not a solid, so her walks are as before
+			box.size = Vector3(0.7, 1.8, 0.06)
 		_:
 			box.size = Vector3(0.12, 0.12, 0.12)
 	return box
@@ -397,6 +399,8 @@ func _sync() -> void:
 			y += 3.0
 		elif o["plant"] != null:
 			y += tall / 2.0
+		elif o["kind"] == "mirror":
+			y += 0.9
 		else:
 			y += 0.1
 		nodes[id].position = Vector3(p[0], y, p[1])

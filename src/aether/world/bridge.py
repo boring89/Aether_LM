@@ -180,12 +180,14 @@ class WorldBridge:
     def observe(self) -> dict:
         return self._call("observe")["observation"]
 
-    def act(self, action: str, target: str | None = None, where: str | None = None) -> dict:
+    def act(self, action: str, target: str | None = None, where: str | None = None, text: str | None = None) -> dict:
         params = {"action": action}
         if target:
             params["target"] = target
         if where:
             params["where"] = where
+        if text is not None:  # her own words, for a name or pronouns (M52)
+            params["text"] = text
         reply = self._call("act", **params)
         return {"result": reply["result"], "observation": reply["observation"]}
 

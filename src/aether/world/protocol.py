@@ -8,7 +8,8 @@ Ops:
 
 - ``hello {role: agent|spectator, name}``: first; one agent at a time (a second gets ``BUSY``).
 - ``observe``: the observation (see ``rules.Rules.observe``).
-- ``act {action, target?, where?}``: one high-level action; ``go_to`` starts a walk and answers at once.
+- ``act {action, target?, where?, text?}``: one high-level action; ``go_to`` starts a walk and answers at once.
+  ``text`` is her own words for ``look_text`` (a name or pronouns; M52).
 - ``wait {seconds}``: answers when the body is idle again or the seconds are up, with an observation.
 - ``state``: the whole world (for spectators and replays).
 - ``subscribe``: push every event from now on (spectators).
@@ -20,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 
-PROTOCOL = 5
+PROTOCOL = 6
 MAX_LINE = 16_384
 MAX_WAIT = 60.0
 DEFAULT_PORT = 7471
@@ -29,7 +30,8 @@ OPS = ("hello", "observe", "act", "wait", "state", "subscribe", "bye")
 ROLES = ("agent", "spectator")
 ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill", "water",
            "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take",
-           "sit", "lie_down", "get_up")
+           "sit", "lie_down", "get_up", "mirror", "look_choose", "look_set", "look_text", "look_back")
+MAX_TEXT = 200  # M52: her words for a name or pronouns, before the rules clean and shorten them
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 # error codes, the same on both sides
@@ -37,7 +39,7 @@ ERRORS = ("BAD_REQUEST", "UNKNOWN_OP", "UNKNOWN_ACTION", "NO_HELLO", "BUSY", "NO
           "TOO_FAR", "NOT_PORTABLE", "HANDS_FULL", "NOT_HOLDING", "NOT_A_CONTAINER", "FULL", "WALKING",
           "ALREADY_THERE", "NOT_ALLOWED", "NOT_BREAKABLE", "NO_RECIPE", "NOT_PLANTABLE", "NO_ROOM", "NO_WATER",
           "NOT_A_PLANT", "NOT_THROWABLE", "OUT_OF_RANGE", "NOT_STANDABLE", "NOT_STANDING",
-          "NOT_A_SEAT")
+          "NOT_A_SEAT", "NO_MIRROR", "BAD_TEXT")
 
 
 class ProtocolError(Exception):
@@ -80,6 +82,11 @@ def check_act(params: dict) -> dict:
         if not isinstance(value, str) or not ID.match(value):
             raise ProtocolError("NO_TARGET", f"bad {key}")
         out[key] = value
+    text = params.get("text")
+    if text is not None:  # her words, for "look_text" (M52)
+        if not isinstance(text, str) or len(text) > MAX_TEXT:
+            raise ProtocolError("BAD_REQUEST", "text")
+        out["text"] = text
     numbers = params.get("params")
     if numbers is not None:  # a controller's numbers, for "set"
         if not isinstance(numbers, dict) or len(numbers) > 8:

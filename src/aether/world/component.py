@@ -38,7 +38,8 @@ class WorldComponent(AbstractComponent):
         dmz.capability("World.Observe", None, "What Aether perceives in the world now, and what she may do", Risk.LOW)
         dmz.capability("World.Act", Schema.struct(
             action=Schema(str, choices=ACTIONS), target=Schema(str, optional=True),
-            where=Schema(str, optional=True)), "One action in the world (go to, pick up, place, look at)", Risk.LOW)
+            where=Schema(str, optional=True), text=Schema(str, optional=True)),
+            "One action in the world (go to, pick up, place, look at, the mirror)", Risk.LOW)
         dmz.capability("World.Wait", Schema.struct(seconds=Schema(float, optional=True, minimum=0, maximum=MAX_WAIT)),
                        "Let time pass in the world, until the body is idle or the seconds are up", Risk.LOW)
         dmz.capability("World.Leave", None, "Leave the world (it goes on)", Risk.LOW)
@@ -93,7 +94,8 @@ class WorldComponent(AbstractComponent):
                 where = params.get("where")
                 try:
                     return self._done(self.bridge.act(params["action"], params.get("target") or None,
-                                                      None if where in (None, "", "here") else where))
+                                                      None if where in (None, "", "here") else where,
+                                                      params.get("text")))
                 except WorldRefused as exc:
                     return self._done({"refused": exc.code, "message": exc.message,
                                        "observation": self.bridge.observe()})

@@ -11,6 +11,8 @@ import re
 
 MAX_ACTIONS = 30
 DO = re.compile(r"^\s*(?:DO|ACTION)?\s*[:：]?\s*\[?(\d{1,2})\]?\s*[.。)]?\s*$", re.IGNORECASE)
+# M52: a choice that asks for words (a name, pronouns): "DO 7 Mira"
+DO_WORDS = re.compile(r"^\s*(?:DO|ACTION)?\s*[:：]?\s*\[?(\d{1,2})\]?\s*[.。):：]?\s+(\S.*?)\s*$", re.IGNORECASE)
 LEAVE = re.compile(r"^\s*LEAVE\b", re.IGNORECASE)
 WHY = re.compile(r"^\s*WHY\s*[:：]\s*(.+)$", re.IGNORECASE)
 
@@ -32,6 +34,15 @@ def describe(observation: dict) -> str:
              + (f" You are holding {me['holding']['name']}"
                + (" (full of water)." if me["holding"].get("water") else ".") if me.get("holding")
                else " Your hands are empty.")]
+    look = me.get("look") or {}
+    if look.get("chosen"):
+        who = ""
+        if look.get("name"):
+            who = f"You go by {look['name']}" + (f" ({look['pronouns']})." if look.get("pronouns") else ".")
+        elif look.get("pronouns"):
+            who = f"Your pronouns: {look['pronouns']}."
+        how = f"How you look: {look['says']}." if look.get("says") else ""
+        lines.append(" ".join(x for x in (who, how) if x))
     skills = me.get("skills") or {}
     if skills:
         said = []
@@ -84,13 +95,20 @@ def _name(near: list[dict], oid: str) -> str:
 
 
 def menu(observation: dict) -> str:
-    return "\n".join(f"[{i}] {a['says']}" for i, a in enumerate(offered(observation), 1))
+    lines = []
+    for i, a in enumerate(offered(observation), 1):
+        ask = f"; answer DO {i} followed by {WORDS.get(a['words'], 'the words')}" if a.get("words") else ""
+        lines.append(f"[{i}] {a['says']}{ask}")
+    return "\n".join(lines)
+
+
+WORDS = {"name": "the name", "pronouns": "the pronouns"}
 
 
 def parse(reply: str, observation: dict) -> tuple[str, dict | None, str]:
     """``("do", action, why)``, ``("leave", None, why)`` or ``("unclear", None, "")``."""
     actions = offered(observation)
-    choice, why, leave = None, "", False
+    choice, why, leave, words = None, "", False, None
     for line in (reply or "").strip().splitlines()[:6]:
         m = WHY.match(line)
         if m:
@@ -103,8 +121,17 @@ def parse(reply: str, observation: dict) -> tuple[str, dict | None, str]:
             m = DO.match(line)
             if m:
                 choice = int(m.group(1))
+                continue
+            m = DO_WORDS.match(line)
+            if m and 1 <= int(m.group(1)) <= len(actions) and actions[int(m.group(1)) - 1].get("words"):
+                choice, words = int(m.group(1)), m.group(2)[:200]
     if leave:
         return "leave", None, why
     if choice is None or not 1 <= choice <= len(actions):
         return "unclear", None, ""
-    return "do", actions[choice - 1], why
+    action = actions[choice - 1]
+    if action.get("words"):
+        if not words:
+            return "unclear", None, ""
+        action = dict(action, text=words)
+    return "do", action, why

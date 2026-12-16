@@ -23,7 +23,7 @@ Or, when you have had enough:
 LEAVE
 WHY: <a few words>
 
-Only numbers from the list work. Do not write anything else."""
+Only numbers from the list work. A few choices ask for words as well (a name you go by, your pronouns); for those, write the words after the number on the DO line. Do not write anything else."""
 
 NOTE_PROMPT = """You are Aether. You just came back from a visit to your small 3D world.
 
@@ -101,7 +101,7 @@ class WorldMixin:
                 feedback = "Your last answer was not understood. Answer with DO <number> or LEAVE."
                 continue
             unclear = 0
-            params = {k: action[k] for k in ("action", "target", "where") if action.get(k)}
+            params = {k: action[k] for k in ("action", "target", "where", "text") if action.get(k)}
             acted = self._value("World.Act", params, 30)
             if acted is None:
                 return None if not steps else self._world_end(state, steps, observation, cut=True)

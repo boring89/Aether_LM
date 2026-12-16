@@ -6,6 +6,7 @@ extends Node3D
 ## It never acts and has no way to: the server refuses a spectator's `act`.
 ##
 ##   godot --path godot/spectator -- --port 7473 --world ../world/world.json [--shot out.png --shot-after 4]
+##   godot --path godot/spectator -- --mirror-shot frame.json --out me.png   (M52: what the mirror shows her)
 ##
 ## Mouse: drag to turn, wheel to zoom. F: follow her / the whole meadow. Esc: quit.
 
@@ -49,8 +50,46 @@ const RAGDOLL := [["box", [0.30, 0.16, 0.18]], ["box", [0.26, 0.18, 0.16]], ["bo
 	["capsule", [0.045, 0.30]], ["capsule", [0.04, 0.26]], ["box", [0.04, 0.16, 0.08]],
 	["capsule", [0.065, 0.42]], ["capsule", [0.05, 0.40]], ["box", [0.09, 0.06, 0.24]],
 	["capsule", [0.065, 0.42]], ["capsule", [0.05, 0.40]], ["box", [0.09, 0.06, 0.24]]]
+## Where each part is when she stands at rest (godot/world/ragdoll.gd's "centre at rest"), facing -z.
+const REST := [[0, 0.95, 0], [0, 1.12, 0], [0, 1.32, 0], [0, 1.55, 0], [0.21, 1.27, 0], [0.21, 1.0, 0],
+	[0.21, 0.78, 0], [-0.21, 1.27, 0], [-0.21, 1.0, 0], [-0.21, 0.78, 0], [0.09, 0.67, 0], [0.09, 0.26, 0],
+	[0.09, 0.03, -0.05], [-0.09, 0.67, 0], [-0.09, 0.26, 0], [-0.09, 0.03, -0.05]]
+const COMPASS := ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+const UNCHOSEN := Color(0.93, 0.86, 0.95)  # the white figure, before she chooses anything
+const SHOES := Color(0.16, 0.12, 0.1)
+## M52: a cel (toon) look in Godot's shader language: two bands of light and a dark outline. No assets.
+const TOON_CODE := """shader_type spatial;
+uniform vec4 albedo : source_color = vec4(1.0);
+uniform float shade : hint_range(0.0, 1.0) = 0.5;
+void fragment() {
+	ALBEDO = albedo.rgb;
+	ROUGHNESS = 1.0;
+	SPECULAR = 0.0;
+}
+void light() {
+	float lit = step(0.05, dot(NORMAL, LIGHT)) * step(0.5, ATTENUATION);
+	DIFFUSE_LIGHT += mix(shade, 1.0, lit) * LIGHT_COLOR / PI;
+}
+"""
+const OUTLINE_CODE := """shader_type spatial;
+render_mode unshaded, cull_front;
+uniform vec4 colour : source_color = vec4(0.12, 0.09, 0.12, 1.0);
+uniform float width = 0.005;
+void vertex() {
+	VERTEX += NORMAL * width;
+}
+void fragment() {
+	ALBEDO = colour.rgb;
+}
+"""
+var toon_shader: Shader
+var outline_shader: Shader
 var body_pose: Array = []
-var ragdoll_parts: Array = []
+var ragdoll_parts: Array = []  # a holder per part (its place), with the part's mesh as the first child
+var part_meshes: Array = []
+var dress_nodes: Array = []   # hair, eyes, clothes beyond the parts, the accessory
+var dress_key := ""
+var mirror_shot := ""         # M52: a frame to draw as her mirror shows it
 var body_target := Vector3.ZERO
 var body_moving := false
 var ground: MeshInstance3D
@@ -101,6 +140,8 @@ func _ready() -> void:
 				film_path = value
 			"--out":
 				film_out = value
+			"--mirror-shot":
+				mirror_shot = value
 		i += 2
 	if world_path == "":
 		world_path = ProjectSettings.globalize_path("res://").path_join("../world/world.json")
@@ -112,6 +153,9 @@ func _ready() -> void:
 		distance = 6.0
 		pitch = 0.45
 	_build()
+	if mirror_shot != "":
+		film_path = mirror_shot  # one frame, drawn as a film frame is, then turned into the mirror's picture
+		film_out = film_out if film_out != "" else "mirror.png"
 	if film_path != "":
 		for line in FileAccess.get_file_as_string(film_path).split("\n", false):
 			film.append(JSON.parse_string(line))
@@ -226,6 +270,8 @@ func _fitted(file: String, height: float) -> Node3D:
 
 
 func _primitive(kind: String) -> Node3D:
+	if kind == "mirror":
+		return _mirror_node()
 	var node := MeshInstance3D.new()
 	var mesh := SphereMesh.new()
 	var size := 0.16
@@ -385,9 +431,12 @@ func _build() -> void:
 		body_node.add_child(figure)
 	body_node.visible = false
 	add_child(body_node)
-	var skin := StandardMaterial3D.new()
-	skin.albedo_color = Color(0.93, 0.86, 0.95)
+	toon_shader = Shader.new()
+	toon_shader.code = TOON_CODE
+	outline_shader = Shader.new()
+	outline_shader.code = OUTLINE_CODE
 	for spec in RAGDOLL:
+		var holder := Node3D.new()
 		var part := MeshInstance3D.new()
 		match spec[0]:
 			"box":
@@ -404,10 +453,12 @@ func _build() -> void:
 				m.radius = spec[1][0]
 				m.height = spec[1][1]
 				part.mesh = m
-		part.material_override = skin
-		part.visible = false
-		add_child(part)
-		ragdoll_parts.append(part)
+		part.material_override = _toon(UNCHOSEN)
+		holder.add_child(part)
+		holder.visible = false
+		add_child(holder)
+		ragdoll_parts.append(holder)
+		part_meshes.append(part)
 	body_anim = body_node.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if body_anim != null:
 		for name in ["idle", "walk"]:
@@ -481,6 +532,9 @@ func _label(font: Font, size: int) -> Label:
 
 ## A film: one picture per frame of the file, drawn from the state in it, through the camera in it.
 func _film() -> void:
+	if mirror_shot != "":
+		_mirror_frame()
+		return
 	if film_at >= film.size():
 		print("spectator: filmed %d frames into %s" % [film.size(), film_out])
 		get_tree().quit()
@@ -544,7 +598,7 @@ func _sync(delta: float) -> void:
 			things.erase(id)
 		if not things.has(id):
 			var node: Node3D = _primitive(o["kind"]) if spec.is_empty() else _fitted(spec["file"], spec["height"])
-			node.rotation.y = float(hash(id) % 628) / 100.0
+			node.rotation.y = 0.0 if o["kind"] == "mirror" else float(hash(id) % 628) / 100.0
 			add_child(node)
 			things[id] = {"node": node, "key": key, "placed": false}
 		var at: Array = _where(o)
@@ -569,8 +623,11 @@ func _sync(delta: float) -> void:
 
 	# her
 	var ragdoll := body_pose.size() == ragdoll_parts.size()
+	var look: Dictionary = world_state.get("look", {})
+	var dressed := _chosen(look)
+	_dress(look)
 	for i in ragdoll_parts.size():
-		ragdoll_parts[i].visible = ragdoll
+		ragdoll_parts[i].visible = ragdoll or dressed
 		if ragdoll:
 			var p: Array = body_pose[i]
 			var want := Transform3D(Basis(Quaternion(p[3], p[4], p[5], p[6]).normalized()), Vector3(p[0], p[1], p[2]))
@@ -612,6 +669,12 @@ func _sync(delta: float) -> void:
 		_cameras()
 		if before.distance_to(body_target) > 20.0:
 			body_node.position = body_target
+		if dressed:  # M52: a look she chose is drawn on her parts, standing at rest, not on the old figure
+			body_node.visible = false
+			var heading := body_node.rotation.y + PI
+			if walk == null:  # standing: the way the world says she faces
+				heading = -deg_to_rad(45.0 * maxi(0, COMPASS.find(str(world_state["body"].get("facing", "north")))))
+			_rest(body_node.position, heading)
 		var moved := Vector2(body_node.position.x - before.x, body_node.position.z - before.z)
 		body_moving = walk != null
 		if moved.length() > 0.001:
@@ -781,3 +844,334 @@ func _unhandled_input(event: InputEvent) -> void:
 			pitch = 0.45 if follow else 0.75
 		elif key == KEY_ESCAPE:
 			get_tree().quit()
+
+
+# ---------------------------------------------------------------------- M52: her look, and the mirror
+
+func _toon(colour: Color, width: float = 0.005) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = toon_shader
+	m.set_shader_parameter("albedo", colour)
+	var line := ShaderMaterial.new()
+	line.shader = outline_shader
+	line.set_shader_parameter("width", width)
+	m.next_pass = line
+	return m
+
+
+func _mirror_node() -> Node3D:
+	var holder := Node3D.new()
+	var frame := MeshInstance3D.new()
+	var wood := BoxMesh.new()
+	wood.size = Vector3(0.76, 1.86, 0.05)
+	frame.mesh = wood
+	frame.position.y = 0.95
+	frame.material_override = _toon(Color(0.45, 0.3, 0.18))
+	holder.add_child(frame)
+	for side in [-1.0, 1.0]:  # the glass, on both faces
+		var glass := MeshInstance3D.new()
+		var pane := BoxMesh.new()
+		pane.size = Vector3(0.64, 1.72, 0.004)
+		glass.mesh = pane
+		glass.position = Vector3(0, 0.95, side * 0.026)
+		var shine := StandardMaterial3D.new()
+		shine.albedo_color = Color(0.72, 0.8, 0.86)
+		shine.metallic = 0.9
+		shine.roughness = 0.08
+		glass.material_override = shine
+		holder.add_child(glass)
+	return holder
+
+
+func _chosen(look: Dictionary) -> bool:
+	if look.is_empty():
+		return false
+	if look.get("name") != null or look.get("pronouns") != null:
+		return true
+	for v in look.get("parts", {}).values():
+		if v != null:
+			return true
+	return false
+
+
+## Each part as it shows: her choice, else what her presentation fills in (the rules' look_now).
+func _look_now(look: Dictionary) -> Dictionary:
+	var parts: Dictionary = look.get("parts", {})
+	var pres = parts.get("presentation")
+	var fill: Dictionary = definition["look"]["presentations"].get(pres if pres != null else "", {})
+	var out := {}
+	for p in definition["look"]["parts"]:
+		var v = parts.get(p["id"])
+		out[p["id"]] = v if v != null else fill.get(p["id"])
+	return out
+
+
+func _look_option(pid: String, oid) -> Dictionary:
+	if oid == null:
+		return {}
+	for p in definition["look"]["parts"]:
+		if p["id"] == pid:
+			var options = definition["look"]["colours"] if typeof(p["options"]) == TYPE_STRING else p["options"]
+			for o in options:
+				if o["id"] == oid:
+					return o
+	return {}
+
+
+func _rgb(o: Dictionary, otherwise: Color) -> Color:
+	if not o.has("rgb"):
+		return otherwise
+	return Color(o["rgb"][0], o["rgb"][1], o["rgb"][2])
+
+
+## A decoration on one of her parts (index into RAGDOLL), in that part's own frame: -z is her front.
+func _deco(part: int, mesh: Mesh, colour: Color, at: Vector3, turn := Vector3.ZERO, size := Vector3.ONE) -> void:
+	var node := MeshInstance3D.new()
+	node.mesh = mesh
+	node.material_override = _toon(colour, 0.003)
+	node.position = at
+	node.rotation = turn
+	node.scale = size
+	ragdoll_parts[part].add_child(node)
+	dress_nodes.append(node)
+
+
+func _ball(r: float) -> SphereMesh:
+	var m := SphereMesh.new()
+	m.radius = r
+	m.height = r * 2.0
+	return m
+
+
+func _cube(x: float, y: float, z: float) -> BoxMesh:
+	var m := BoxMesh.new()
+	m.size = Vector3(x, y, z)
+	return m
+
+
+func _rod(r: float, h: float) -> CapsuleMesh:
+	var m := CapsuleMesh.new()
+	m.radius = r
+	m.height = h
+	return m
+
+
+func _cone(top: float, bottom: float, h: float) -> CylinderMesh:
+	var m := CylinderMesh.new()
+	m.top_radius = top
+	m.bottom_radius = bottom
+	m.height = h
+	return m
+
+
+func _ring(inner: float, outer: float) -> TorusMesh:
+	var m := TorusMesh.new()
+	m.inner_radius = inner
+	m.outer_radius = outer
+	return m
+
+
+## Her look on her parts: colours, build, hair, eyes, clothes and the accessory. Built again only on a change.
+func _dress(look: Dictionary) -> void:
+	var now := _look_now(look) if not look.is_empty() else {}
+	var key := JSON.stringify(now)
+	if key == dress_key:
+		return
+	dress_key = key
+	for node in dress_nodes:
+		node.queue_free()
+	dress_nodes = []
+	if not _chosen(look):
+		for i in part_meshes.size():
+			part_meshes[i].material_override = _toon(UNCHOSEN)
+			part_meshes[i].scale = Vector3.ONE
+		return
+	var skin := _rgb(_look_option("skin", now["skin"]), UNCHOSEN)
+	var top = now["top"]
+	var bottom = now["bottom"]
+	var top_o := _look_option("top", top)
+	var bottom_o := _look_option("bottom", bottom)
+	var clothed: bool = top != null or bottom != null or now["top-colour"] != null or now["bottom-colour"] != null
+	var shirt := _rgb(_look_option("top-colour", now["top-colour"]), Color(0.85, 0.85, 0.85) if top != null else skin)
+	var legs := _rgb(_look_option("bottom-colour", now["bottom-colour"]), Color(0.3, 0.32, 0.38) if bottom != null else skin)
+	if top == null and now["top-colour"] != null:
+		top_o = {"sleeves": "short"}
+	if bottom == null and now["bottom-colour"] != null:
+		bottom_o = {"legs": "long"}
+	var sleeves: String = top_o.get("sleeves", "none")
+	var cut: String = bottom_o.get("legs", "none")
+	var colours := [legs, shirt, shirt, skin, shirt, shirt, skin, shirt, shirt, skin, legs, legs, SHOES, legs, legs, SHOES]
+	if top == null and now["top-colour"] == null:
+		colours[1] = skin
+		colours[2] = skin
+	if sleeves != "long":
+		colours[5] = skin
+		colours[8] = skin
+	if sleeves == "none":
+		colours[4] = skin
+		colours[7] = skin
+	if cut == "none":
+		colours[0] = skin
+	if cut in ["none", "skirt", "long-skirt"]:
+		colours[10] = skin
+		colours[13] = skin
+	if cut != "long":
+		colours[11] = skin
+		colours[14] = skin
+	if not clothed:
+		colours[12] = skin
+		colours[15] = skin
+	var width := float(_look_option("build", now["build"]).get("width", 1.0))
+	for i in part_meshes.size():
+		part_meshes[i].material_override = _toon(colours[i])
+		part_meshes[i].scale = Vector3.ONE if i == 3 else Vector3(width, 1.0, width)
+	# clothes beyond the parts
+	if cut == "skirt":
+		_deco(0, _cone(0.15 * width, 0.25 * width, 0.32), legs, Vector3(0, -0.12, 0))
+	elif cut == "long-skirt":
+		_deco(0, _cone(0.15 * width, 0.3 * width, 0.78), legs, Vector3(0, -0.35, 0))
+	if top == "hoodie":
+		var hood := _ball(0.115)
+		hood.is_hemisphere = true
+		_deco(2, hood, shirt.darkened(0.1), Vector3(0, 0.1, 0.09), Vector3(1.25, 0, 0))
+	elif top == "jacket":
+		_deco(2, _cube(0.025, 0.22, 0.006), shirt.darkened(0.35), Vector3(0, 0, -0.092 * width))
+	elif top == "shirt":
+		for side in [-1.0, 1.0]:
+			_deco(2, _cube(0.07, 0.02, 0.05), shirt.lightened(0.3), Vector3(side * 0.045, 0.11, -0.07), Vector3(0, 0, side * 0.3))
+	elif top == "tunic":
+		_deco(0, _cube(0.31 * width, 0.22, 0.19 * width), shirt, Vector3(0, -0.04, 0))
+	# eyes
+	if now["eyes"] != null:
+		var iris := _rgb(_look_option("eyes", now["eyes"]), Color(0.2, 0.2, 0.2))
+		for side in [-1.0, 1.0]:
+			_deco(3, _ball(0.017), iris, Vector3(side * 0.036, 0.0, -0.093), Vector3.ZERO, Vector3(1.0, 1.35, 0.5))
+	_hair(now["hair"], _rgb(_look_option("hair-colour", now["hair-colour"]), UNCHOSEN.darkened(0.15)), skin)
+	_accessory(now["accessory"], width)
+
+
+func _hair(style, colour: Color, skin: Color) -> void:
+	if style == null or style == "none":
+		return
+	var cap := _ball(0.109)
+	cap.is_hemisphere = true
+	if style == "shaved":
+		var close := _ball(0.1025)
+		close.is_hemisphere = true
+		_deco(3, close, colour.lerp(skin, 0.5), Vector3(0, -0.005, 0.01), Vector3(0.35, 0, 0))
+		return
+	_deco(3, cap, colour, Vector3(0, -0.006, 0.012), Vector3(0.38, 0, 0))
+	_deco(3, _cube(0.15, 0.035, 0.03), colour, Vector3(0, 0.055, -0.085), Vector3(-0.35, 0, 0))  # a fringe
+	match style:
+		"spiky":
+			for k in 7:
+				var a := TAU * k / 7.0
+				_deco(3, _cone(0.0, 0.032, 0.1), colour, Vector3(sin(a) * 0.07, 0.085, cos(a) * 0.07 + 0.01),
+					Vector3(cos(a) * 0.7, 0, -sin(a) * 0.7))
+		"bob":
+			_deco(3, _cube(0.2, 0.13, 0.08), colour, Vector3(0, -0.04, 0.05))
+			for side in [-1.0, 1.0]:
+				_deco(3, _cube(0.035, 0.13, 0.11), colour, Vector3(side * 0.098, -0.04, -0.005))
+		"long":
+			_deco(3, _cube(0.21, 0.38, 0.05), colour, Vector3(0, -0.14, 0.095))
+			for side in [-1.0, 1.0]:
+				_deco(3, _cube(0.035, 0.27, 0.05), colour, Vector3(side * 0.1, -0.1, -0.015))
+		"ponytail":
+			_deco(3, _ball(0.025), colour.darkened(0.2), Vector3(0, 0.02, 0.105))
+			_deco(3, _rod(0.032, 0.28), colour, Vector3(0, -0.1, 0.135), Vector3(0.25, 0, 0))
+		"twin-tails":
+			for side in [-1.0, 1.0]:
+				_deco(3, _ball(0.022), colour.darkened(0.2), Vector3(side * 0.095, 0.035, 0.045))
+				_deco(3, _rod(0.03, 0.32), colour, Vector3(side * 0.13, -0.1, 0.06), Vector3(0, 0, side * 0.15))
+		"braid":
+			for k in 5:
+				_deco(3, _ball(0.03 - 0.002 * k), colour, Vector3(0, -0.05 - 0.055 * k, 0.1 + 0.004 * k))
+		"bun":
+			_deco(3, _ball(0.05), colour, Vector3(0, 0.075, 0.07))
+
+
+func _accessory(kind, width: float) -> void:
+	if kind == null or kind == "none":
+		return
+	var c := _rgb(_look_option("accessory", kind), Color(0.3, 0.3, 0.3))
+	match kind:
+		"ribbon":
+			for side in [-1.0, 1.0]:
+				_deco(3, _cube(0.06, 0.04, 0.015), c, Vector3(side * 0.035, 0.09, 0.07), Vector3(0.4, 0, side * 0.4))
+			_deco(3, _ball(0.015), c.darkened(0.2), Vector3(0, 0.09, 0.075))
+		"glasses":
+			for side in [-1.0, 1.0]:
+				_deco(3, _ring(0.017, 0.022), c, Vector3(side * 0.036, 0.003, -0.104), Vector3(PI / 2.0, 0, 0))
+				_deco(3, _cube(0.004, 0.004, 0.09), c, Vector3(side * 0.097, 0.006, -0.055))
+			_deco(3, _cube(0.022, 0.004, 0.004), c, Vector3(0, 0.006, -0.105))
+		"hat":
+			_deco(3, _cone(0.165, 0.165, 0.012), c, Vector3(0, 0.075, 0.005), Vector3(0.12, 0, 0))
+			_deco(3, _cone(0.112, 0.118, 0.09), c, Vector3(0, 0.12, 0.012), Vector3(0.12, 0, 0))
+		"scarf":
+			_deco(2, _ring(0.06 * width, 0.1 * width), c, Vector3(0, 0.115, 0), Vector3.ZERO, Vector3(1.0, 1.8, 1.0))
+			_deco(2, _cube(0.06, 0.17, 0.02), c, Vector3(0.06, 0.02, -0.1 * width))
+		"headband":
+			_deco(3, _ring(0.1, 0.113), c, Vector3(0, 0.03, 0.01), Vector3(0.38, 0, 0), Vector3(1.0, 0.6, 1.0))
+		"flower":
+			for k in 5:
+				var a := TAU * k / 5.0
+				_deco(3, _ball(0.016), c, Vector3(0.08, 0.075 + sin(a) * 0.018, -0.03 + cos(a) * 0.018))
+			_deco(3, _ball(0.012), Color(0.95, 0.55, 0.15), Vector3(0.086, 0.075, -0.03))
+		"hair-clip":
+			_deco(3, _cube(0.045, 0.012, 0.012), c, Vector3(0.07, 0.07, -0.065), Vector3(0, 0.3, 0.5))
+
+
+## Her parts standing at rest at `at` (her feet), turned by `heading` (0: facing -z, north).
+func _rest(at: Vector3, heading: float) -> void:
+	var turn := Basis(Vector3.UP, heading)
+	for i in ragdoll_parts.size():
+		var c: Array = REST[i]
+		ragdoll_parts[i].transform = Transform3D(turn, at + turn * Vector3(c[0], c[1], c[2]))
+
+
+## M52: the one frame of --mirror-shot: her, standing at rest and facing the mirror nearest to her, seen from
+## where her own eyes would see the reflection (her eyes mirrored through the glass), the picture turned left
+## for right as a mirror does. The mirror itself, the words and her cameras are not drawn.
+func _mirror_frame() -> void:
+	if film_wait == 0:
+		var frame: Dictionary = film[0]
+		world_state = frame["state"]
+		time_info = frame["time"]
+		weather_info = frame["weather"]
+		agent = frame.get("agent")
+		body_pose = []
+		_sync(1.0)
+		var b: Array = world_state["body"]["at"]
+		var her := Vector2(b[0], b[1])
+		var glass := her + Vector2(0, -1.0)
+		var best := 1e9
+		for id in world_state["objects"]:
+			var o: Dictionary = world_state["objects"][id]
+			if o.get("mirror", false) and o["at"] != null:
+				var there := Vector2(o["at"][0], o["at"][1])
+				if there.distance_to(her) < best:
+					best = there.distance_to(her)
+					glass = there
+				if things.has(id):
+					things[id]["node"].visible = false
+		var towards := (glass - her).normalized() if glass.distance_to(her) > 0.05 else Vector2(0, -1)
+		var feet := _on_ground(her.x, her.y)
+		_rest(feet, atan2(-towards.x, -towards.y))
+		_dress(world_state.get("look", {}))
+		for i in ragdoll_parts.size():
+			ragdoll_parts[i].visible = true
+		body_node.visible = false
+		for id in cam_nodes:
+			cam_nodes[id]["node"].visible = false
+		var eye := feet + Vector3(0, 1.5, 0)
+		var seen := her + towards * maxf(1.0, 2.0 * glass.distance_to(her))
+		camera.fov = 45.0
+		camera.position = Vector3(seen.x, eye.y, seen.y)
+		camera.look_at(feet + Vector3(0, 0.92, 0))
+	film_wait += 1
+	if film_wait >= 4:
+		var image := get_viewport().get_texture().get_image()
+		image.flip_x()
+		image.save_png(film_out)
+		print("spectator: the mirror's picture is in %s" % film_out)
+		get_tree().quit()
