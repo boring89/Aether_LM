@@ -16,7 +16,7 @@ PACKAGES: dict[str, str] = {
     # Core: the main loop, the bus, inner state, identity, and the glue around them
     "core": "Core", "app": "Core", "drives": "Core", "identity": "Core", "config": "Core", "infrastructure": "Core",
     "network": "Core", "main": "Core", "daemon": "Core", "hosting": "Core", "top": "Core", "dbutil": "Core",
-    "textutil": "Core", "manifest": "Core", "components": "Core", "visitor": "Core", "examples": "Core", "maintenance": "Core",
+    "textutil": "Core", "manifest": "Core", "updates": "Core", "components": "Core", "visitor": "Core", "examples": "Core", "maintenance": "Core",
     # LM: the language core on the G16, and reaching it
     "distributed": "LM",
     # Mind: memory, the knowledge map, the library, sleep's sorting, self-change proposals

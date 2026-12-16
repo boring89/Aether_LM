@@ -61,6 +61,7 @@ class Daemon:
         self._visit_done = threading.Event()
         self.started = time.time()
         self._stop = threading.Event()
+        self.exit_code = 0  # M43 S2: updates.RESTART after an update applied at sleep
         self.yielder = None  # M30: steps aside while something else keeps the GPU busy (aether.hosting)
         self.visitor = None  # 12-10: Claude comes by now and then (aether.visitor), if there is an API key
         self.last_user = 0.0  # when the user last talked with Aether or read its inbox
@@ -262,6 +263,8 @@ def run() -> int:
     daemon = Daemon(app)
     daemon.yielder = _standby(app) if not settings.is_local_url(settings.MODEL_URL) else _yielder(app)
     daemon.visitor = _visitor(daemon)
+    if app.drives is not None:  # M43 S2: staged updates go in at her next sleep
+        app.drives.update_hook = _update_hook(daemon)
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)
     PIDFILE.write_text(str(os.getpid()))
@@ -271,7 +274,7 @@ def run() -> int:
     finally:
         app.stop()
         PIDFILE.unlink(missing_ok=True)
-    return 0
+    return daemon.exit_code
 
 
 def _model_use() -> dict:
@@ -315,6 +318,49 @@ def hosting_vm_running(app=None) -> bool:
         return subprocess.run(["pgrep", "-q", "aether-vm"], timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _model_busy() -> bool:
+    """Whether the model server is answering something now (its /slots; a local stand-in counts as idle)."""
+    import requests
+    url = settings.MODEL_URL
+    if settings.is_local_url(url):
+        return False
+    try:
+        base = url.split("/v1/")[0]
+        slots = requests.get(base + "/slots", headers={"Authorization": "Bearer " + settings.model_key()},
+                             timeout=5).json()
+        return any(s.get("is_processing") for s in slots)
+    except Exception:  # noqa: BLE001 - unknown is busy: the update waits
+        return True
+
+
+def _update_hook(daemon, root: Path | None = None):
+    """M43 S2: the drives' last sleep step. Applies a staged update when the restart rules hold, records it in
+    the life log, and stops the daemon with ``updates.RESTART`` so launchd starts the new version."""
+    from aether import updates
+    app = daemon.app
+    root = root or settings.PROJECT_ROOT
+
+    def vms_alive() -> bool:
+        vm, online = getattr(app, "vm", None), getattr(app, "online", None)
+        if vm is not None and (vm.running().get("alive") or vm.running().get("stop_owed")):
+            return True
+        return online is not None and bool(online.vm.known_alive())
+
+    def hook() -> str:
+        reason = updates.why_not(settings.DATA_DIR, settings.DATA_DIR / "conversation.db", vms_alive, _model_busy)
+        if reason:
+            return f"waits: {reason}"
+        done = updates.apply(root, settings.DATA_DIR)
+        if app.drives is not None and app.drives.record:
+            app.drives.record("updated", {"from": done["base"][:10], "to": done["commit"][:10],
+                                          "what": done["what"][:200]})
+        daemon.exit_code = updates.RESTART
+        daemon._stop.set()
+        return f"applied {done['commit'][:10]}; restarting"
+
+    return hook
 
 
 def _visitor(daemon):

@@ -44,6 +44,14 @@ class SleepMixin:
     dreams_per_sleep = 3  # 12-16, the user's yes to a longer sleep: 2 → 3
     map_rounds = 5  # 12-16: the map step repeats while things wait, at most this many batches a sleep
     activity_weight = 300.0  # each thing done counts like five more minutes awake
+    # M43 S2: set by the daemon. ``update_hook()`` applies a staged update and restarts, or returns why not;
+    # ``update_waiting()`` says whether one is staged (no update step without one)
+    update_hook = None
+
+    def update_waiting(self) -> bool:
+        from ..updates import pending
+        from ..config import settings
+        return pending(getattr(self, "update_data_dir", None) or settings.DATA_DIR) is not None
 
     def awake_for(self) -> float:
         return max(0.0, self.clock() - self.inner["awake_since"]) + self.activity_weight * self.inner["activity"]
@@ -64,6 +72,8 @@ class SleepMixin:
             steps.insert(2, "map")
         if self.memoir_due():  # M31: once a week, the next chapter of its life story
             steps.append("memoir")
+        if self.update_hook is not None and self.update_waiting():  # M43 S2: a staged update, last of all
+            steps.append("update")
         self.inner["asleep"] = {"since": self.clock(), "steps": steps, "done": [], "archived": 0, "summaries": 0,
                                 "lessons": 0, "insights": [], "mapped": None, "awake_for": self.awake_for()}
         self._emit(SLEEP, {"state": "asleep"})
@@ -97,6 +107,12 @@ class SleepMixin:
                     state["steps"].insert(0, "map")
         elif step == "memoir":
             state["memoir"] = self.write_memoir()
+        elif step == "update":  # M43 S2: the daemon applies it and restarts, or says why not (it then waits)
+            try:
+                state["update"] = self.update_hook()
+            except Exception as exc:  # noqa: BLE001 - a failed update must not break her sleep
+                self.log.warning("update at sleep failed: %s", exc)
+                state["update"] = f"failed: {exc}"[:200]
         elif step == "dream":
             dream = self.dream()
             if dream and dream.get("insight"):
