@@ -217,6 +217,8 @@ class Daemon:
             threading.Thread(target=self._yield_loop, daemon=True).start()
         if self.visitor is not None:
             threading.Thread(target=self._visitor_loop, daemon=True).start()
+        if self.hot_updates is not None:
+            threading.Thread(target=self._hot_loop, name="aether-updates", daemon=True).start()
         try:
             while not self._stop.is_set():
                 try:
@@ -243,6 +245,15 @@ class Daemon:
     def stop(self, *_):
         self._stop.set()
 
+    hot_updates = None  # M43 S4: set by run(); a staged update that needs no restart goes in within a minute
+
+    def _hot_loop(self) -> None:
+        while not self._stop.wait(60):
+            try:
+                self.hot_updates()
+            except Exception:  # noqa: BLE001 - a failed check waits for the next minute, or for her sleep
+                logging.getLogger("aether.Daemon").warning("hot update failed", exc_info=True)
+
 
 def run() -> int:
     from aether.app.application import Application
@@ -265,6 +276,7 @@ def run() -> int:
     daemon.visitor = _visitor(daemon)
     if app.drives is not None:  # M43 S2: staged updates go in at her next sleep
         app.drives.update_hook = _update_hook(daemon)
+    daemon.hot_updates = _hot_updates(daemon)  # M43 S4: or at once, when they need no restart
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)
     PIDFILE.write_text(str(os.getpid()))
@@ -361,6 +373,30 @@ def _update_hook(daemon, root: Path | None = None):
         return f"applied {done['commit'][:10]}; restarting"
 
     return hook
+
+
+def _hot_updates(daemon, root: Path | None = None):
+    """M43 S4: once a minute, a staged update that touches only swappable packages (or nothing that runs) goes in
+    at once, without a restart; anything else waits for her sleep (``_update_hook``)."""
+    from aether import updates
+    app = daemon.app
+    root = root or settings.PROJECT_ROOT
+
+    def replaced(old, new) -> None:  # the application's own references follow the swap
+        for key, value in list(vars(app).items()):
+            if value is old:
+                setattr(app, key, new)
+
+    def check() -> dict | None:
+        done = updates.apply_hot(root, settings.DATA_DIR, app.core, replaced)
+        if done is not None and app.drives is not None and app.drives.record:
+            app.drives.record("updated", {"from": done["base"][:10], "to": done["commit"][:10],
+                                          "what": done["what"][:200], "hot": done["hot"],
+                                          "swapped": done.get("swapped", []),
+                                          **({"refused": done["refused"]} if done.get("refused") else {})})
+        return done
+
+    return check
 
 
 def _visitor(daemon):

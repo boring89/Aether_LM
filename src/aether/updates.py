@@ -21,9 +21,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+import threading
 import time
 from pathlib import Path
 
+LOCK = threading.RLock()  # M43 S4: the sleep step and the minute check never apply at the same time
 RESTART = 75  # the daemon's exit code for "start me again" (launchd: KeepAlive when the exit is not 0)
 
 
@@ -74,6 +76,11 @@ def why_not(data_dir: Path, conversation: Path, vms_alive, model_busy) -> str | 
 
 def apply(root: Path, data_dir: Path, clock=time.time) -> dict:
     """Fast-forward the checkout to the pending commit; the record of what was done. Raises when it cannot."""
+    with LOCK:
+        return _apply(root, data_dir, clock)
+
+
+def _apply(root: Path, data_dir: Path, clock=time.time) -> dict:
     record = pending(data_dir)
     if record is None:
         raise RuntimeError("nothing pending")
@@ -89,3 +96,117 @@ def apply(root: Path, data_dir: Path, clock=time.time) -> dict:
         json.dumps(done, ensure_ascii=False, indent=1))
     (folder(data_dir) / "pending.json").unlink(missing_ok=True)
     return done
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# M43 S4: an update that only touches swappable packages (or nothing that runs) goes in at once, without a restart
+# ---------------------------------------------------------------------------------------------------------------
+
+def changed_files(root: Path, base: str, commit: str) -> list[str]:
+    return [f for f in git(root, "diff", "--name-only", base, commit).splitlines() if f]
+
+
+def _module_of_file(path: str) -> str | None:
+    """'src/aether/spine/planner.py' -> 'aether.spine.planner'; None for files the daemon does not load."""
+    if not path.startswith("src/aether/"):
+        return None
+    parts = path[len("src/"):].split("/")
+    if parts[-1] == "__init__.py":
+        parts = parts[:-1]
+    elif parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    else:  # a data file of a package counts as the package
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _holders(package: str) -> list[str]:
+    """Loaded aether modules outside ``package`` that hold something of it (they would keep the old code)."""
+    import inspect
+    import sys
+    out = []
+    for name, module in list(sys.modules.items()):
+        if module is None or not name.startswith("aether.") or name == package or name.startswith(package + "."):
+            continue
+        for value in list(vars(module).values()):
+            owner = value.__name__ if inspect.ismodule(value) else getattr(value, "__module__", None)
+            if isinstance(owner, str) and (owner == package or owner.startswith(package + ".")):
+                out.append(name)
+                break
+    return out
+
+
+def hot_plan(root: Path, record: dict, components) -> dict:
+    """{"packages": [...], "swap": [component, ...]} when the update can go in now; else {"why_not": reason}."""
+    from . import manifest
+    from .core.hotswap import package_of, swappable
+    packages = set()
+    for path in changed_files(root, record["base"], record["commit"]):
+        module = _module_of_file(path)
+        if module is None or module == "aether":
+            if module == "aether":
+                return {"why_not": "it changes the aether package itself"}
+            continue
+        try:
+            if not manifest.swappable(module):
+                return {"why_not": f"{module} is {manifest.module_of(module)}, which is never swapped live"}
+        except KeyError:
+            return {"why_not": f"{module} is in no module of the manifest"}
+        packages.add(package_of(module))
+    swap = []
+    for package in sorted(packages):
+        running = [c for c in components if package_of(type(c).__module__) == package]
+        if not running:
+            return {"why_not": f"{package} has no component of its own (others use it)"}
+        stuck = [c.name for c in running if not swappable(c)]
+        if stuck:
+            return {"why_not": f"{', '.join(stuck)} cannot be swapped live"}
+        holders = _holders(package)
+        if holders:
+            return {"why_not": f"{package} is used by {', '.join(holders[:3])}"}
+        swap += running
+    return {"packages": sorted(packages), "swap": swap}
+
+
+def _save_pending(data_dir: Path, record: dict) -> None:
+    folder(data_dir).mkdir(parents=True, exist_ok=True)
+    tmp = folder(data_dir) / "pending.tmp"
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1))
+    tmp.replace(folder(data_dir) / "pending.json")
+
+
+def apply_hot(root: Path, data_dir: Path, core, replaced=None, clock=time.time) -> dict | None:
+    """Apply the pending update now if it can go in without a restart: fast-forward, reload the changed
+    packages, swap their components. None when it must wait for her sleep (the reason is kept in the pending
+    record, and asked only once). When a swap is refused after the checkout moved, the update is staged again as
+    'on disk' (base = commit), so her next sleep only restarts."""
+    with LOCK:
+        return _apply_hot(root, data_dir, core, replaced, clock)
+
+
+def _apply_hot(root: Path, data_dir: Path, core, replaced=None, clock=time.time) -> dict | None:
+    from .core.hotswap import SwapRefused, reload_package, respawn
+    record = pending(data_dir)
+    if record is None or record.get("hot"):
+        return None
+    plan = hot_plan(root, record, core.components.all())
+    if "why_not" in plan:
+        _save_pending(data_dir, dict(record, hot=f"waits for sleep: {plan['why_not']}"[:300]))
+        return None
+    done = apply(root, data_dir, clock)
+    swapped = []
+    try:
+        for package in plan["packages"]:
+            reload_package(package)
+        for old in plan["swap"]:
+            new = respawn(old)
+            core.replace(old, new)
+            swapped.append(old.name)
+            if replaced is not None:
+                replaced(old, new)
+    except (SwapRefused, Exception) as exc:  # noqa: BLE001 - the rest waits for a restart
+        _save_pending(data_dir, {"base": done["commit"], "commit": done["commit"], "what": done["what"],
+                                 "suite": done.get("suite", ""), "staged": clock(), "on_disk": True,
+                                 "hot": f"waits for sleep: {exc}"[:300]})
+        return dict(done, hot=False, swapped=swapped, refused=str(exc)[:300])
+    return dict(done, hot=True, swapped=swapped)

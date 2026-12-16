@@ -9,13 +9,14 @@ import time
 from pathlib import Path
 
 from ..core import AbstractComponent, Result, Schema
+from ..core.hotswap import HotSwappable
 from ..security import Risk
 from .planner import NEEDS, plan
 
 KEEP = 20  # plans kept (the open ones and the last closed)
 
 
-class SpineComponent(AbstractComponent):
+class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is on disk
     def __init__(self, folder: Path, clock=time.time):
         super().__init__("Spine")
         self.folder = Path(folder)

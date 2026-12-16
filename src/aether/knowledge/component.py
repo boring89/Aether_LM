@@ -11,11 +11,12 @@ import time
 from pathlib import Path
 
 from ..core import AbstractComponent, Result, Schema
+from ..core.hotswap import HotSwappable
 from ..security import Risk
 from .store import KnowledgeMap
 
 
-class KnowledgeComponent(AbstractComponent):
+class KnowledgeComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is on disk
     name = "Knowledge"
 
     def __init__(self, path: Path | str, clock=time.time):

@@ -337,6 +337,14 @@ class AetherCore:
             component.stop(timeout=1.0 if not by_user else 5.0)
             self._start_component(component)
 
+    def replace(self, old, new) -> None:
+        """M43 S4: put ``new`` in place of the running component ``old`` (hot swap; see core/hotswap.py)."""
+        from .hotswap import swap
+        with self._supervise_lock:  # never at the same time as the Supervisor acting on it
+            swap(self, old, new)
+            self._unhealthy.discard(new.name)
+        self.security.audit.record("swapped", component=new.name)
+
     def __enter__(self) -> AetherCore:
         self.start()
         return self
