@@ -6,7 +6,8 @@ extends Node3D
 ## It never acts and has no way to: the server refuses a spectator's `act`.
 ##
 ##   godot --path godot/spectator -- --port 7473 --world ../world/world.json [--shot out.png --shot-after 4]
-##   godot --path godot/spectator -- --mirror-shot frame.json --out me.png   (M52: what the mirror shows her)
+##   godot --path godot/spectator -- --mirror-shot frame.json --out me.png   (M52: what she sees in the mirror)
+##   godot --path godot/spectator -- --eyes-shot frame.json --out ahead.png   (M52: what she sees ahead of her)
 ##
 ## Mouse: drag to turn, wheel to zoom. F: follow her / the whole meadow. Esc: quit.
 
@@ -89,7 +90,19 @@ var ragdoll_parts: Array = []  # a holder per part (its place), with the part's 
 var part_meshes: Array = []
 var dress_nodes: Array = []   # hair, eyes, clothes beyond the parts, the accessory
 var dress_key := ""
-var mirror_shot := ""         # M52: a frame to draw as her mirror shows it
+var mirror_shot := ""         # M52: a frame to draw as she sees it, in the mirror or ahead of her
+var shot_kind := ""           # "mirror" or "eyes"
+var mirror_rigs: Array = []   # M52: each mirror's glass, its own viewport and the camera reflected in it
+const GLASS := Vector2(0.64, 1.72)
+const GLASS_LAYER := 1 << 19  # the mirror's own frame and glass: not seen by a reflected camera
+const BODY_LAYER := 1 << 18   # her body: not seen through her own eyes, but seen in a mirror
+const GLASS_CODE := """shader_type spatial;
+render_mode unshaded;
+uniform sampler2D view : source_color, filter_linear;
+void fragment() {
+	ALBEDO = texture(view, vec2(1.0 - UV.x, UV.y)).rgb * 0.94;
+}
+"""
 var body_target := Vector3.ZERO
 var body_moving := false
 var ground: MeshInstance3D
@@ -140,8 +153,9 @@ func _ready() -> void:
 				film_path = value
 			"--out":
 				film_out = value
-			"--mirror-shot":
+			"--mirror-shot", "--eyes-shot":
 				mirror_shot = value
+				shot_kind = "mirror" if args[i] == "--mirror-shot" else "eyes"
 		i += 2
 	if world_path == "":
 		world_path = ProjectSettings.globalize_path("res://").path_join("../world/world.json")
@@ -154,8 +168,8 @@ func _ready() -> void:
 		pitch = 0.45
 	_build()
 	if mirror_shot != "":
-		film_path = mirror_shot  # one frame, drawn as a film frame is, then turned into the mirror's picture
-		film_out = film_out if film_out != "" else "mirror.png"
+		film_path = mirror_shot  # one frame, drawn as a film frame is, then kept as her picture
+		film_out = film_out if film_out != "" else shot_kind + ".png"
 	if film_path != "":
 		for line in FileAccess.get_file_as_string(film_path).split("\n", false):
 			film.append(JSON.parse_string(line))
@@ -454,6 +468,7 @@ func _build() -> void:
 				m.height = spec[1][1]
 				part.mesh = m
 		part.material_override = _toon(UNCHOSEN)
+		part.layers = BODY_LAYER
 		holder.add_child(part)
 		holder.visible = false
 		add_child(holder)
@@ -533,7 +548,7 @@ func _label(font: Font, size: int) -> Label:
 ## A film: one picture per frame of the file, drawn from the state in it, through the camera in it.
 func _film() -> void:
 	if mirror_shot != "":
-		_mirror_frame()
+		_shot_frame()
 		return
 	if film_at >= film.size():
 		print("spectator: filmed %d frames into %s" % [film.size(), film_out])
@@ -557,6 +572,7 @@ func _film() -> void:
 
 
 func _process(delta: float) -> void:
+	_reflect()
 	if film_path != "":
 		_film()
 		return
@@ -859,6 +875,10 @@ func _toon(colour: Color, width: float = 0.005) -> ShaderMaterial:
 	return m
 
 
+## A standing mirror whose glass shows the world reflected in it (M52): Godot has no planar reflection, so each
+## mirror has a viewport of its own, drawn by a camera at the viewer's eye reflected through the glass, with a
+## frustum cut to the glass (its near plane on the glass, so nothing behind the mirror comes into it). The
+## picture is turned left for right on the glass, as a mirror turns it.
 func _mirror_node() -> Node3D:
 	var holder := Node3D.new()
 	var frame := MeshInstance3D.new()
@@ -867,20 +887,62 @@ func _mirror_node() -> Node3D:
 	frame.mesh = wood
 	frame.position.y = 0.95
 	frame.material_override = _toon(Color(0.45, 0.3, 0.18))
+	frame.layers = GLASS_LAYER
 	holder.add_child(frame)
-	for side in [-1.0, 1.0]:  # the glass, on both faces
-		var glass := MeshInstance3D.new()
-		var pane := BoxMesh.new()
-		pane.size = Vector3(0.64, 1.72, 0.004)
-		glass.mesh = pane
-		glass.position = Vector3(0, 0.95, side * 0.026)
-		var shine := StandardMaterial3D.new()
-		shine.albedo_color = Color(0.72, 0.8, 0.86)
-		shine.metallic = 0.9
-		shine.roughness = 0.08
-		glass.material_override = shine
-		holder.add_child(glass)
+	var viewport := SubViewport.new()
+	viewport.size = Vector2i(320, int(320 * GLASS.y / GLASS.x))
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var eye := Camera3D.new()
+	eye.projection = Camera3D.PROJECTION_FRUSTUM
+	eye.keep_aspect = Camera3D.KEEP_HEIGHT
+	eye.size = GLASS.y
+	eye.far = 300.0
+	eye.cull_mask = 0xFFFFF & ~GLASS_LAYER
+	viewport.add_child(eye)
+	holder.add_child(viewport)
+	var shader := Shader.new()
+	shader.code = GLASS_CODE
+	for side in [1.0, -1.0]:  # a pane on each face; the one facing the viewer shows the reflection
+		var pane := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = GLASS
+		pane.mesh = quad
+		pane.position = Vector3(0, 0.95, side * 0.0262)
+		pane.rotation.y = 0.0 if side > 0 else PI
+		var glass := ShaderMaterial.new()
+		glass.shader = shader
+		glass.set_shader_parameter("view", viewport.get_texture())
+		pane.material_override = glass
+		pane.layers = GLASS_LAYER
+		holder.add_child(pane)
+	mirror_rigs.append({"holder": holder, "eye": eye})
 	return holder
+
+
+## Each mirror's reflected camera, for the camera the picture is drawn through now.
+func _reflect() -> void:
+	var viewer := get_viewport().get_camera_3d()
+	if viewer == null:
+		return
+	var kept := []
+	for rig in mirror_rigs:
+		if not is_instance_valid(rig["holder"]):
+			continue
+		kept.append(rig)
+		var holder: Node3D = rig["holder"]
+		if not holder.is_inside_tree():
+			continue
+		var glass := holder.global_transform * Transform3D(Basis.IDENTITY, Vector3(0, 0.95, 0))
+		var e := glass.affine_inverse() * viewer.global_position
+		if e.z < 0.0:  # seen from the back: the same, from the other face
+			glass = glass * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO)
+			e = Vector3(-e.x, e.y, -e.z)
+		var near := maxf(e.z, 0.02)
+		var eye: Camera3D = rig["eye"]
+		eye.global_transform = glass * Transform3D(Basis(Vector3.UP, PI), Vector3(e.x, e.y, -near))
+		eye.near = near
+		eye.frustum_offset = Vector2(e.x, -e.y)
+	mirror_rigs = kept
 
 
 func _chosen(look: Dictionary) -> bool:
@@ -932,6 +994,7 @@ func _deco(part: int, mesh: Mesh, colour: Color, at: Vector3, turn := Vector3.ZE
 	node.position = at
 	node.rotation = turn
 	node.scale = size
+	node.layers = BODY_LAYER
 	ragdoll_parts[part].add_child(node)
 	dress_nodes.append(node)
 
@@ -1129,10 +1192,10 @@ func _rest(at: Vector3, heading: float) -> void:
 		ragdoll_parts[i].transform = Transform3D(turn, at + turn * Vector3(c[0], c[1], c[2]))
 
 
-## M52: the one frame of --mirror-shot: her, standing at rest and facing the mirror nearest to her, seen from
-## where her own eyes would see the reflection (her eyes mirrored through the glass), the picture turned left
-## for right as a mirror does. The mirror itself, the words and her cameras are not drawn.
-func _mirror_frame() -> void:
+## M52: the one frame of --mirror-shot or --eyes-shot: her, standing at rest, drawn as she sees it. In the
+## mirror: from her eyes towards the nearest mirror's glass, which shows her and the world behind her, turned
+## left for right as a mirror does. Ahead: from her eyes the way she faces, her own body not drawn. No words.
+func _shot_frame() -> void:
 	if film_wait == 0:
 		var frame: Dictionary = film[0]
 		world_state = frame["state"]
@@ -1143,35 +1206,42 @@ func _mirror_frame() -> void:
 		_sync(1.0)
 		var b: Array = world_state["body"]["at"]
 		var her := Vector2(b[0], b[1])
-		var glass := her + Vector2(0, -1.0)
-		var best := 1e9
-		for id in world_state["objects"]:
-			var o: Dictionary = world_state["objects"][id]
-			if o.get("mirror", false) and o["at"] != null:
-				var there := Vector2(o["at"][0], o["at"][1])
-				if there.distance_to(her) < best:
-					best = there.distance_to(her)
-					glass = there
-				if things.has(id):
-					things[id]["node"].visible = false
-		var towards := (glass - her).normalized() if glass.distance_to(her) > 0.05 else Vector2(0, -1)
 		var feet := _on_ground(her.x, her.y)
+		var angle := deg_to_rad(45.0 * maxi(0, COMPASS.find(str(world_state["body"].get("facing", "north")))))
+		var towards := Vector2(sin(angle), -cos(angle))
+		var glass := Vector3.ZERO
+		if shot_kind == "mirror":
+			var best := 1e9
+			for id in world_state["objects"]:
+				var o: Dictionary = world_state["objects"][id]
+				if o.get("mirror", false) and o["at"] != null:
+					var there := Vector2(o["at"][0], o["at"][1])
+					if there.distance_to(her) < best:
+						best = there.distance_to(her)
+						glass = _on_ground(there.x, there.y) + Vector3(0, 0.95, 0)
+			if best < 1e9 and Vector2(glass.x, glass.z).distance_to(her) > 0.05:
+				towards = (Vector2(glass.x, glass.z) - her).normalized()
 		_rest(feet, atan2(-towards.x, -towards.y))
 		_dress(world_state.get("look", {}))
 		for i in ragdoll_parts.size():
 			ragdoll_parts[i].visible = true
+		if shot_kind == "eyes":  # her own body is not in her view, but it is in a mirror she looks at
+			camera.cull_mask = 0xFFFFF & ~BODY_LAYER
 		body_node.visible = false
 		for id in cam_nodes:
 			cam_nodes[id]["node"].visible = false
-		var eye := feet + Vector3(0, 1.5, 0)
-		var seen := her + towards * maxf(1.0, 2.0 * glass.distance_to(her))
-		camera.fov = 45.0
-		camera.position = Vector3(seen.x, eye.y, seen.y)
-		camera.look_at(feet + Vector3(0, 0.92, 0))
+		var eye := feet + Vector3(0, 1.57, 0) + Vector3(towards.x, 0, towards.y) * 0.14
+		camera.near = 0.03
+		camera.position = eye
+		if shot_kind == "mirror" and glass != Vector3.ZERO:
+			camera.fov = 66.0
+			camera.look_at(glass + Vector3(0, 0.4, 0))  # the glass, her face in it towards the top
+		else:
+			camera.fov = 70.0
+			camera.look_at(eye + Vector3(towards.x, -0.14, towards.y))
 	film_wait += 1
-	if film_wait >= 4:
-		var image := get_viewport().get_texture().get_image()
-		image.flip_x()
-		image.save_png(film_out)
-		print("spectator: the mirror's picture is in %s" % film_out)
+	_reflect()
+	if film_wait >= 5:
+		get_viewport().get_texture().get_image().save_png(film_out)
+		print("spectator: her picture (%s) is in %s" % [shot_kind, film_out])
 		get_tree().quit()

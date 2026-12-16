@@ -122,7 +122,7 @@ class RulesTest(unittest.TestCase):
         self.assertAlmostEqual(r["result"]["seconds"], (6 ** 2 + 10 ** 2) ** 0.5 / 1.4, delta=0.1)
         o = r["observation"]
         self.assertEqual(o["self"]["doing"], "walking to the old oak")
-        self.assertEqual([a["action"] for a in o["actions"]], ["look_around", "stop"])
+        self.assertEqual([a["action"] for a in o["actions"]], ["look_around", "stop", "see"])  # M52: "see" always last
         with self.assertRaises(WorldRefused) as cm:
             b.act("go_to", "pond")
         self.assertEqual(cm.exception.code, "WALKING")

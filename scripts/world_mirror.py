@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""M52: the mirror's picture of her, drawn on the Mac with the spectator.
+"""M52: her pictures (what she sees in the mirror, or ahead with --kind eyes), drawn by the spectator where
+AETHER_WORLD_RENDER_AT says (mac by default).
 
     python scripts/world_mirror.py out.png                          # her look in the world on the G16
     python scripts/world_mirror.py out.png --addr tcp:127.0.0.1:7471
@@ -42,6 +43,7 @@ def main() -> int:
     parser.add_argument("out", type=Path)
     parser.add_argument("--addr", default="ssh:ych@192.168.0.249")
     parser.add_argument("--command", default="aether-world-relay")
+    parser.add_argument("--kind", choices=("mirror", "eyes"), default="mirror")
     parser.add_argument("--try", dest="changes", nargs="*", help="part=option ... in a world of its own")
     args = parser.parse_args()
     if args.changes is not None:
@@ -51,7 +53,7 @@ def main() -> int:
         b.hello("spectator")
         reply = b.state()
         b.close()
-    print(mirror.picture(reply, args.out))
+    print(mirror.render(args.kind, reply, args.out))
     return 0
 
 

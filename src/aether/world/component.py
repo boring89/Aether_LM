@@ -30,13 +30,13 @@ class WorldComponent(AbstractComponent):
     def __init__(self, connect: Callable[[], object], name: str = "aether", drawings: Path | None = None,
                  painter: Callable | None = None):
         """``connect()`` gives a fresh transport (``bridge.connect`` on the configured address, or a fake).
-        ``drawings`` (M52): Sight's drawings folder; given, ``World.Mirror`` draws the mirror's picture of her
-        into it with ``painter(state_reply, path)`` (``mirror.picture``: Godot on this machine)."""
+        ``drawings`` (M52): Sight's drawings folder; given, ``World.Mirror`` and ``World.See`` draw her pictures
+        into it with ``painter(kind, state_reply, path)`` (``mirror.render``: where AETHER_WORLD_RENDER_AT says)."""
         super().__init__()
         self.connect = connect
         self.drawings = Path(drawings) if drawings else None
         if painter is None:
-            from .mirror import picture as painter
+            from .mirror import render as painter
         self.painter = painter
         self._mirrors = itertools.count(1)
         self.visitor = name
@@ -55,8 +55,10 @@ class WorldComponent(AbstractComponent):
                        "Let time pass in the world, until the body is idle or the seconds are up", Risk.LOW)
         dmz.capability("World.Leave", None, "Leave the world (it goes on)", Risk.LOW)
         if self.drawings is not None:
-            dmz.capability("World.Mirror", None, "Draw what the mirror shows her now, as one of her drawings "
+            dmz.capability("World.Mirror", None, "Draw what she sees in the mirror now, as one of her drawings "
                                                  "(for Sight.See)", Risk.LOW)
+            dmz.capability("World.See", None, "Draw what she sees ahead of her now, as one of her drawings "
+                                              "(for Sight.See)", Risk.LOW)
         dmz.capability("World.Status", None, "Whether Aether is in the world", Risk.LOW)
 
     def on_stop(self):
@@ -97,11 +99,12 @@ class WorldComponent(AbstractComponent):
                 return self.reject(NOT_IN, "enter the world first")
             if name == "World.Observe":
                 return self._done({"observation": self.bridge.observe()})
-            if name == "World.Mirror" and self.drawings is not None:
+            if name in ("World.Mirror", "World.See") and self.drawings is not None:
+                kind = "mirror" if name == "World.Mirror" else "eyes"
                 self.drawings.mkdir(parents=True, exist_ok=True)
-                out = self.drawings / f"{time.strftime('%Y%m%d-%H%M%S')}-mirror-{next(self._mirrors)}.png"
+                out = self.drawings / f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}-{next(self._mirrors)}.png"
                 try:
-                    self.painter(self.bridge.state(), out)
+                    self.painter(kind, self.bridge.state(), out)
                 except (RuntimeError, OSError, ValueError) as exc:  # no Godot, no screen, a timeout
                     return self.reject("NO_PICTURE", str(exc)[:200])
                 return self._done({"drawing": out.name})

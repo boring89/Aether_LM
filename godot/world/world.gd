@@ -471,6 +471,15 @@ func observe(now: float, recent: Array = []) -> Dictionary:
 
 
 func actions(now: float) -> Array:
+	var menu := _menu(now)
+	if not menu.is_empty() and menu[0]["action"] == "look_around":  # not in the mirror's lists
+		# M52: always offered, last, and never past the 30 lines a model is shown
+		menu.insert(mini(menu.size(), 29), {"action": "see",
+			"says": "look ahead with your own eyes, toward the %s" % body["facing"]})
+	return menu
+
+
+func _menu(now: float) -> Array:
 	if look["open"] != null and body["posture"] == "standing" and body["walk"] == null and not _mirror_near().is_empty():
 		return _mirror_actions()
 	var menu := [{"action": "look_around", "says": "look around"}]
@@ -620,6 +629,11 @@ func _act(now: float, request: Dictionary) -> Dictionary:
 	var place = request.get("where")
 	if action == "look_around":
 		return {"done": true, "text": "you look around"}
+	if action == "see":  # M52: a picture from her eyes is drawn on Aether's side, from this moment's state
+		var facing: String = body["facing"]
+		emit("see", "you looked ahead toward the %s" % facing, {"facing": facing,
+			"at": [r2(body["at"][0]), r2(body["at"][1])]})
+		return {"done": true, "text": "you look ahead with your own eyes, toward the %s" % facing}
 	if action == "stop":
 		if body["walk"] == null:
 			return {"done": true, "text": "you are standing still"}

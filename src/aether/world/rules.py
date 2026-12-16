@@ -441,6 +441,14 @@ class Rules:
                 "actions": self.actions(now), "recent": list(recent or [])[-10:]}
 
     def actions(self, now: float) -> list[dict]:
+        out = self._menu(now)
+        if out and out[0]["action"] == "look_around":  # not in the mirror's lists
+            # M52: always offered, last, and never past the 30 lines a model is shown
+            out.insert(min(len(out), 29), {"action": "see",
+                                           "says": f"look ahead with your own eyes, toward the {self.body['facing']}"})
+        return out
+
+    def _menu(self, now: float) -> list[dict]:
         """What is offered now, the nearest first and never a long list (the model picks by number). Anything
         else the rules allow still works when asked for by id; this is only the menu."""
         b = self.body
@@ -578,6 +586,11 @@ class Rules:
         b = self.body
         if action == "look_around":
             return {"done": True, "text": "you look around"}
+        if action == "see":  # M52: a picture from her eyes is drawn on Aether's side, from this moment's state
+            facing = b["facing"]
+            self.emit("see", f"you looked ahead toward the {facing}", facing=facing,
+                      at=[r2(b["at"][0]), r2(b["at"][1])])
+            return {"done": True, "text": f"you look ahead with your own eyes, toward the {facing}"}
         if action == "stop":
             if not b["walk"]:
                 return {"done": True, "text": "you are standing still"}

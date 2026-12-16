@@ -36,6 +36,7 @@ Write two or three sentences in Traditional Chinese, in the first person, about 
 
 
 MIRROR_QUESTION = "This is you, in a mirror. Say what you see: hair, eyes, clothes. Two sentences."
+EYES_QUESTION = "This is what you see ahead of you, with your own eyes. What is there? Two sentences."
 
 
 class WorldMixin:
@@ -83,11 +84,15 @@ class WorldMixin:
         observation = entered["observation"]
         steps: list[str] = []
         feedback = ""
+        seen = self._world_seen("eyes")  # M52: one picture as she arrives, when her eyes are wired in
+        if seen:
+            feedback = f"What your eyes see as you arrive: {seen}"
         unclear = 0
         left = False
         state["now"] = {"at": self.clock(), "place": observation["self"]["place"], "step": 0, "doing": "arriving",
                         "clock": observation["time"]["clock"], "weather": observation["weather"]["kind"]}
         for step in range(1, self.world_steps + 1):
+            observation = self._world_shown(observation)
             message = (render.describe(observation) + "\n\nWhat you can do now:\n" + render.menu(observation)
                        + (f"\n\n{feedback}" if feedback else "")
                        + f"\n\nTurns left: {self.world_steps - step + 1}.")
@@ -115,11 +120,12 @@ class WorldMixin:
             else:
                 feedback = ""
                 text = acted["result"]["text"]
-                if action["action"] == "mirror":  # M52: once per look in the mirror, never per change
-                    feedback = text  # the mirror's words, which the observation does not repeat
-                    seen = self._mirror_seen()
+                if action["action"] in ("mirror", "see"):  # M52: one picture per look, never per change
+                    feedback = text  # the world's words for it, which the observation does not repeat
+                    seen = self._world_seen("mirror" if action["action"] == "mirror" else "eyes")
                     if seen:
-                        feedback += f"\nWhat your eyes see in the mirror: {seen}"
+                        where = " in the mirror" if action["action"] == "mirror" else ""
+                        feedback += f"\nWhat your eyes see{where}: {seen}"
                         text += f"; your eyes: {seen}"
                 if not acted["result"].get("done"):  # walking: let the world move the body
                     for _ in range(self.world_walk_waits):
@@ -138,16 +144,25 @@ class WorldMixin:
             return None
         return self._world_end(state, steps, observation, left=left)
 
-    def _mirror_seen(self) -> str:
-        """M52 (the user's choice, 12-16): the mirror's picture, drawn on the Mac, given to her eyes as it is;
-        their words go to her unfiltered. Nothing when the flag is off, Sight is off, or no picture came."""
-        if not (self._can("World.Mirror") and self._can("Sight.See")):
+    def _world_seen(self, kind: str) -> str:
+        """M52 (the user's choice, 12-16): her picture (``mirror``: what she sees in the mirror; ``eyes``: what
+        she sees ahead), drawn where AETHER_WORLD_RENDER_AT says, given to her eyes as it is; their words go to
+        her unfiltered. Nothing when the flag is off, Sight is off, or no picture came."""
+        capability = "World.Mirror" if kind == "mirror" else "World.See"
+        if not (self._can(capability) and self._can("Sight.See")):
             return ""
-        drawn = self._value("World.Mirror", None, 90)
+        drawn = self._value(capability, None, 120)
         if not drawn:
             return ""
-        seen = self._value("Sight.See", {"drawing": drawn["drawing"], "question": MIRROR_QUESTION}, 120)
+        question = MIRROR_QUESTION if kind == "mirror" else EYES_QUESTION
+        seen = self._value("Sight.See", {"drawing": drawn["drawing"], "question": question}, 120)
         return str((seen or {}).get("glance") or "").strip()[:600]
+
+    def _world_shown(self, observation: dict) -> dict:
+        """The menu as she is shown it: "look ahead with your own eyes" only when a picture can come of it."""
+        if self._can("World.See") and self._can("Sight.See"):
+            return observation
+        return dict(observation, actions=[a for a in observation.get("actions") or [] if a["action"] != "see"])
 
     def _world_end(self, state: dict, steps: list[str], observation: dict, left: bool = False,
                    cut: bool = False) -> dict | None:

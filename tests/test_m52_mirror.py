@@ -340,8 +340,8 @@ class MirrorSightTest(unittest.TestCase):
                                world=self.fake.session, world_mirror=mirror, sight=sight)
         self.painted = []
 
-        def painter(reply, out):
-            self.painted.append(reply["state"]["look"]["parts"]["hair"])
+        def painter(kind, reply, out):
+            self.painted.append((kind, reply["state"]["look"]["parts"]["hair"]))
             Path(out).write_bytes(b"\x89PNG fake")
             return Path(out)
 
@@ -364,11 +364,14 @@ class MirrorSightTest(unittest.TestCase):
                    "hair colour: silver", "look in the mirror again", "step away"])
         result = self.drives.visit_world()
         self.assertEqual(result["steps"], 8)
-        self.assertEqual(self.painted, [None, "short"])          # two looks, two pictures; none for the changes
-        self.assertEqual(len(self.eyes.asked), 2)
-        self.assertIn("This is you, in a mirror", self.eyes.asked[0][1])
+        # one picture as she arrives, then two looks in the mirror, two pictures; none for the changes
+        self.assertEqual(self.painted, [("eyes", None), ("mirror", None), ("mirror", "short")])
+        self.assertEqual(len(self.eyes.asked), 3)
+        self.assertIn("ahead of you", self.eyes.asked[0][1])
+        self.assertIn("This is you, in a mirror", self.eyes.asked[1][1])
         drawn = sorted(p.name for p in self.app.sight.drawings.glob("*-mirror-*.png"))
         self.assertEqual(len(drawn), 2)
+        self.assertIn("What your eyes see as you arrive: A figure", self.model.seen[0])
         # what her eyes said reaches her next turn, unfiltered (the user's choice, 12-16)
         self.assertIn("What your eyes see in the mirror: A figure with short silver hair and a navy hoodie.",
                       self.model.seen[1])
@@ -392,7 +395,7 @@ class MirrorSightTest(unittest.TestCase):
     def test_no_picture_is_no_harm(self):
         self.make(["look in the mirror", "step away"])
 
-        def broken(reply, out):
+        def broken(kind, reply, out):
             raise RuntimeError("no picture from the spectator")
 
         self.app.world.painter = broken
@@ -401,14 +404,92 @@ class MirrorSightTest(unittest.TestCase):
         self.assertEqual(self.eyes.asked, [])
         self.assertIn("In the mirror you see yourself", self.model.seen[1] if len(self.model.seen) > 1 else "")
 
+    def test_looking_ahead_with_her_own_eyes(self):
+        self.make(["look ahead with your own eyes", "look ahead with your own eyes"])
+        self.drives.world_steps = 2
+        self.drives.visit_world()
+        self.assertEqual([k for k, _ in self.painted], ["eyes", "eyes", "eyes"])  # arriving, and twice by choice
+        self.assertIn("you look ahead with your own eyes, toward the north\nWhat your eyes see: A figure",
+                      self.model.seen[1])
+        self.assertEqual(sum(1 for e in self.fake.events if e["kind"] == "see"), 2)
+
+    def test_without_pictures_she_is_not_offered_to_look_ahead(self):
+        self.make(["look around"], mirror=False)
+        self.drives.world_steps = 1
+        self.drives.visit_world()
+        self.assertNotIn("look ahead with your own eyes", self.model.seen[0])
+        self.assertNotIn("What your eyes see", self.model.seen[0])
+        self.assertIn("look ahead with your own eyes", " ".join(says(self.fake.rules.observe(self.clock()))))  # the world offers it; the visit shows it only when a picture can come of it
+
     def test_only_inside_the_world_and_never_a_path(self):
         self.make([])
         self.assertEqual(self.drives.request("World.Mirror", {}).wait(10).code, "NOT_IN_WORLD")
         self.drives.request("World.Enter", {}).wait(10)
-        got = self.drives.request("World.Mirror", {}).wait(10)
-        self.assertTrue(got.ok)
-        self.assertEqual(Path(got.value["drawing"]).name, got.value["drawing"])
-        self.assertTrue((self.app.sight.drawings / got.value["drawing"]).exists())
+        for name in ("World.Mirror", "World.See"):
+            got = self.drives.request(name, {}).wait(10)
+            self.assertTrue(got.ok)
+            self.assertEqual(Path(got.value["drawing"]).name, got.value["drawing"])
+            self.assertTrue((self.app.sight.drawings / got.value["drawing"]).exists())
+        self.assertEqual([k for k, _ in self.painted], ["mirror", "eyes"])
+
+
+class RendererTest(unittest.TestCase):
+    """One entry point, state in and PNG out; where it runs is a setting. The G16 path is written, not run."""
+
+    def test_where_it_is_drawn(self):
+        from aether.world import mirror
+        old = os.environ.pop("AETHER_WORLD_RENDER_AT", None)
+        try:
+            self.assertEqual(mirror.where(), "mac")
+            os.environ["AETHER_WORLD_RENDER_AT"] = "g16"
+            self.assertEqual(mirror.where(), "g16")
+            os.environ["AETHER_WORLD_RENDER_AT"] = "cloud"
+            with self.assertRaises(ValueError):
+                mirror.where()
+        finally:
+            os.environ.pop("AETHER_WORLD_RENDER_AT", None)
+            if old is not None:
+                os.environ["AETHER_WORLD_RENDER_AT"] = old
+
+    def test_the_g16_argv(self):
+        from aether.world import mirror
+        argv = mirror.g16_argv("eyes", (640, 480), key="/k", known_hosts="/h")
+        self.assertEqual(argv[0], "ssh")
+        self.assertIn("BatchMode=yes", argv)
+        self.assertIn("StrictHostKeyChecking=yes", argv)
+        self.assertEqual(argv[-2:], ["ych@192.168.0.249", "/srv/aether-world/world-render.sh eyes 640x480"])
+        with self.assertRaises(ValueError):
+            mirror.g16_argv("x; rm -rf /", (1, 1))
+        mac = mirror.mac_argv("mirror", Path("/f.json"), Path("/o.png"), (768, 768))
+        self.assertEqual(mac[-5:], ["--", "--mirror-shot", "/f.json", "--out", "/o.png"])
+
+    def test_the_g16_end_keeps_off_the_nvidia_card(self):
+        script = (ROOT / "scripts/g16/world-render.sh").read_text()
+        self.assertIn("VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/intel_icd.json", script)
+        self.assertIn("__GLX_VENDOR_LIBRARY_NAME=mesa", script)
+        self.assertIn("xvfb-run", script)
+        self.assertIn("/srv/aether-world/godot/Godot_v4.8-stable_linux.x86_64", script)
+        self.assertNotIn("nvidia_icd", script)
+        out = subprocess.run(["sh", str(ROOT / "scripts/g16/world-render.sh"), "x;id", "1x1"], input=b"",
+                             capture_output=True)
+        self.assertEqual(out.returncode, 2)  # refuses anything but mirror or eyes before it runs anything
+
+    def test_the_g16_path_with_ssh_faked(self):
+        from unittest import mock
+        from aether.world import mirror
+        w, _ = world()
+        reply = agent(w).state()
+        seen = {}
+
+        def fake_run(argv, input=None, capture_output=None, timeout=None, **kw):
+            seen["argv"], seen["input"] = argv, input
+            return subprocess.CompletedProcess(argv, 0, stdout=mirror.PNG + b"rest", stderr=b"")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(mirror.subprocess, "run", fake_run):
+            out = mirror.render("eyes", reply, Path(tmp) / "a.png", at="g16")
+            self.assertEqual(out.read_bytes(), mirror.PNG + b"rest")
+        self.assertEqual(seen["argv"][-1], "/srv/aether-world/world-render.sh eyes 768x768")
+        self.assertEqual(json.loads(seen["input"])["state"]["look"], reply["state"]["look"])
 
 
 @unittest.skipUnless(GODOT.exists(), "no Godot on this machine")
@@ -428,7 +509,7 @@ class GodotParityTest(unittest.TestCase):
              ("look_text", "name", None, "y" * 30), ("look_text", "name", None, "Ｍｉｒａ［１］Zoë"), ("look_text", "name", None, "雨　の　音"),
              ("look_text", "nickname", None, "x"), ("look_choose", "bottom-colour"), ("look_around",),
              ("look_set", "bottom-colour", "purple"), ("pick_up", "apple-1"), ("mirror",), ("look_choose", "skin"),
-             ("lie_down",), ("mirror",), ("get_up",), ("look_back",)]
+             ("lie_down",), ("mirror",), ("get_up",), ("look_back",), ("see",), ("mirror",), ("see",)]
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="m52-godot-"))

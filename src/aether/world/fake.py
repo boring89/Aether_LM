@@ -77,7 +77,7 @@ class FakeWorld:
         return event
 
     BODY = ("move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
-            "throw", "balance", "practise", "controller", "camera", "posture", "fall", "mirror", "look")
+            "throw", "balance", "practise", "controller", "camera", "posture", "fall", "mirror", "look", "see")
 
     def flush(self) -> None:
         for e in self.rules.drain():

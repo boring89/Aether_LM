@@ -30,7 +30,7 @@ OPS = ("hello", "observe", "act", "wait", "state", "subscribe", "bye")
 ROLES = ("agent", "spectator")
 ACTIONS = ("look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill", "water",
            "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take",
-           "sit", "lie_down", "get_up", "mirror", "look_choose", "look_set", "look_text", "look_back")
+           "sit", "lie_down", "get_up", "mirror", "look_choose", "look_set", "look_text", "look_back", "see")
 MAX_TEXT = 200  # M52: her words for a name or pronouns, before the rules clean and shorten them
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 

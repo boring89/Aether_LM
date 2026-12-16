@@ -175,6 +175,7 @@ VISIT = [
     ("lie_down", None, None),
     ("mirror", None, None),                 # refused: not standing
     ("get_up", None, None),
+    ("see", None, None),                    # M52: a picture from her eyes is drawn on her side; here only words
 ]
 
 

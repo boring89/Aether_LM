@@ -15,10 +15,10 @@ const OPS := ["hello", "observe", "act", "wait", "state", "subscribe", "bye"]
 const ROLES := ["agent", "spectator"]
 const ACTIONS := ["look_around", "go_to", "pick_up", "place", "look_at", "stop", "break", "make", "plant", "fill",
 	"water", "throw", "balance", "practise", "set", "camera_place", "camera_switch", "camera_take", "sit", "lie_down",
-	"get_up", "mirror", "look_choose", "look_set", "look_text", "look_back"]
+	"get_up", "mirror", "look_choose", "look_set", "look_text", "look_back", "see"]
 const MAX_TEXT := 200  # M52: her words for a name or pronouns, before the rules clean and shorten them
 const BODY := ["move", "arrive", "stop", "pick_up", "place", "look_at", "break", "make", "plant", "fill", "water",
-	"throw", "balance", "practise", "controller", "camera", "posture", "fall", "mirror", "look"]
+	"throw", "balance", "practise", "controller", "camera", "posture", "fall", "mirror", "look", "see"]
 const SAVE_EVERY := 30.0
 const RECENT := 200
 
