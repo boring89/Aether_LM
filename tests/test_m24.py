@@ -218,7 +218,8 @@ class GoalWithTasksTest(AppCase):
         while step["status"] == "open" and time.monotonic() < deadline:
             time.sleep(0.05)  # Cognition runs the task; its end reaches Drives as an event
         self.assertEqual(step["status"], "done", step)
-        self.assertEqual(drives.pursue(), [goal["id"]])
+        step["result"] = "I know the pattern now: long notes read aloud instead of a summary."  # M43 S3: the claim
+        self.assertEqual(drives.pursue(), [goal["id"]])  # must be in what the step found (Guard.Ground)
         self.assertEqual(goal["status"], "reached")
         self.assertEqual(len(self.memories("I set myself a goal and reached it")), 1)
         self.assertEqual(self.app.identity.log.last("goal_reached")["data"]["result"], "I know the pattern now.")

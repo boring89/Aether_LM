@@ -164,7 +164,7 @@ class Reader:
             return ModelReply(self.goal_reply)
         if system.startswith(GOAL_DONE_PROMPT.split("{")[0]):
             self.done_seen = system
-            return ModelReply("DONE: Whales and memory both turn out to be about holding on over long spans.")
+            return ModelReply(getattr(self, "done_reply", "DONE: 鲸鱼在每一章都继续游着。"))  # M43 S3: from the notes
         if system == CHOOSE_PROMPT:
             self.choices.append(messages[1]["content"])
             lines = [l for l in messages[1]["content"].splitlines() if l[:1].isdigit()]

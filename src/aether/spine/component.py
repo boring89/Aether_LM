@@ -1,0 +1,106 @@
+"""The Spine on the bus (M43 S3): Spine.Plan, Spine.Step, Spine.Report. It plans; it requests nothing itself, so
+it can never do more than the drives that ask it (docs/m43.md §3)."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+from ..core import AbstractComponent, Result, Schema
+from ..security import Risk
+from .planner import NEEDS, plan
+
+KEEP = 20  # plans kept (the open ones and the last closed)
+
+
+class SpineComponent(AbstractComponent):
+    def __init__(self, folder: Path, clock=time.time):
+        super().__init__("Spine")
+        self.folder = Path(folder)
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.plans: dict[str, dict] = {}
+        self.seq = 0
+
+    def define(self, dmz):
+        dmz.capability("Spine.Plan", Schema.struct(goal=str, kind=Schema(str, optional=True),
+                                                   needs=Schema(str, optional=True),
+                                                   available=Schema(list, optional=True)),
+                       "Lay out the steps towards a goal, each with what must be true after it", Risk.LOW)
+        dmz.capability("Spine.Step", Schema.struct(plan_id=str), "The next step of a plan, or DONE or STUCK",
+                       Risk.LOW)
+        dmz.capability("Spine.Report", Schema.struct(plan_id=str, action=str, ok=bool,
+                                                     note=Schema(str, optional=True)),
+                       "How a step went; a failed step is tried once more, then the plan is STUCK", Risk.LOW)
+
+    @property
+    def path(self) -> Path:
+        return self.folder / "plans.json"
+
+    def on_initialize(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            saved = json.loads(self.path.read_text())
+            self.plans, self.seq = saved["plans"], int(saved["seq"])
+        except (OSError, ValueError, KeyError, TypeError):
+            self.plans, self.seq = {}, 0
+
+    def _save(self) -> None:
+        if len(self.plans) > KEEP:
+            for old in sorted(self.plans, key=lambda k: self.plans[k]["made"])[:len(self.plans) - KEEP]:
+                del self.plans[old]
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"plans": self.plans, "seq": self.seq}, ensure_ascii=False))
+        tmp.replace(self.path)
+
+    def on_request(self, name, params):
+        with self.lock:
+            if name == "Spine.Plan":
+                needs = params.get("needs") or "knowledge"
+                available = set(params["available"]) if params.get("available") is not None else None
+                laid = plan(needs if needs in NEEDS else needs, available=available)
+                self.seq += 1
+                plan_id = f"p{self.seq}"
+                self.plans[plan_id] = {"goal": str(params["goal"])[:300], "kind": params.get("kind") or "goal",
+                                       "needs": needs, "planner": "goal-astar", "steps": laid["steps"], "at": 0,
+                                       "tries": 0, "state": "stuck" if laid["stuck"] else "open",
+                                       "why": laid["stuck"], "made": self.clock()}
+                self._save()
+                return Result.completed(source=self.name, value=dict(self.plans[plan_id], plan_id=plan_id))
+            if name in ("Spine.Step", "Spine.Report"):
+                entry = self.plans.get(str(params["plan_id"]))
+                if entry is None:
+                    return self.reject("NO_PLAN", f"there is no plan {params['plan_id']}")
+                if name == "Spine.Report":
+                    self._report(entry, str(params["action"]), bool(params["ok"]), str(params.get("note") or ""))
+                    self._save()
+                return Result.completed(source=self.name, value=self._next(entry))
+        return super().on_request(name, params)
+
+    @staticmethod
+    def _next(entry: dict) -> dict:
+        if entry["state"] != "open":
+            return {"state": entry["state"].upper(), "why": entry.get("why")}
+        if entry["at"] >= len(entry["steps"]):
+            return {"state": "DONE"}
+        return {"state": "STEP", **entry["steps"][entry["at"]]}
+
+    def _report(self, entry: dict, action: str, ok: bool, note: str) -> None:
+        if entry["state"] != "open":
+            return
+        names = [s["action"] for s in entry["steps"]]
+        if action not in names[entry["at"]:]:
+            return
+        index = names.index(action, entry["at"])
+        if index != entry["at"]:  # a report on a later step means the ones before it were done (she may skip)
+            entry["at"], entry["tries"] = index, 0
+        if ok:
+            entry["at"], entry["tries"] = index + 1, 0
+            if entry["at"] >= len(names):
+                entry["state"] = "done"
+        else:
+            entry["tries"] += 1
+            if entry["tries"] >= 2:
+                entry.update(state="stuck", why=f"{action} failed twice: {note}"[:300])

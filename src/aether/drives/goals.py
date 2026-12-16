@@ -38,6 +38,8 @@ work on yourself by reading, remembering and thinking (you cannot change files o
 Write exactly three lines:
 GOAL: <one sentence, concrete enough to know when it is reached>
 WHY: <one sentence that refers to the lessons>
+NEEDS: knowledge (it is about knowing or understanding something) or self (it is about changing a habit or
+behaviour of your own)
 STEP: TASK <a small first step you can finish now, alone, by reading files or your memory and writing down
 what you find; not a promise about next time, and not waiting for the user>
 {change}
@@ -55,7 +57,8 @@ Steps so far and how they ended:
 {steps}
 
 Write exactly one line: either
-DONE: <one sentence: what the results above show you achieved or learned> (only if they show it)
+DONE: <one sentence: what the results above show you achieved or learned, in their words> (only if they show
+it; a check will look for each part of it in the results)
 or
 STEP: TASK <the next small step you can finish now, alone, by reading files or your memory; not a promise
 about next time, and not waiting for the user>
@@ -120,8 +123,61 @@ class GoalsMixin:
             self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"]})
         self._emit(GOAL, {"id": entry["id"], "text": entry["text"], "status": "active"})
         self._did("goal", f"set myself a goal: {entry['text']}", away=True)
+        needs = re.search(r"NEEDS:\s*(knowledge|self)", text, re.I)
+        if not self._plan(entry, needs.group(1).lower() if needs else "knowledge"):
+            return entry
         self._step(entry, text)
         return entry
+
+    def _plan(self, goal: dict, needs: str) -> bool:
+        """M43 S3: Spine lays out the goal's steps over her actions. A goal none of her actions can reach is
+        dropped at once and says why (12-15, goal 21: a habit to build in herself, worked on with reading tasks
+        until three steps ran out). False when the goal was dropped."""
+        if not self._can("Spine.Plan"):
+            return True
+        try:
+            available = sorted(c.name for c in self.capabilities())
+        except Exception:  # noqa: BLE001
+            available = None
+        got = self.request("Spine.Plan", {"goal": goal["text"], "kind": goal.get("kind") or "goal",
+                                          "needs": needs, "available": available}).wait(30)
+        if not (got.ok and isinstance(got.value, dict)):
+            return True
+        goal.update(plan=got.value["plan_id"], needs=needs,
+                    plan_steps=[s["action"] for s in got.value["steps"]])
+        if got.value.get("state") == "stuck":
+            self._close(goal, "dropped", f"none of the things I can do reaches it ({got.value.get('why')}); "
+                                         "it would need a change to my own code")
+            return False
+        return True
+
+    def _reach(self, goal: dict, claim: str) -> bool:
+        """M43 S3: a goal is reached only when Guard finds every sentence of the claim in what was read or done
+        for it (docs/m43.md §3: 12-15, goal 20 was closed on a claim the notes did not hold). When Guard says no,
+        the goal stays open and keeps the failed check; after two, it is dropped and says why. True when closed
+        as reached."""
+        if not self._can("Guard.Ground"):
+            self._close(goal, "reached", claim)
+            return True
+        sources = [s.get("result") or "" for s in goal["steps"] if s.get("status") == "done"]
+        sources += [s.get("text") or "" for s in goal["steps"] if s.get("kind") == "reading"]
+        got = self.request("Guard.Ground", {"claim": claim, "sources": sources}).wait(30)
+        verdict = got.value if got.ok and isinstance(got.value, dict) else {"ok": False, "unsupported": []}
+        if goal.get("plan"):
+            self.request("Spine.Report", {"plan_id": goal["plan"], "action": "check", "ok": bool(verdict["ok"]),
+                                          "note": "; ".join(verdict.get("unsupported") or [])[:200]}).wait(30)
+        if verdict["ok"]:
+            self._close(goal, "reached", claim)
+            return True
+        goal.setdefault("checks", []).append({"claim": claim[:300], "unsupported": (verdict.get("unsupported")
+                                                                                     or [])[:3]})
+        if self.record:
+            self.record("goal_unproven", {"id": goal["id"], "claim": claim[:300],
+                                          "unsupported": (verdict.get("unsupported") or [])[:3]})
+        if len(goal["checks"]) >= 2:
+            self._close(goal, "dropped", "what I concluded was not in what I read: "
+                                         + ((verdict.get("unsupported") or [claim])[0])[:200])
+        return False
 
     def _step(self, goal: dict, text: str) -> None:
         """Start the step the model named in ``text`` (a TASK or a CHANGE); none if it named none."""
@@ -206,9 +262,16 @@ class GoalsMixin:
             return
         text = re.sub(r"<think>.*?</think>", "", reply.content or "", flags=re.S)
         done, drop = re.search(r"DONE:\s*(.+)", text), re.search(r"DROP:\s*(.+)", text)
-        if done:
-            self._close(goal, "reached", done.group(1).strip()[:300])
-        elif drop or len(goal["steps"]) >= MAX_STEPS:
+        if done and self._reach(goal, done.group(1).strip()[:300]):
+            return
+        if goal["status"] != "active":
+            return
+        if done and len(goal["steps"]) < MAX_STEPS:  # Guard did not find it: the next step looks for it
+            missing = (goal["checks"][-1]["unsupported"] or [done.group(1).strip()])[0]
+            self._step(goal, f"STEP: TASK Find in the files or my memory what shows this, or that it is wrong: "
+                             f"{missing}")
+            return
+        if drop or len(goal["steps"]) >= MAX_STEPS:
             self._close(goal, "dropped", (drop.group(1).strip() if drop else "three steps did not get there")[:300])
         else:
             self._step(goal, text)

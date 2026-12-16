@@ -61,6 +61,8 @@ class GuardComponent(AbstractComponent):
                        "Close today's exam and keep its mark", Risk.LOW)
         dmz.capability("Guard.Scores", Schema.struct(limit=Schema(int, optional=True)),
                        "The last exam marks", Risk.LOW)
+        dmz.capability("Guard.Ground", Schema.struct(claim=str, sources=list),  # M43 S3
+                       "Whether every sentence of a claim comes from the sources", Risk.LOW)
 
     @property
     def sitting_path(self) -> Path:
@@ -100,6 +102,10 @@ class GuardComponent(AbstractComponent):
                 return Result.completed(source=self.name, value={"right": right})
             if name == "Guard.Mark":
                 return Result.completed(source=self.name, value=self._mark(params.get("how") or {}))
+            if name == "Guard.Ground":
+                from .grounding import grounded
+                return Result.completed(source=self.name, value=grounded(
+                    str(params["claim"])[:4000], [str(x)[:8000] for x in params["sources"][:40]]))
             if name == "Guard.Scores":
                 return Result.completed(source=self.name, value=self.scores(int(params.get("limit") or 5)))
         return super().on_request(name, params)

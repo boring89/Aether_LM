@@ -552,9 +552,10 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         return None
 
     def _background(self, stop: threading.Event) -> None:
-        while not stop.wait(self.tick_interval):
-            with self._hold():
-                if stop.is_set():
+        while True:
+            stop.wait(self.tick_interval)
+            with self._hold():  # 12-16: the stop is looked at only with the lock held, so a stop undone by a
+                if stop.is_set():  # restart under the lock is never seen (before, the wake-up itself ended the lane)
                     return
                 try:
                     self.background_step()

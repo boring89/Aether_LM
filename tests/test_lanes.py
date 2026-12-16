@@ -160,8 +160,9 @@ class DrivesLanesTest(unittest.TestCase):
         drives.tick_interval = 0.05
         drives.on_start()
         first = drives.__dict__["_lane_thread"]
-        drives.on_stop()
-        drives.on_start()  # before the old lane looked again: it carries on, no second one
+        with drives._lane.hold():  # 12-16: the restart happens before the old lane looks again (it looks only
+            drives.on_stop()       # with this lock held), as when the supervisor restarts the component at once
+            drives.on_start()  # it carries on, no second one
         self.assertIs(drives.__dict__["_lane_thread"], first)
         self.assertEqual(sum(t.name == BACKGROUND_THREAD for t in threading.enumerate()), 1)
         drives.on_stop()

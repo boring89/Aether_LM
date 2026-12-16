@@ -63,7 +63,8 @@ What you read for it, and what you noted:
 {steps}
 
 Write exactly one line: either
-DONE: <two sentences: what you now understand, from the notes above only>
+DONE: <two sentences in Traditional Chinese (繁體中文), the notes' language: what you now understand, from the
+notes above only, in their words (each part of it will be looked for in the notes)>
 or, if the notes do not get you there,
 DROP: <one sentence: why, and what was missing>"""
 
@@ -154,6 +155,7 @@ class ReadingMixin:
             self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"], "kind": "reading"})
         self._emit(GOAL, {"id": entry["id"], "text": entry["text"], "status": "active"})
         self._did("goal", f"set myself a reading goal: {entry['text']}", away=True)
+        self._plan(entry, "knowledge")  # M43 S3: search, read, note, claim, check
         return entry
 
     def _toward_goal(self, goal: dict, text: dict | None, note: str, question: str) -> None:
@@ -177,8 +179,10 @@ class ReadingMixin:
         except Exception:  # noqa: BLE001 - ask again after the next reading
             return
         done, drop = (re.search(rf"{k}\s*[:：]\s*(.+)", answer) for k in ("DONE", "DROP"))
-        if done:
-            self._close(goal, "reached", done.group(1).strip()[:300])
+        if done:  # M43 S3: reached only when Guard finds the claim in the notes; otherwise it reads on
+            self._reach(goal, done.group(1).strip()[:300])
+            if goal["status"] == "active" and len(goal["steps"]) >= 2 * self.readings_per_goal:
+                self._close(goal, "dropped", "I read more but could not show what I concluded")
         else:
             self._close(goal, "dropped", (drop.group(1).strip() if drop else "the readings did not get there")[:300])
 
