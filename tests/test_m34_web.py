@@ -66,7 +66,9 @@ class MoreGateway(FakeGateway):
             return Response(url, 200, "text/html", SEARCH if "searcher" in url else ENTRY, False, 10)
         if host == sources.WIKIDATA_HOST:
             self.urls.append(url)
-            if query.get("action") == "wbsearchentities":
+            if query.get("action") == "wbsearchentities" and query.get("search") == "Nothing Here":
+                body = {"search": []}  # 12-16: many of her concepts have no label to find
+            elif query.get("action") == "wbsearchentities":
                 body = {"search": [{"id": "Q8963", "label": "Johannes Kepler", "description": "German astronomer"},
                                    {"id": "Q682739", "label": "Johannes Kepler University"}]}
             elif query.get("props") == "labels":
@@ -169,6 +171,8 @@ class AppTest(unittest.TestCase):
     def chat(self, messages, tools=None):  # the model
         system = messages[0]["content"]
         self.prompts.append(system)
+        if system.startswith("You are Aether, asleep, sorting") and getattr(self, "map_reply", None):
+            return ModelReply(self.map_reply)
         if system.startswith("You are Aether, asleep, sorting"):
             return ModelReply("1: 克卜勒 (Johannes Kepler); 行星軌道\nLINK: 克卜勒 (Johannes Kepler) | 發現 | 行星軌道")
         if system.startswith("You want to read about a topic"):
@@ -216,6 +220,24 @@ class AppTest(unittest.TestCase):
         before = len(self.gateway.urls)
         self.drives.map_step()
         self.assertEqual(len(self.gateway.urls), before)  # each concept is looked up once
+
+
+    def test_when_a_concept_is_not_on_wikidata_the_next_is_tried(self):
+        # 12-16: only the first concept was tried, and most had no Chinese label: 0 facts six sleeps running
+        self.map_reply = ("1: 後設研究; 無名 (Nothing Here); 克卜勒 (Johannes Kepler)\n"
+                          "LINK: 克卜勒 (Johannes Kepler) | 發現 | 後設研究")
+        self.drives.inner["to_map"] = [{"time": self.clock.t, "kind": "read", "title": "Kepler", "text": "x"}]
+        added = self.drives.map_step()
+        self.assertEqual(added["facts"], 1)
+        searches = [parse_qs(urlsplit(u).query)["search"][0] for u in self.gateway.urls if "wbsearchentities" in u]
+        self.assertEqual(searches, ["Nothing Here", "Johannes Kepler"])  # bracketed English first, then the next
+
+    def test_no_more_than_four_concepts_are_tried_a_step(self):
+        self.map_reply = "1: " + "; ".join(f"無名{i} (Nothing Here)" for i in range(6))
+        self.drives.inner["to_map"] = [{"time": self.clock.t, "kind": "read", "title": "Empty", "text": "x"}]
+        added = self.drives.map_step()
+        self.assertEqual(added["facts"], 0)
+        self.assertEqual(sum("wbsearchentities" in u for u in self.gateway.urls), 4)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ KIND_WORD = {"read": "read", "looked": "looked at a picture", "drew": "drew", "m
 class KnowingMixin:
     map_batch = 8
     map_queue = 40
+    facts_tries = 4  # 12-16: concepts tried on Wikidata per map step, until one gives facts
 
     def _met(self, kind: str, title: str, text: str) -> None:
         """Something to put on the knowledge map in the next sleep."""
@@ -70,15 +71,29 @@ class KnowingMixin:
         return added
 
     def _check_facts(self, met: list[tuple[str, str]]) -> int:
-        """M34: one concept met today, looked up on Wikidata; its facts go onto the map. How many links."""
+        """M34: a concept met today, looked up on Wikidata; its facts go onto the map. How many links.
+
+        12-16: up to ``facts_tries`` concepts are tried, in turn, until one gives facts. Most of her concepts are
+        named in Traditional Chinese, and Wikidata has no Chinese label for many of them (後設研究, 完全彈性碰撞,
+        黨員直選 found nothing in zh, zh-tw or zh-hant), so trying only the first left 0 facts at six sleeps
+        running. Names with an English part in brackets go first, since those search best."""
         if not self._can("Web.Search"):
             return 0
-        checked = self.inner.setdefault("facts_checked", [])
-        fresh = [(n, t) for n, t in met if key_of(n) not in checked]
-        if not fresh:
-            return 0
-        name, title = fresh[0]
-        self.inner["facts_checked"] = (checked + [key_of(name)])[-300:]
+        fresh, seen = [], set()
+        for name, title in met:
+            key = key_of(name)
+            if key not in self.inner.setdefault("facts_checked", []) and key not in seen:
+                seen.add(key)
+                fresh.append((name, title))
+        fresh.sort(key=lambda pair: not re.search(r"\(([A-Za-z][^()]{1,60})\)", pair[0]))
+        for name, title in fresh[:self.facts_tries]:
+            links = self._facts_of(name, title)
+            if links:
+                return links
+        return 0
+
+    def _facts_of(self, name: str, title: str) -> int:
+        self.inner["facts_checked"] = (self.inner["facts_checked"] + [key_of(name)])[-300:]
         english = re.search(r"\(([A-Za-z][^()]{1,60})\)", name)
         query = english.group(1) if english else re.sub(r"\s*\(.*?\)", "", name)
         lang = "zh" if re.search(r"[\u4e00-\u9fff]", query) else "en"

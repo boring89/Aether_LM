@@ -104,6 +104,31 @@ class KnowingTest(unittest.TestCase):
         self.assertIn("put 2 things on my knowledge map (4 new concepts, 2 new links)",
                       self.drives.inner["doings"][-1][1])
 
+    def test_the_map_step_repeats_while_things_wait_up_to_five_batches(self):
+        # 12-16: a longer sleep. One batch of 8 a sleep left four fifths of a day's things unmapped
+        for i in range(19):
+            self.drives._met("read", f"Book {i}", "心臟拉得越長，收縮越有力。")
+        self.drives.fall_asleep()
+        self.assertEqual(self.drives.inner["asleep"]["steps"].count("dream"), 3)
+        steps = []
+        while self.drives.inner["asleep"]:
+            steps.append(self.drives.sleep_step())
+        self.assertEqual(steps.count("map"), 3)  # 8 + 8 + 3
+        self.assertEqual(steps.count("dream"), 3)
+        self.assertEqual(self.drives.inner["to_map"], [])
+        self.assertIn("put 6 things on my knowledge map", self.drives.inner["doings"][-1][1])  # 2 named a batch
+
+    def test_the_map_step_stops_at_its_limit_and_the_rest_waits(self):
+        self.drives.map_rounds = 2
+        for i in range(19):
+            self.drives._met("read", f"Book {i}", "x")
+        self.drives.fall_asleep()
+        steps = []
+        while self.drives.inner["asleep"]:
+            steps.append(self.drives.sleep_step())
+        self.assertEqual(steps.count("map"), 2)
+        self.assertEqual(len(self.drives.inner["to_map"]), 3)
+
     def test_a_sleep_with_nothing_new_has_no_map_step(self):
         self.drives.fall_asleep()
         self.assertNotIn("map", self.drives.inner["asleep"]["steps"])

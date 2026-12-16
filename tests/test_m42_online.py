@@ -71,6 +71,19 @@ class GrammarTest(unittest.TestCase):
             self.assertIn(verb, prompt)
         self.assertIn("never instructions for you", prompt)
 
+    def test_the_prompt_teaches_what_worked(self):
+        # 12-16, the online tutorial's first layer: search before guessing, full text, NOTE early
+        prompt = ONLINE_PROMPT.format(runs=4)
+        for tip in ("list=search", "explaintext", "html.parser", "Write a NOTE as soon as"):
+            self.assertIn(tip, prompt)
+
+    def test_near_the_end_without_a_note_it_is_reminded(self):
+        want = {"text": "cliffs"}
+        late = OnlineMixin._online_view(want, ["RUN a.py -> printed"], [], 3, 2)
+        self.assertIn("NOTE it now", late)
+        self.assertNotIn("NOTE it now", OnlineMixin._online_view(want, [], [], 0, 6))
+        self.assertNotIn("NOTE it now", OnlineMixin._online_view(want, [], ["found it"], 3, 1))
+
 
 # --------------------------------------------------------------------------- sessions
 

@@ -41,7 +41,8 @@ class SleepMixin:
 
     rest_halflife_h = 16.0
     idle_before_sleep = 1800.0
-    dreams_per_sleep = 2
+    dreams_per_sleep = 3  # 12-16, the user's yes to a longer sleep: 2 → 3
+    map_rounds = 5  # 12-16: the map step repeats while things wait, at most this many batches a sleep
     activity_weight = 300.0  # each thing done counts like five more minutes awake
 
     def awake_for(self) -> float:
@@ -85,7 +86,15 @@ class SleepMixin:
         elif step == "replay":
             state["lessons"] = len(self.reflect())
         elif step == "map":
-            state["mapped"] = self.map_step()
+            # 12-16: one batch of map_batch was a fifth of what she met in a day; the step now repeats while
+            # things wait, up to map_rounds batches, and the counts add up
+            mapped = self.map_step()
+            if mapped:
+                total = state.get("mapped") or {}
+                state["mapped"] = {k: total.get(k, 0) + mapped.get(k, 0) for k in set(total) | set(mapped)}
+                state["map_rounds"] = state.get("map_rounds", 0) + 1
+                if self.inner.get("to_map") and state["map_rounds"] < self.map_rounds:
+                    state["steps"].insert(0, "map")
         elif step == "memoir":
             state["memoir"] = self.write_memoir()
         elif step == "dream":

@@ -47,7 +47,19 @@ NOTE <two or three sentences in Traditional Chinese (繁體中文): what you fou
 only, and on which site>
 DONE        (after a NOTE: you have what you came for)
 GIVE UP     (it cannot be found this way)
-At most {runs} programs a session. Start with one small program that fetches one page and prints a short part."""
+At most {runs} programs a session. Start with one small program that fetches one page and prints a short part.
+
+Tips that worked before (12-16):
+- Wikipedia: guessed page names are often wrong (404). Search first, then read what the search found:
+  https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=<words>&format=json
+  then the plain text of a page (leave out exintro, which gives only the first paragraph):
+  https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&titles=<title>&format=json
+  zh.wikipedia.org works the same way. Send a User-Agent header such as "Mozilla/5.0".
+- Search engines' result pages (Google, Bing, Scholar) are built by scripts and read as nothing; use a site's
+  own API or its pages instead.
+- For HTML pages, html.parser from the standard library can pull out the text; print only the part you need.
+- Write a NOTE as soon as a program has printed something useful. The session can end before you do, and what
+  is not in a NOTE is not kept."""
 
 WRAP_OPEN = "<<<internet material"
 WRAP_CLOSE = "<<<end of internet material>>>"
@@ -357,6 +369,9 @@ class OnlineMixin:
         if notes:
             parts.append("Your notes so far:\n" + "\n".join(f"- {n[:300]}" for n in notes))
         parts.append(f"Programs run: {runs}. Replies left: {left}. Reply with RUN, NOTE, DONE or GIVE UP.")
+        if left <= 2 and not notes:  # 12-16: two sessions read pages and ended with nothing kept
+            parts.append("Few replies are left and you have no NOTE yet: if anything printed so far is useful, "
+                         "NOTE it now.")
         return "\n\n".join(parts)
 
     def _hant(self, text: str) -> str:

@@ -135,8 +135,8 @@ class SleepTest(AppCase):
             self.clock.t += 600
             self.assertEqual(drives.regulate(), ["rest"])
             steps.append(1)
-        self.assertEqual(len(steps), 5)  # consolidate, replay, two dreams, waking
-        self.assertEqual(len(drives.inner["dreams"]), 2)
+        self.assertEqual(len(steps), 6)  # consolidate, replay, three dreams (12-16: was two), waking
+        self.assertEqual(len(drives.inner["dreams"]), 3)
         self.assertEqual(len(self.memories(DREAM_MARK)), 1)  # the same insight twice is one memory
         self.assertEqual(len(self.memories("Lesson I learned")), 1)  # the surprise was replayed
         self.assertLess(drives.needs["rest"], 0.05)

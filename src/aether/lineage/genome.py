@@ -22,7 +22,7 @@ TRAITS: dict[str, tuple[float, float, float, bool]] = {
     "idle_before_reflecting": (600.0, 120.0, 7200.0, False),
     "idle_before_sleep": (1800.0, 600.0, 4 * 3600.0, False),
     "away_before_note": (8 * 3600.0, 2 * 3600.0, 48 * 3600.0, False),
-    "dreams_per_sleep": (2, 0, 5, True),
+    "dreams_per_sleep": (3, 0, 5, True),  # 12-16: the default 2 → 3, the user's yes to a longer sleep
     "lessons_per_goal": (3, 1, 8, True),
     "reading_every": (3600.0, 600.0, 4 * 3600.0, False),  # M27: how often it reads when alone (M30: hourly)
 }

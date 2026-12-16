@@ -45,7 +45,7 @@ class GenomeTest(unittest.TestCase):
                                 "rest_halflife_h": float("nan"), "risk": 0})
         self.assertEqual(set(cleaned), set(genome.TRAITS))
         self.assertEqual(cleaned["social_halflife_h"], 48.0)
-        self.assertEqual(cleaned["dreams_per_sleep"], 2)
+        self.assertEqual(cleaned["dreams_per_sleep"], 3)
         self.assertEqual(cleaned["rest_halflife_h"], 16.0)
         with tempfile.TemporaryDirectory() as tmp:
             genome.path(Path(tmp)).parent.mkdir(parents=True)
