@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from aether.app.application import Application
 from aether.components.lm.base import ModelReply
+from aether.drives.reading import search_words
 from aether.drives.reading import CHOOSE_PROMPT, GOAL_DONE_PROMPT, GOAL_PROMPT, KEYWORDS_PROMPT, READ_PROMPT
 from aether.library import Library, clean, parts
 from aether.library import build
@@ -157,7 +158,7 @@ class Reader:
     def chat(self, messages, tools=None):
         system = messages[0]["content"]
         if system == KEYWORDS_PROMPT:
-            return ModelReply("WORDS: whale")
+            return ModelReply(getattr(self, "words", "WORDS: whale"))
         if system == GOAL_PROMPT:
             self.goal_seen = messages[1]["content"]
             return ModelReply(self.goal_reply)
@@ -240,6 +241,24 @@ class ReadingTest(StoreCase):
             if len(self.drives.inner["readings"]) > count:
                 break
         self.assertEqual(self.drives.inner["readings"][-1]["why"], "wandering")
+
+    def test_each_concept_and_language_is_searched_and_the_lists_interleave(self):
+        # 12-16: four of six goals dropped for "the library had nothing" had their pages there, in Chinese or
+        # Korean, behind an English OR-query over several concepts
+        self.model.words = "WORDS: memory / 記憶; sleep / 睡眠"
+        self.model.pick = "NONE"
+        self.assertIsNone(self.drives._find("how memory and sleep go together"))
+        offered = self.model.choices[-1]
+        self.assertIn("記憶", offered)
+        self.assertIn("睡眠", offered)
+        self.assertEqual(self.drives._query, "memory sleep")  # the web gets the English words
+
+    def test_the_keyword_line_becomes_separate_searches(self):
+        self.assertEqual(search_words("neodymium magnet / 釹磁鐵; moulting / 換羽"),
+                         ["neodymium magnet", "釹磁鐵", "moulting", "換羽"])
+        self.assertEqual(search_words("Transformer, Self-Attention"), ["Transformer, Self-Attention"])  # old form
+        self.assertEqual(search_words("a / A; b；c／d"), ["a", "b", "c", "d"])
+        self.assertEqual(len(search_words("; ".join(f"w{i} / 詞{i}" for i in range(9)))), 6)
 
     def test_readings_grow_into_a_goal_that_is_read_towards_and_closed(self):
         drives, library = self.drives, self.app.library.library

@@ -31,7 +31,21 @@ from .goals import GOAL
 READ = "Drives.Read"
 
 KEYWORDS_PROMPT = """Give search words for looking this up in an encyclopedia. Write one line:
-WORDS: <one to three short keywords or names, in the language most likely to find it>"""
+WORDS: <one to three short concepts or names, separated by ";". Give each in English and in Chinese
+(繁體中文), joined by " / ", e.g.: neodymium magnet / 釹磁鐵; moulting / 換羽>
+Translate names exactly as written; do not swap in a different animal, person or thing."""
+
+def search_words(words: str, most: int = 6) -> list[str]:
+    """The keyword line as separate searches: concepts split on ";" (or "；"), each language form on "/";
+    at most ``most``, in order, without repeats. A line in the old form (commas) stays one search."""
+    out = []
+    for concept in re.split(r"[;；]", words):
+        for form in re.split(r"\s+/\s+|／", concept):
+            form = form.strip(" ,，。")
+            if form and form.lower() not in {o.lower() for o in out}:
+                out.append(form)
+    return out[:most] or [words.strip()]
+
 
 GOAL_PROMPT = """You are Aether. Below are notes and questions from what you have been reading lately, on your
 own. Is there something there you want to understand better, by reading on over the next hours? Choose ONE.
@@ -200,11 +214,27 @@ class ReadingMixin:
             words = re.search(r"WORDS:\s*(.+)", self._clean(reply.content))
         except Exception:  # noqa: BLE001
             return None
-        query = (words.group(1) if words else topic)[:80]
-        self._query = query  # M32: the web search reuses these words
+        query = (words.group(1) if words else topic)[:160]
+        queries = search_words(query)
+        # M32: the web search reuses these words; the English ones, which the web sites answer best
+        self._query = (" ".join(q for q in queries if not re.search(r"[\u3040-\u9fff\uac00-\ud7af]", q))
+                       or queries[0] if queries else query)[:80]
         read = {r["id"] for r in self.inner["readings"]}
-        found = self.request("Library.Search", {"query": query, "limit": 8}).wait(30)
-        hits = [h for h in (found.value or []) if h["id"] not in read] if found.ok else []
+        # 12-16: one search per concept and per language, interleaved. Measured on the six goals dropped for
+        # "the library had nothing": four had their pages in the library (釹磁鐵, 換羽, Coverture, the
+        # Transformer pages in zh and ko) and were missed, since one English OR-query over several concepts let
+        # a generic word fill all 8 places, and the zh pages were never asked for in Chinese
+        lists = []
+        for q in queries:
+            found = self.request("Library.Search", {"query": q, "limit": 8}).wait(30)
+            lists.append([h for h in (found.value or []) if h["id"] not in read] if found.ok else [])
+        hits, seen = [], set()
+        for rank in range(8):
+            for found in lists:
+                if rank < len(found) and found[rank]["id"] not in seen:
+                    seen.add(found[rank]["id"])
+                    hits.append(found[rank])
+        hits = hits[:8]
         if not hits:
             return None
         return self._choose(topic, hits)
