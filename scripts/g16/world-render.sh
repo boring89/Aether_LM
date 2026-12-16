@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 head -c 2000000 > "$tmp/frame.json"
 if ! VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/intel_icd.json __GLX_VENDOR_LIBRARY_NAME=mesa \
         timeout 60 nice -n 5 xvfb-run -a -s "-screen 0 ${size}x24" \
-        /srv/aether-world/godot/Godot_v4.8-stable_linux.x86_64 --path /srv/aether-world/spectator \
+        /srv/aether-world/godot/Godot_v4.8-stable_linux.x86_64 --path /srv/aether-world/render/spectator \
         --rendering-driver vulkan --resolution "$size" -- "--$kind-shot" "$tmp/frame.json" --out "$tmp/out.png" \
         > "$tmp/log" 2>&1; then
     tail -n 20 "$tmp/log" >&2

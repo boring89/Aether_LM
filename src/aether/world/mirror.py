@@ -32,7 +32,7 @@ MAX_PNG = 8 * 1024 * 1024
 G16_TARGET = os.environ.get("AETHER_WORLD_RENDER_SSH", "ych@192.168.0.249").strip()
 G16_SCRIPT = "/srv/aether-world/world-render.sh"
 G16_GODOT = "/srv/aether-world/godot/Godot_v4.8-stable_linux.x86_64"
-G16_SPECTATOR = "/srv/aether-world/spectator"
+G16_SPECTATOR = "/srv/aether-world/render/spectator"  # 12-16: a folder of its own; the running world keeps its world.json
 G16_ICD = "/usr/share/vulkan/icd.d/intel_icd.json"
 
 
