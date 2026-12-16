@@ -23,7 +23,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 SPECTATOR = ROOT / "godot" / "spectator"
 GODOT = Path(os.environ.get("AETHER_GODOT", str(Path.home() / "aether-world-godot/Godot.app/Contents/MacOS/Godot")))
-KINDS = ("mirror", "eyes")
+KINDS = ("mirror", "eyes")  # hers: what reaches her eyes
+MONITOR = "monitor"  # 12-16: the user's monitor, for the dashboard only; never painted for her
+DRAWN = KINDS + (MONITOR,)
+WORLD_JSON = ROOT / "godot" / "world" / "world.json"
 PLACES = ("mac", "g16")
 PNG = b"\x89PNG\r\n\x1a\n"
 MAX_PNG = 8 * 1024 * 1024
@@ -48,7 +51,17 @@ def frame(reply: dict) -> dict:
     return {"state": reply["state"], "time": reply["time"], "weather": reply["weather"], "agent": reply.get("agent")}
 
 
+def monitor_frame(reply: dict, definition: dict | None = None) -> dict:
+    """The user's monitor (12-16): the same state, drawn as a one-frame film through the monitor's fixed camera.
+    Her body stands where it is (no live ragdoll pose)."""
+    definition = definition or json.loads(WORLD_JSON.read_text())
+    return dict(frame(reply), camera=dict(definition["monitor"], id=None), pose=[])
+
+
 def mac_argv(kind: str, frame_path: Path, out: Path, size: tuple[int, int], godot: Path | None = None) -> list[str]:
+    if kind == MONITOR:  # a film of one frame; ``out`` is then a folder
+        return [str(godot or GODOT), "--path", str(SPECTATOR), "--resolution", f"{size[0]}x{size[1]}", "--",
+                "--film", str(frame_path), "--out", str(out)]
     return [str(godot or GODOT), "--path", str(SPECTATOR), "--resolution", f"{size[0]}x{size[1]}", "--",
             f"--{kind}-shot", str(frame_path), "--out", str(out)]
 
@@ -57,7 +70,7 @@ def g16_argv(kind: str, size: tuple[int, int], target: str = "", key: str = "", 
     """ssh to the G16 running the render script there: the frame on stdin, the PNG on stdout. The options follow
     the world's own ssh (bridge.ssh_argv): no config file, no forwarding, strict host keys, batch mode."""
     from .bridge import ssh_argv
-    if kind not in KINDS:
+    if kind not in DRAWN:
         raise ValueError(kind)
     argv = ssh_argv(target or G16_TARGET, G16_SCRIPT, key, known_hosts)
     argv[-1] = f"{G16_SCRIPT} {kind} {int(size[0])}x{int(size[1])}"  # fixed words and two numbers only
@@ -66,15 +79,16 @@ def g16_argv(kind: str, size: tuple[int, int], target: str = "", key: str = "", 
 
 def render(kind: str, reply: dict, out: Path, at: str | None = None, timeout: float = 90.0,
            size: tuple[int, int] = (768, 768), godot: Path | None = None) -> Path:
-    """Draw her picture (``mirror`` or ``eyes``) into ``out`` (PNG). Raises ``RuntimeError`` when none came."""
-    if kind not in KINDS:
+    """Draw her picture (``mirror`` or ``eyes``), or the user's ``monitor``, into ``out`` (PNG). Raises
+    ``RuntimeError`` when none came."""
+    if kind not in DRAWN:
         raise ValueError(kind)
     at = at or where()
     out = Path(out).resolve()  # Godot runs in the spectator's folder
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         out.unlink()
-    data = (json.dumps(frame(reply)) + "\n").encode("utf-8")
+    data = (json.dumps(monitor_frame(reply) if kind == MONITOR else frame(reply)) + "\n").encode("utf-8")
     if at == "g16":
         from . import WORLD_SSH_KEY, WORLD_SSH_KNOWN_HOSTS
         key = os.environ.get("AETHER_WORLD_RENDER_SSH_KEY", WORLD_SSH_KEY)
@@ -89,7 +103,13 @@ def render(kind: str, reply: dict, out: Path, at: str | None = None, timeout: fl
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "frame.json"
         path.write_bytes(data)
-        run = subprocess.run(mac_argv(kind, path, out, size, godot), capture_output=True, text=True, timeout=timeout)
+        target = Path(tmp) / "film" if kind == MONITOR else out
+        if kind == MONITOR:
+            target.mkdir()
+        run = subprocess.run(mac_argv(kind, path, target, size, godot), capture_output=True, text=True,
+                             timeout=timeout)
+        if kind == MONITOR and (target / "frame-00000.png").exists():
+            (target / "frame-00000.png").replace(out)
     if not out.exists():
         raise RuntimeError(f"no picture from the spectator (exit {run.returncode}): {run.stderr[-400:]}")
     return out

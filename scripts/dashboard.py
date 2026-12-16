@@ -6,7 +6,12 @@
 It reads Aether's state files (drives.json, garden.json, the life log, the image catalogue, its drawings) and
 asks the daemon for its status, as ``scripts/aether top`` does (``top.collect``): it never writes anything or
 changes Aether. It listens on 127.0.0.1 only. The page asks for new state every few seconds. Tabs: what it
-sees, its state (the CLI's overview), chess, programs, the text adventure.
+sees, its state (the CLI's overview), chess, programs, the text adventure, and (12-16) the world's monitor.
+
+The monitor tab looks at the 3D world as a spectator (read-only, through the world's own key) and has the
+user's fixed camera drawn on the G16's Arc iGPU (``mirror.render("monitor", ...)``, through the render-only key).
+It is the user's view: nothing of it goes to Aether. Drawn at most every ``MONITOR_EVERY`` seconds, and only
+while the tab is open.
 """
 
 from __future__ import annotations
@@ -46,6 +51,101 @@ KINDS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".m4a
          ".abc": "text/plain; charset=utf-8"}
 
 _last: dict[Path, object] = {}
+
+# 12-16: the world's monitor (the user's camera), read as a spectator and drawn on the G16
+import os  # noqa: E402
+import threading  # noqa: E402
+
+WORLD_ADDR = os.environ.get("AETHER_WORLD_ADDR", "ssh:aetherworld@192.168.0.249")
+WORLD_KEY = os.environ.get("AETHER_WORLD_SSH_KEY", str(Path.home() / ".ssh/aether-world"))
+WORLD_HOSTS = os.environ.get("AETHER_WORLD_SSH_KNOWN_HOSTS", str(Path.home() / ".ssh/aether-world.known_hosts"))
+RENDER_AT = os.environ.get("AETHER_WORLD_RENDER_AT", "g16")
+RENDER_KEY = os.environ.get("AETHER_WORLD_RENDER_SSH_KEY", str(Path.home() / ".ssh/aether-render"))
+MONITOR_EVERY = 20.0  # seconds between pictures (one takes about 1-5 s on the Arc)
+STATE_EVERY = 5.0
+
+
+class Monitor:
+    """The world as the monitor sees it: the latest state (every few seconds) and the latest picture."""
+
+    def __init__(self, fetch=None, paint=None, clock=time.time):
+        self.fetch = fetch or self._fetch
+        self.paint = paint or self._paint
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.reply: dict | None = None
+        self.reply_at = 0.0
+        self.error = ""
+        self.png = b""
+        self.png_at = 0.0
+        self.painting = threading.Lock()
+
+    @staticmethod
+    def _fetch() -> dict:
+        from aether.world.bridge import WorldBridge, connect
+        transport = connect(WORLD_ADDR, WORLD_KEY, WORLD_HOSTS)
+        try:
+            bridge = WorldBridge(transport, name="dashboard")
+            bridge.hello(role="spectator")  # read-only: a spectator cannot act
+            return bridge._call("state")
+        finally:
+            transport.close()
+
+    @staticmethod
+    def _paint(reply: dict) -> bytes:
+        import tempfile
+        from aether.world import mirror
+        os.environ.setdefault("AETHER_WORLD_RENDER_SSH_KEY", RENDER_KEY)
+        os.environ.setdefault("AETHER_WORLD_RENDER_SSH_KNOWN_HOSTS", WORLD_HOSTS)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = mirror.render(mirror.MONITOR, reply, Path(tmp) / "monitor.png", at=RENDER_AT, size=(960, 600))
+            return out.read_bytes()
+
+    def state(self) -> dict | None:
+        with self.lock:
+            if self.clock() - self.reply_at >= STATE_EVERY:
+                self.reply_at = self.clock()
+                try:
+                    self.reply, self.error = self.fetch(), ""
+                except Exception as exc:  # noqa: BLE001 - the world away is a state, not a crash
+                    self.error = str(exc)[:200] or type(exc).__name__
+            return self.reply
+
+    def picture(self) -> bytes:
+        if self.clock() - self.png_at >= MONITOR_EVERY and self.painting.acquire(blocking=False):
+            try:
+                reply = self.state()
+                if reply is not None:
+                    self.png_at = self.clock()
+                    try:
+                        self.png = self.paint(reply)
+                    except Exception as exc:  # noqa: BLE001
+                        self.error = f"no picture: {str(exc)[:200]}"
+            finally:
+                self.painting.release()
+        return self.png
+
+    def summary(self) -> dict:
+        reply = self.state()
+        out = {"error": self.error, "picture_at": self.png_at or None, "every": MONITOR_EVERY}
+        if reply is None:
+            return out
+        body = reply["state"].get("body") or {}
+        objects = reply["state"].get("objects") or {}
+        holding = body.get("holding")
+        look = reply["state"].get("look") or {}
+        out.update({
+            "time": reply.get("time"), "weather": reply.get("weather"), "in": reply.get("agent") is not None,
+            "at": body.get("at"), "facing": body.get("facing"),
+            "walking": (body.get("walk") or {}).get("name"),
+            "holding": objects.get(holding, {}).get("name") if holding else None,
+            "name": look.get("name"), "pronouns": look.get("pronouns"),
+            "look": {k: v for k, v in (look.get("parts") or {}).items() if v},
+        })
+        return out
+
+
+MONITOR = Monitor()
 
 
 def read_json(path: Path):
@@ -417,11 +517,17 @@ PAGE = r"""<!DOCTYPE html>
   #graph line { stroke: #3a434c; } #graph circle { cursor: pointer; }
   #memoir-text h2 { color: var(--accent); font-size: 16px; margin: 18px 0 6px; }
   .talk p { margin:6px 0; } .talk b { color:var(--dim); font-weight:500; margin-right:6px; }
-  @media (max-width: 900px) { main, .wide { grid-template-columns: 1fr; } }
+  #tab-world { grid-template-columns: 3fr 1fr; }
+  @media (max-width: 900px) { main, .wide, #tab-world { grid-template-columns: 1fr; } }
 </style></head>
 <body>
 <header><h1>Aether</h1><span class="mood" id="mood"></span><span class="doing" id="doing"></span></header>
-<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a><a href="#hear">聽</a><a href="#watch">影片</a><a href="#lab">實驗</a><a href="#map">知識地圖</a><a href="#memoir">自傳</a></nav>
+<nav id="tabs"><a href="#see">看見</a><a href="#state">狀態</a><a href="#chess">西洋棋</a><a href="#programs">程式</a><a href="#story">文字冒險</a><a href="#hear">聽</a><a href="#watch">影片</a><a href="#lab">實驗</a><a href="#map">知識地圖</a><a href="#memoir">自傳</a><a href="#world">世界監視器</a></nav>
+<main class="tab wide" id="tab-world">
+  <section class="card"><h2>監視器（只有你看得到）</h2><div id="world-pic" class="empty">畫面還沒來（第一張要幾秒）。</div>
+    <div id="world-when" class="credit"></div></section>
+  <div class="side"><section class="card"><h2>世界</h2><div id="world-info" class="empty">讀取中…</div></section></div>
+</main>
 <main class="tab" id="tab-see">
   <section class="card" id="seeing"><h2>正在看</h2><div class="empty">還沒看過圖。</div></section>
   <div class="side">
@@ -716,6 +822,34 @@ function renderMap(k) {
 }
 window.addEventListener("hashchange", () => { mapKey = ""; tick(); });
 
+const ZH_PHASE = {"night":"夜","dawn":"黎明","day":"白天","dusk":"黃昏"};
+const ZH_WEATHER = {"clear":"晴","cloudy":"多雲","rain":"雨","windy":"有風","fog":"霧","snow":"雪","storm":"暴風雨"};
+let worldPicAt = 0;
+async function worldTick() {
+  if (!document.getElementById("tab-world").classList.contains("on") || document.hidden) return;
+  let w; try { w = await (await fetch("/api/world", {cache: "no-store"})).json(); } catch (e) { return; }
+  const t = w.time, wx = w.weather;
+  const lines = [];
+  if (t) lines.push(`第 ${t.day} 天 ${t.clock}（${ZH_PHASE[t.phase] || t.phase}），${wx ? (ZH_WEATHER[wx.kind] || wx.kind) + " " + wx.temp_c + " °C" : ""}`);
+  if (t) lines.push(w.in ? "<b>Aether 在世界裡</b>" + (w.walking ? `，正走向 ${esc(w.walking)}` : "") + (w.holding ? `，拿著 ${esc(w.holding)}` : "")
+                         : "Aether 不在世界裡（身體留在原地）");
+  if (w.at) lines.push(`位置 (${w.at.map(v => (+v).toFixed(1)).join(", ")})，面向 ${esc(w.facing || "-")}`);
+  if (t) lines.push(`名字：${esc(w.name || "（還沒選）")}；代稱：${esc(w.pronouns || "（還沒選）")}`);
+  const look = Object.entries(w.look || {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`);
+  if (t) lines.push(`外表：${look.length ? look.join("，") : "（還沒選）"}`);
+  if (w.error) lines.push(`<span class="dim">${esc(w.error)}</span>`);
+  $("world-info").innerHTML = lines.map(l => `<p>${l}</p>`).join("") || "世界沒有回應。";
+  $("world-info").classList.remove("empty");
+  if (w.picture_at !== worldPicAt || !w.picture_at || Date.now() / 1000 - w.picture_at >= w.every) {
+    const img = new Image();
+    img.onload = () => { $("world-pic").innerHTML = ""; $("world-pic").classList.remove("empty"); img.style.maxWidth = "100%"; img.style.borderRadius = "6px"; $("world-pic").appendChild(img); };
+    img.src = "/world/monitor.png?" + Date.now();
+    worldPicAt = w.picture_at;
+  }
+  if (w.picture_at) $("world-when").textContent = `畫面時間 ${new Date(w.picture_at * 1000).toLocaleTimeString()}，每 ${w.every} 秒更新一次，在 G16 的 Arc 上畫`;
+}
+setInterval(worldTick, 5000); window.addEventListener("hashchange", worldTick); worldTick();
+
 async function tick() {
   try { render(await (await fetch("/api/state", {cache: "no-store"})).json()); } catch (e) {}
 }
@@ -766,6 +900,11 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/":
             return self.send(200, PAGE.encode(), "text/html; charset=utf-8")
+        if path == "/api/world":  # 12-16: the world's monitor
+            return self.send(200, json.dumps(MONITOR.summary(), ensure_ascii=False).encode(), "application/json")
+        if path == "/world/monitor.png":
+            png = MONITOR.picture()
+            return self.send(200, png, "image/png") if png else self.send(503, b"no picture yet", "text/plain")
         if path == "/api/state":
             return self.send(200, json.dumps(state(), ensure_ascii=False).encode(), "application/json")
         if path.startswith("/image/") and path[7:].isdigit():
