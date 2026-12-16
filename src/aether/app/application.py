@@ -410,6 +410,7 @@ class Application:
         video: bool | None = None,
         craft: bool | None = None,
         world=None,
+        world_mirror: bool | None = None,
         online: bool | None = None,
     ):
         """``data_dir``: where memory and tasks are stored; None uses the settings, ":memory:" keeps nothing.
@@ -621,9 +622,12 @@ class Application:
             from aether import world as world_settings
             from aether.world.bridge import connect as world_connect
             from aether.world.component import WorldComponent
+            if world_mirror is None:  # M52: her mirror's picture to her eyes, off unless AETHER_WORLD_MIRROR_SIGHT=1
+                world_mirror = world_settings.WORLD_MIRROR_SIGHT
             self.world = WorldComponent(world if callable(world) else (lambda: world_connect(
                 world_settings.WORLD_ADDR, world_settings.WORLD_SSH_KEY, world_settings.WORLD_SSH_KNOWN_HOSTS,
-                world_settings.WORLD_SSH_COMMAND)))
+                world_settings.WORLD_SSH_COMMAND)),
+                drawings=self.sight.drawings if world_mirror and self.sight is not None else None)
             components.append(self.world)
 
         self.knowledge = None

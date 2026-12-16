@@ -35,6 +35,9 @@ How it was when you left: {end}
 Write two or three sentences in Traditional Chinese, in the first person, about the visit: where you went, what you saw or moved, what the time and weather were like. Say only what the list above reports."""
 
 
+MIRROR_QUESTION = "This is you, in a mirror. Say what you see: hair, eyes, clothes. Two sentences."
+
+
 class WorldMixin:
     world_every = 4 * 3600.0
     world_retry_after = 1800.0
@@ -112,6 +115,12 @@ class WorldMixin:
             else:
                 feedback = ""
                 text = acted["result"]["text"]
+                if action["action"] == "mirror":  # M52: once per look in the mirror, never per change
+                    feedback = text  # the mirror's words, which the observation does not repeat
+                    seen = self._mirror_seen()
+                    if seen:
+                        feedback += f"\nWhat your eyes see in the mirror: {seen}"
+                        text += f"; your eyes: {seen}"
                 if not acted["result"].get("done"):  # walking: let the world move the body
                     for _ in range(self.world_walk_waits):
                         waited = self._value("World.Wait", {"seconds": self.world_walk_wait},
@@ -128,6 +137,17 @@ class WorldMixin:
         if not steps:
             return None
         return self._world_end(state, steps, observation, left=left)
+
+    def _mirror_seen(self) -> str:
+        """M52 (the user's choice, 12-16): the mirror's picture, drawn on the Mac, given to her eyes as it is;
+        their words go to her unfiltered. Nothing when the flag is off, Sight is off, or no picture came."""
+        if not (self._can("World.Mirror") and self._can("Sight.See")):
+            return ""
+        drawn = self._value("World.Mirror", None, 90)
+        if not drawn:
+            return ""
+        seen = self._value("Sight.See", {"drawing": drawn["drawing"], "question": MIRROR_QUESTION}, 120)
+        return str((seen or {}).get("glance") or "").strip()[:600]
 
     def _world_end(self, state: dict, steps: list[str], observation: dict, left: bool = False,
                    cut: bool = False) -> dict | None:

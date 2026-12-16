@@ -321,6 +321,96 @@ class FirstVisitTest(unittest.TestCase):
             self.assertNotIn("look_set", shown)
 
 
+class MirrorSightTest(unittest.TestCase):
+    """The mirror's picture to her eyes (AETHER_WORLD_MIRROR_SIGHT), with the world, the renderer and the eyes
+    faked: one picture per look in the mirror, never per change, and the eyes' words to her as they are."""
+
+    def make(self, wishes, mirror=True, sight=True):
+        from aether.app.application import Application
+        from aether.security.budget import Budgets
+        from test_m28 import FakeEyes, FakeVision
+        from test_m45_visit import Clock as VisitClock
+        self.tmp = Path(tempfile.mkdtemp(prefix="m52-sight-"))
+        (self.tmp / "ws").mkdir()
+        self.clock = VisitClock()
+        self.fake = FakeWorld(clock=self.clock, sleep=self.clock.sleep)
+        self.model = Namer(wishes)
+        self.app = Application(self.model, workspace=self.tmp / "ws", data_dir=self.tmp / "data", body=None,
+                               vectors=False, budgets=Budgets(()), perception=False, library=False,
+                               world=self.fake.session, world_mirror=mirror, sight=sight)
+        self.painted = []
+
+        def painter(reply, out):
+            self.painted.append(reply["state"]["look"]["parts"]["hair"])
+            Path(out).write_bytes(b"\x89PNG fake")
+            return Path(out)
+
+        self.app.world.painter = painter
+        if sight:
+            self.eyes = FakeEyes()
+            self.eyes.describe = lambda image, question: (self.eyes.asked.append((Path(image).name, question))
+                                                          or "A figure with short silver hair and a navy hoodie.")
+            self.app.sight.vision, self.app.sight.eyes = FakeVision(), self.eyes
+        self.drives = self.app.drives
+        self.drives.rng = random.Random(1)
+        self.app.start()
+
+    def tearDown(self):
+        self.app.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_one_picture_per_look_in_the_mirror_and_her_eyes_words_as_they_are(self):
+        self.make(["look in the mirror", "change your hair style", "hair style: short", "change your hair colour",
+                   "hair colour: silver", "look in the mirror again", "step away"])
+        result = self.drives.visit_world()
+        self.assertEqual(result["steps"], 8)
+        self.assertEqual(self.painted, [None, "short"])          # two looks, two pictures; none for the changes
+        self.assertEqual(len(self.eyes.asked), 2)
+        self.assertIn("This is you, in a mirror", self.eyes.asked[0][1])
+        drawn = sorted(p.name for p in self.app.sight.drawings.glob("*-mirror-*.png"))
+        self.assertEqual(len(drawn), 2)
+        # what her eyes said reaches her next turn, unfiltered (the user's choice, 12-16)
+        self.assertIn("What your eyes see in the mirror: A figure with short silver hair and a navy hoodie.",
+                      self.model.seen[1])
+        self.assertNotIn("What your eyes see", self.model.seen[2])  # a change brings no picture
+        self.assertIn("In the mirror you see yourself: a white figure", self.model.seen[1])  # the mirror's words too
+
+    def test_off_by_default_and_without_sight(self):
+        from aether import world as world_settings
+        self.assertFalse(world_settings.WORLD_MIRROR_SIGHT)
+        self.make(["look in the mirror", "step away"], mirror=False)
+        self.assertFalse(self.drives._can("World.Mirror"))
+        self.drives.visit_world()
+        self.assertEqual(self.painted, [])
+        self.assertEqual(self.eyes.asked, [])
+        self.app.stop()
+        self.make(["look in the mirror", "step away"], mirror=True, sight=False)
+        self.assertFalse(self.drives._can("World.Mirror"))
+        self.drives.visit_world()
+        self.assertEqual(self.painted, [])
+
+    def test_no_picture_is_no_harm(self):
+        self.make(["look in the mirror", "step away"])
+
+        def broken(reply, out):
+            raise RuntimeError("no picture from the spectator")
+
+        self.app.world.painter = broken
+        result = self.drives.visit_world()
+        self.assertEqual(result["steps"], 3)
+        self.assertEqual(self.eyes.asked, [])
+        self.assertIn("In the mirror you see yourself", self.model.seen[1] if len(self.model.seen) > 1 else "")
+
+    def test_only_inside_the_world_and_never_a_path(self):
+        self.make([])
+        self.assertEqual(self.drives.request("World.Mirror", {}).wait(10).code, "NOT_IN_WORLD")
+        self.drives.request("World.Enter", {}).wait(10)
+        got = self.drives.request("World.Mirror", {}).wait(10)
+        self.assertTrue(got.ok)
+        self.assertEqual(Path(got.value["drawing"]).name, got.value["drawing"])
+        self.assertTrue((self.app.sight.drawings / got.value["drawing"]).exists())
+
+
 @unittest.skipUnless(GODOT.exists(), "no Godot on this machine")
 class GodotParityTest(unittest.TestCase):
     """The same mirror visit against the GDScript rules (Godot headless, the straight-line body) and the Python

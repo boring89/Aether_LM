@@ -9,6 +9,9 @@ failure of the request.
 
 from __future__ import annotations
 
+import itertools
+import time
+from pathlib import Path
 from typing import Callable
 
 from ..core import AbstractComponent, Result, Schema
@@ -24,10 +27,18 @@ class WorldComponent(AbstractComponent):
     name = "World"
     hang_timeout = None  # a wait in the world is up to a minute
 
-    def __init__(self, connect: Callable[[], object], name: str = "aether"):
-        """``connect()`` gives a fresh transport (``bridge.connect`` on the configured address, or a fake)."""
+    def __init__(self, connect: Callable[[], object], name: str = "aether", drawings: Path | None = None,
+                 painter: Callable | None = None):
+        """``connect()`` gives a fresh transport (``bridge.connect`` on the configured address, or a fake).
+        ``drawings`` (M52): Sight's drawings folder; given, ``World.Mirror`` draws the mirror's picture of her
+        into it with ``painter(state_reply, path)`` (``mirror.picture``: Godot on this machine)."""
         super().__init__()
         self.connect = connect
+        self.drawings = Path(drawings) if drawings else None
+        if painter is None:
+            from .mirror import picture as painter
+        self.painter = painter
+        self._mirrors = itertools.count(1)
         self.visitor = name
         self.bridge: WorldBridge | None = None
         self.visits = 0
@@ -43,6 +54,9 @@ class WorldComponent(AbstractComponent):
         dmz.capability("World.Wait", Schema.struct(seconds=Schema(float, optional=True, minimum=0, maximum=MAX_WAIT)),
                        "Let time pass in the world, until the body is idle or the seconds are up", Risk.LOW)
         dmz.capability("World.Leave", None, "Leave the world (it goes on)", Risk.LOW)
+        if self.drawings is not None:
+            dmz.capability("World.Mirror", None, "Draw what the mirror shows her now, as one of her drawings "
+                                                 "(for Sight.See)", Risk.LOW)
         dmz.capability("World.Status", None, "Whether Aether is in the world", Risk.LOW)
 
     def on_stop(self):
@@ -83,6 +97,14 @@ class WorldComponent(AbstractComponent):
                 return self.reject(NOT_IN, "enter the world first")
             if name == "World.Observe":
                 return self._done({"observation": self.bridge.observe()})
+            if name == "World.Mirror" and self.drawings is not None:
+                self.drawings.mkdir(parents=True, exist_ok=True)
+                out = self.drawings / f"{time.strftime('%Y%m%d-%H%M%S')}-mirror-{next(self._mirrors)}.png"
+                try:
+                    self.painter(self.bridge.state(), out)
+                except (RuntimeError, OSError, ValueError) as exc:  # no Godot, no screen, a timeout
+                    return self.reject("NO_PICTURE", str(exc)[:200])
+                return self._done({"drawing": out.name})
             if name == "World.Wait":
                 seconds = params.get("seconds")
                 return self._done(self.bridge.wait(5.0 if seconds is None else float(seconds)))

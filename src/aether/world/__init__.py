@@ -27,3 +27,6 @@ WORLD_SSH_KEY = os.environ.get("AETHER_WORLD_SSH_KEY", "").strip()
 WORLD_SSH_KNOWN_HOSTS = os.environ.get("AETHER_WORLD_SSH_KNOWN_HOSTS", "").strip()
 # What ssh asks the far end to run; with a forced-command key the far end ignores it.
 WORLD_SSH_COMMAND = os.environ.get("AETHER_WORLD_SSH_COMMAND", "aether-world-relay").strip()
+# M52: when she looks in the mirror, draw what it shows (Godot on this Mac, ~2 s, a window) and give the picture
+# to her eyes (Sight.See). Off by default; needs AETHER_WORLD=1 and Sight (AETHER_SIGHT=1) as well.
+WORLD_MIRROR_SIGHT = os.environ.get("AETHER_WORLD_MIRROR_SIGHT", "0").strip().lower() in ("1", "true", "yes")
