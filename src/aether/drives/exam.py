@@ -5,25 +5,18 @@ day the questions are exactly the same. Aether answers them the way it plays (``
 reason, write a program, or use a program it kept, but the exam adds nothing it keeps, so it measures and does
 not teach. Each kind's mark is kept, with how it was answered, in ``inner["exams"]``; the life log gets one
 ``examined`` entry a day. It sits a few questions at a time, so other drives are not held up for long.
+
+M43 S1 (12-16): with Guard there (``Guard.Paper``), the key and the marks are Guard's. The drives get the
+questions without answers, ask ``Guard.Check`` whether an answer is right, and ``Guard.Mark`` keeps the mark in
+Guard's own folder; the drives keep only a copy, to tell her. Without Guard (tests), the old way.
 """
 
 from __future__ import annotations
 
-import random
 import time
 
 from . import puzzles
-
-PAPER_LEVELS = (2, 3, 4)
-
-
-def paper() -> list[puzzles.Puzzle]:
-    """The fixed questions, in order (the same on every call)."""
-    items = []
-    for k, kind in enumerate(sorted(puzzles.MAKERS)):
-        for level in PAPER_LEVELS:
-            items.append(puzzles.make(random.Random(36000 + 10 * k + level), kind, level))
-    return items
+from ..guard.exam import PAPER_LEVELS, paper  # noqa: F401 - the paper is Guard's (M43 S1)
 
 
 class ExamMixin:
@@ -40,9 +33,27 @@ class ExamMixin:
             return self.clock() - float(self.inner.get("awake_since") or 0.0) >= self.exam_first_after
         return self.clock() - self.inner["last_action"]["exam"] >= self.exam_every
 
+    def _guarded_paper(self) -> list | None:
+        """Guard's questions as puzzles whose check asks Guard (no answer on this side); None without Guard."""
+        if not self._can("Guard.Paper"):
+            return None
+        got = self.request("Guard.Paper", {}).wait(15)
+        if not (got.ok and isinstance(got.value, list)):
+            return None
+
+        def checker(n):
+            def check(given: str) -> bool:
+                said = self.request("Guard.Check", {"n": n, "given": str(given)[:400]}).wait(15)
+                return bool(said.ok and isinstance(said.value, dict) and said.value.get("right"))
+            return check
+
+        return [puzzles.Puzzle(q["kind"], int(q["level"]), q["question"], "", checker(int(q["n"])))
+                for q in got.value]
+
     def sit_exam(self) -> dict | None:
         """A few more questions of today's paper; the mark when it is finished (None until then)."""
-        questions = paper()
+        guarded = self._guarded_paper()
+        questions = guarded if guarded is not None else paper()
         sitting = self.inner.get("exam_sitting") or {"started": self.clock(), "answers": []}
         self.inner["exam_sitting"] = sitting
         for puzzle in questions[len(sitting["answers"]):len(sitting["answers"]) + self.exam_batch]:
@@ -56,18 +67,24 @@ class ExamMixin:
                                        "how": how})
         if len(sitting["answers"]) < len(questions):
             return None
+        if guarded is not None:
+            got = self.request("Guard.Mark", {"how": {str(i): a["how"] for i, a in enumerate(sitting["answers"])}}
+                               ).wait(15)
+            if got.ok and isinstance(got.value, dict):
+                return self._mark_exam(sitting, got.value)
         return self._mark_exam(sitting)
 
-    def _mark_exam(self, sitting: dict) -> dict:
+    def _mark_exam(self, sitting: dict, guarded: dict | None = None) -> dict:
         answers = sitting["answers"]
         by_kind: dict[str, str] = {}
         for kind in sorted({a["kind"] for a in answers}):
             mine = [a for a in answers if a["kind"] == kind]
             by_kind[kind] = f"{sum(a['right'] for a in mine)}/{len(mine)}"
         right = sum(a["right"] for a in answers)
-        mark = {"time": sitting["started"], "day": time.strftime("%Y-%m-%d", time.localtime(sitting["started"])),
-                "score": f"{right}/{len(answers)}", "right": right, "of": len(answers), "by_kind": by_kind,
-                "how": {h: sum(a["how"] == h for a in answers) for h in ("reasoning", "program", "kept")}}
+        mark = guarded or {
+            "time": sitting["started"], "day": time.strftime("%Y-%m-%d", time.localtime(sitting["started"])),
+            "score": f"{right}/{len(answers)}", "right": right, "of": len(answers), "by_kind": by_kind,
+            "how": {h: sum(a["how"] == h for a in answers) for h in ("reasoning", "program", "kept")}}
         self.inner["exams"] = (self.inner.get("exams") or [])[-89:] + [mark]
         self.inner["exam_sitting"] = None
         self.inner["last_action"]["exam"] = self.clock()

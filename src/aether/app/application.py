@@ -221,6 +221,12 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "VM.Story")  # M30: text adventures
         .allow("Drives", Operation.EXEC, "VM.Chess")  # M30: chess against Stockfish
         .allow("Drives", Operation.EXEC, "VM.Desktop")  # M39 (12-13): using the workshop's desktop
+        # M43 S1: the daily exam through Guard: questions, checks, the mark; the key and kept marks stay Guard's
+        .allow("Drives", Operation.EXEC, "Guard.Paper")
+        .allow("Drives", Operation.EXEC, "Guard.Check")
+        .allow("Drives", Operation.EXEC, "Guard.Mark")
+        .allow("Drives", Operation.EXEC, "Guard.Scores")
+        .allow("User", Operation.EXEC, "Guard.Scores")
         .allow("Drives", Operation.EXEC, "World.*")  # M45: the 3D world (exists only with AETHER_WORLD=1)
         .allow("User", Operation.EXEC, "World.*")
         # M42 (docs/m42.md §5): the online VM (exists only with AETHER_VM_NET=1). Its own runs for the drives,
@@ -405,6 +411,7 @@ class Application:
         workshop: bool = False,
         sight: bool | None = None,
         knowledge: bool | None = None,
+        guard: bool | None = None,
         hearing: bool | None = None,
         web: bool | None = None,
         video: bool | None = None,
@@ -638,6 +645,15 @@ class Application:
             base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
             self.knowledge = KnowledgeComponent(base / "mind" / "knowledge.db")
             components.append(self.knowledge)
+
+        self.guard = None
+        if guard is None:  # M43 S1: the exam's key and marks, out of her reach (on unless AETHER_GUARD=0)
+            guard = settings.GUARD and data_dir != ":memory:"
+        if guard:
+            from aether.guard import GuardComponent
+            base = Path(data_dir) if data_dir not in (None, ":memory:") else settings.DATA_DIR
+            self.guard = GuardComponent(base / "guard")
+            components.append(self.guard)
 
         self.toolbox = None
         if craft is None:  # 12-09: off unless AETHER_CRAFT=1
