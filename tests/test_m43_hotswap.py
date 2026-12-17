@@ -39,6 +39,31 @@ def repo_with(tmp: Path, files: dict[str, str]) -> tuple[Path, str, str]:
     return root, base, commit
 
 
+
+class ReloadOrderTest(unittest.TestCase):
+    def test_a_module_binds_the_new_code_of_what_it_imports(self):
+        import importlib, sys, tempfile, time
+        from pathlib import Path
+        root = Path(tempfile.mkdtemp())
+        pkg = root / "swappkg"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("from .user import use\nfrom .helper import f\n")
+        (pkg / "helper.py").write_text("def f():\n    return 'old'\n")
+        (pkg / "user.py").write_text("from .helper import f\n\ndef use():\n    return f()\n")
+        sys.path.insert(0, str(root))
+        try:
+            importlib.import_module("swappkg")
+            self.assertEqual(sys.modules["swappkg.user"].use(), "old")
+            time.sleep(1.1)  # a new mtime, so the cached bytecode is not reused
+            (pkg / "helper.py").write_text("def f(kind='goal'):\n    return 'new'\n")
+            reload_package("swappkg")
+            self.assertEqual(sys.modules["swappkg.user"].use(), "new")
+            self.assertIs(sys.modules["swappkg.user"].f, sys.modules["swappkg.helper"].f)
+        finally:
+            sys.path.remove(str(root))
+            for name in [n for n in sys.modules if n == "swappkg" or n.startswith("swappkg.")]:
+                del sys.modules[name]
+
 class SwapTest(AppCase):
     def test_spine_is_swapped_keeps_its_plans_and_answers(self):
         old = self.app.spine

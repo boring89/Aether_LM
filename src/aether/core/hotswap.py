@@ -53,9 +53,12 @@ def package_of(module_name: str) -> str:
 
 
 def reload_package(package: str) -> list[str]:
+    # sys.modules keeps a module at the place where its import *finished*, so a module comes after what it
+    # imports: reloading in that order lets each one bind its dependencies' new code. (12-17: the reversed order
+    # reloaded spine.component before spine.planner, and the new component kept calling the old plan().)
     names = [n for n in list(sys.modules) if (n == package or n.startswith(package + ".")) and sys.modules[n]]
     subs = [n for n in names if n != package]
-    order = list(reversed(subs)) + ([package] if package in names else [])
+    order = subs + ([package] if package in names else [])
     for name in order:
         importlib.reload(sys.modules[name])
     return order
