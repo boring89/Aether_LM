@@ -20,6 +20,11 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(steps, ["search", "read", "claim", "check"])
         self.assertEqual(plan("knowledge")["steps"][-1]["capability"], "Guard.Ground")
 
+    def test_a_reading_goal_is_planned_as_reading(self):
+        steps = [s["action"] for s in plan("knowledge", kind="reading")["steps"]]
+        self.assertEqual(steps, ["search", "read", "claim", "check"])
+        self.assertTrue(plan("knowledge", available={"Memory.Search", "Guard.Ground"}, kind="reading")["stuck"])
+
     def test_a_habit_of_her_own_needs_a_self_change(self):
         self.assertEqual([s["action"] for s in plan("self")["steps"]], ["recall", "propose"])
         stuck = plan("self", available={"Memory.Search", "Tasks.Propose", "Guard.Ground"})

@@ -61,7 +61,7 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
             if name == "Spine.Plan":
                 needs = params.get("needs") or "knowledge"
                 available = set(params["available"]) if params.get("available") is not None else None
-                laid = plan(needs if needs in NEEDS else needs, available=available)
+                laid = plan(needs, available=available, kind=params.get("kind") or "goal")
                 self.seq += 1
                 plan_id = f"p{self.seq}"
                 self.plans[plan_id] = {"goal": str(params["goal"])[:300], "kind": params.get("kind") or "goal",

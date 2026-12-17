@@ -53,14 +53,18 @@ VOCABULARY = (
            "a change to my own code, reviewed and tested"),
 )
 NEEDS = {"knowledge": frozenset({"grounded"}), "self": frozenset({"proposed"})}
+# 12-17: a reading goal is reached by reading, not by recalling or a background task (the first live plan, goal 27,
+# came out recall → claim → check: shortest, but not what she does for it)
+NOT_FOR = {"reading": {"recall", "task"}}
 
 
-def plan(needs: str, have: frozenset = frozenset(), available=None) -> dict:
+def plan(needs: str, have: frozenset = frozenset(), available=None, kind: str = "goal") -> dict:
     """{steps: [{action, capability, expect}], stuck: None} or {steps: [], stuck: <why>}."""
     goal = NEEDS.get(needs)
     if goal is None:
         return {"steps": [], "stuck": f"I do not know how to reach a goal of kind {needs!r}"}
-    actions = [a for a in VOCABULARY if not a.capability or available is None or a.capability in available]
+    actions = [a for a in VOCABULARY if (not a.capability or available is None or a.capability in available)
+               and a.name not in NOT_FOR.get(kind, ())]
     reachable = set(have).union(*(a.gives for a in actions))
     missing = sorted(goal - reachable)
     if missing:
