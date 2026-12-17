@@ -1,5 +1,6 @@
 """The Spine on the bus (M43 S3): Spine.Plan, Spine.Step, Spine.Report. It plans; it requests nothing itself, so
-it can never do more than the drives that ask it (docs/m43.md §3)."""
+it can never do more than the drives that ask it (docs/m43.md §3). S5: Spine.Learn and Spine.Habit, her body habits
+in the world (§5); what a habit does is logged here as the habit's, apart from what she did."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from pathlib import Path
 from ..core import AbstractComponent, Result, Schema
 from ..core.hotswap import HotSwappable
 from ..security import Risk
+from .habits import START, Habits
 from .planner import NEEDS, plan
 
 KEEP = 20  # plans kept (the open ones and the last closed)
@@ -24,6 +26,7 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         self.lock = threading.Lock()
         self.plans: dict[str, dict] = {}
         self.seq = 0
+        self.habits = Habits()
 
     def define(self, dmz):
         dmz.capability("Spine.Plan", Schema.struct(goal=str, kind=Schema(str, optional=True),
@@ -35,6 +38,12 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         dmz.capability("Spine.Report", Schema.struct(plan_id=str, action=str, ok=bool,
                                                      note=Schema(str, optional=True)),
                        "How a step went; a failed step is tried once more, then the plan is STUCK", Risk.LOW)
+        dmz.capability("Spine.Learn", Schema.struct(prev=str, action=str, target=Schema(str, optional=True)),
+                       "Count one world action she commanded, after her last one (her habits learn from it)",
+                       Risk.LOW)
+        dmz.capability("Spine.Habit", Schema.struct(prev=str, offered=list),
+                       "When she gave no clear command: the body action she most often chose after this one, "
+                       "if any; logged as the habit's", Risk.LOW)
 
     @property
     def path(self) -> Path:
@@ -47,6 +56,19 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
             self.plans, self.seq = saved["plans"], int(saved["seq"])
         except (OSError, ValueError, KeyError, TypeError):
             self.plans, self.seq = {}, 0
+        try:
+            self.habits = Habits(json.loads(self.habits_path.read_text())["counts"])
+        except (OSError, ValueError, KeyError, TypeError):
+            self.habits = Habits()
+
+    @property
+    def habits_path(self) -> Path:
+        return self.folder / "habits.json"
+
+    def _save_habits(self) -> None:
+        tmp = self.habits_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"counts": self.habits.counts}, ensure_ascii=False))
+        tmp.replace(self.habits_path)
 
     def _save(self) -> None:
         if len(self.plans) > KEEP:
@@ -70,6 +92,18 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
                                        "why": laid["stuck"], "made": self.clock()}
                 self._save()
                 return Result.completed(source=self.name, value=dict(self.plans[plan_id], plan_id=plan_id))
+            if name == "Spine.Learn":
+                self.habits.learn(str(params["prev"]) or START, str(params["action"]), params.get("target"))
+                self._save_habits()
+                return Result.completed(source=self.name, value={"learned": True})
+            if name == "Spine.Habit":
+                offered = [a for a in params["offered"] if isinstance(a, dict)]
+                picked = self.habits.suggest(str(params["prev"]) or START, offered)
+                if picked:
+                    with (self.folder / "habit_log.jsonl").open("a") as f:
+                        f.write(json.dumps({"time": self.clock(), "by": "habit", "after": params["prev"],
+                                            **picked}, ensure_ascii=False) + "\n")
+                return Result.completed(source=self.name, value=picked or {})
             if name in ("Spine.Step", "Spine.Report"):
                 entry = self.plans.get(str(params["plan_id"]))
                 if entry is None:

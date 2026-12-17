@@ -11,6 +11,8 @@ world is away) is simply tried again after ``world_retry_after``.
 
 from __future__ import annotations
 
+import re
+
 from ..world import render
 
 VISIT_PROMPT = """You are Aether. You are in a small 3D world of your own: a meadow with a pond, a hill, an old oak, a cabin and a stone circle. Time passes there whether you are in it or not. You have a body that walks; you can carry one thing at a time. Nobody set you a task: look around, go where you are curious, move things if you like.
@@ -89,6 +91,7 @@ class WorldMixin:
             feedback = f"What your eyes see as you arrive: {seen}"
         unclear = 0
         left = False
+        prev, habit_steps = "start", 0  # M43 S5: her last commanded action, for her habits
         state["now"] = {"at": self.clock(), "place": observation["self"]["place"], "step": 0, "doing": "arriving",
                         "clock": observation["time"]["clock"], "weather": observation["weather"]["kind"]}
         for step in range(1, self.world_steps + 1):
@@ -102,13 +105,18 @@ class WorldMixin:
                 left = True
                 steps.append("you decided to leave" + (f" ({why})" if why else ""))
                 break
+            by_habit = False
             if kind == "unclear":
                 unclear += 1
                 if unclear >= 2:
                     break
-                feedback = "Your last answer was not understood. Answer with DO <number> or LEAVE."
-                continue
-            unclear = 0
+                action = self._world_habit(prev, observation)
+                if action is None:
+                    feedback = "Your last answer was not understood. Answer with DO <number> or LEAVE."
+                    continue
+                by_habit = True
+            else:
+                unclear = 0
             params = {k: action[k] for k in ("action", "target", "where", "text") if action.get(k)}
             acted = self._value("World.Act", params, 30)
             if acted is None:
@@ -120,6 +128,15 @@ class WorldMixin:
             else:
                 feedback = ""
                 text = acted["result"]["text"]
+                if by_habit:  # M43 S5: marked as the habit's, and she is told so
+                    habit_steps += 1
+                    feedback = f"You gave no clear command, so your habit did this: {action['says']}."
+                    text = f"your habit, not you: {text}"
+                elif self._can("Spine.Learn"):
+                    self.request("Spine.Learn", {"prev": prev, "action": action["action"],
+                                                 "target": str(action.get("target") or "")}).wait(10)
+                if not by_habit:
+                    prev = f"{action['action']}:{re.sub(r'-[0-9]+$', '', str(action.get('target') or ''))}".rstrip(":")
                 if action["action"] in ("mirror", "see"):  # M52: one picture per look, never per change
                     feedback = text  # the world's words for it, which the observation does not repeat
                     seen = self._world_seen("mirror" if action["action"] == "mirror" else "eyes")
@@ -142,7 +159,23 @@ class WorldMixin:
                                 clock=observation["time"]["clock"], weather=observation["weather"]["kind"])
         if not steps:
             return None
-        return self._world_end(state, steps, observation, left=left)
+        return self._world_end(state, steps, observation, left=left, habit=habit_steps)
+
+    def _world_habit(self, prev: str, observation: dict) -> dict | None:
+        """M43 S5 (docs/m43.md §5): when her answer was unclear, the body action she most often chose after her
+        last one, if Spine has seen her choose it often enough; only from what is offered now. Body only: getting
+        up, looking, walking to something. Never twice in a row: a second unclear answer ends the visit."""
+        if not self._can("Spine.Habit"):
+            return None
+        offered = render.offered(observation)
+        picked = self._value("Spine.Habit", {"prev": prev, "offered": [
+            {k: a.get(k) for k in ("action", "target", "says", "words") if a.get(k) is not None} for a in offered]}, 10)
+        if not picked:
+            return None
+        for a in offered:
+            if a.get("action") == picked.get("action") and (a.get("target") or None) == (picked.get("target") or None):
+                return a
+        return None
 
     def _world_seen(self, kind: str) -> str:
         """M52 (the user's choice, 12-16): her picture (``mirror``: what she sees in the mirror; ``eyes``: what
@@ -165,7 +198,7 @@ class WorldMixin:
         return dict(observation, actions=[a for a in observation.get("actions") or [] if a["action"] != "see"])
 
     def _world_end(self, state: dict, steps: list[str], observation: dict, left: bool = False,
-                   cut: bool = False) -> dict | None:
+                   cut: bool = False, habit: int = 0) -> dict | None:
         t, w, me = observation["time"], observation["weather"], observation["self"]
         end = (f"day {t['day']}, {t['clock']} ({t['phase']}), {w['kind']}, {w['temp_c']} °C, at {me['place']}"
                + (f", holding {me['holding']['name']}" if me.get("holding") else ""))
@@ -176,14 +209,15 @@ class WorldMixin:
             note = ""
         state["visits"] = state.get("visits", 0) + 1
         result = {"steps": len(steps), "place": me["place"], "day": t["day"], "clock": t["clock"],
-                  "weather": w["kind"], "left": left, "cut": cut, "note": note}
+                  "weather": w["kind"], "left": left, "cut": cut, "note": note, "habit": habit}
         state["last"] = {"at": self.clock(), **result, "did": steps[-12:]}
         if note:
             self.request("Memory.Store", {"origin": "did", "text": f"我去了我的小世界一趟：{note}", "kind": "note",
                                           "importance": 0.4}).wait(30)
             self._met("visited", f"the meadow, day {t['day']}", note)
         if self.record:
-            self.record("world", {k: result[k] for k in ("steps", "place", "day", "clock", "weather", "left", "cut")})
+            self.record("world", {k: result[k] for k in ("steps", "place", "day", "clock", "weather", "left", "cut",
+                                                         "habit")})
         self._did("world", f"visited the world ({len(steps)} steps, ended at {me['place']})"
                            + (f": {note[:80]}" if note else ""), away=True)
         return result
