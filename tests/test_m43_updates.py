@@ -120,6 +120,7 @@ class SleepStepTest(AppCase):
             drives.sleep_step()
         self.assertEqual(calls, [1])
         self.assertEqual(state["update"], "waits: a VM runs")
+        self.assertEqual(self.app.identity.log.last("sleep")["data"]["update"], "waits: a VM runs")
 
 
 if __name__ == "__main__":

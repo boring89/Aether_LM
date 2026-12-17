@@ -188,6 +188,8 @@ class SleepMixin:
             self.record("sleep", {"minutes": minutes, "interrupted": interrupted, "archived": state["archived"],
                                   "summaries": state["summaries"], "lessons": state["lessons"],
                                   "mapped": state.get("mapped"),
-                                  "insights": [i[:200] for i in state["insights"]]})
+                                  "insights": [i[:200] for i in state["insights"]],
+                                  # 12-17: why a staged update waited was lost; it is kept with the sleep now
+                                  **({"update": state["update"]} if state.get("update") else {})})
         self._emit(SLEEP, {"state": "awake"})
         self.update()
