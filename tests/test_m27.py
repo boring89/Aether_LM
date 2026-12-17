@@ -123,6 +123,11 @@ class StoreTest(StoreCase):
                                          "group by source, lang").fetchall()
         self.assertIn("COVERING INDEX docs_source_lang", str(plan))  # 1.2M bodies once took over 60 s
 
+    def test_a_chinese_compound_falls_back_to_its_head(self):
+        self.library.add_many([("zhwiki", "zh", "熔岩", "", "CC BY-SA 4.0", "熔岩流是火山噴出的熔岩向外流動。" * 40)])
+        self.assertIn("熔岩", [h["title"] for h in self.library.search("熔岩流長度", limit=5)])
+        self.assertEqual(self.library.search("無此詞彙存在", limit=5), [])
+
     def test_random_and_stats(self):
         self.assertIsNotNone(self.library.random(rng=random.Random(1)))
         self.assertEqual(self.library.stats()["by_language"], {"en": 2, "zh": 1, "ja": 1})
@@ -270,7 +275,8 @@ class ReadingTest(StoreCase):
         self.assertEqual(goal["text"], "Understand how whales sleep without drowning")
         self.assertIn("How do whales sleep?", self.model.goal_seen)
         self.assertEqual(self.app.identity.log.last("goal_set")["data"]["kind"], "reading")
-        self.assertIn(("my reading goal", "whale sleep"), [(w, t) for w, t in [drives._topic() for _ in range(40)]])
+        self.assertIn(("my reading goal", "whale sleep（Understand how whales sleep without drowning）"),
+                      [(w, t) for w, t in [drives._topic() for _ in range(40)]])
         docs = [library.search(q)[0] for q in ("whale", "homeostasis", "提取資訊", "睡眠")]
         found = iter(docs)
         drives._find = lambda topic: next(found)
@@ -299,6 +305,8 @@ class ReadingTest(StoreCase):
                  "steps": [], "next": "電場如何具體影響表面扭折的形成數量？", "misses": 0}
         drives.inner["goals"].append(entry)
         self.assertIn(("my reading goal", goal), [drives._topic() for _ in range(40)])
+        entry["next"] = "台藏塔為何分三層？"
+        self.assertIn(("my reading goal", f"台藏塔為何分三層？（{goal}）"), [drives._topic() for _ in range(40)])
         drives._toward_goal(entry, {"title": "台面台階扭折模型"}, "表面物理。", "表面扭折如何形成？")
         self.assertEqual(entry["next"], goal)
         drives._toward_goal(entry, {"title": "台藏塔遺址"}, "塔分三層。", "台藏塔為何分三層台階？")

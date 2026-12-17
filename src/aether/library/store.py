@@ -150,6 +150,10 @@ class Library:
                         f"{where_lang} order by (d.title = ?) desc, length(d.title) limit ?",
                         [f"%{term}%", *args_lang, term, limit]).fetchall()
                     rows += [r for r in more if r[0] not in seen and not seen.add(r[0])]
+        if not rows and re.fullmatch(r"[\u3400-\u9fff]{5,}", query):
+            # 12-17: Chinese is not split into words, so a compound such as 熔岩流長度 or 台藏塔收分 matches nothing;
+            # its first four or three characters often do (熔岩流 → 卡涅赫基里熔岩流, 熔岩; 台藏塔 → 台藏塔遺址)
+            return self.search(query[:4], lang, limit) or self.search(query[:3], lang, limit)
         return [self._brief(r) for r in rows[:limit]]
 
     def read(self, doc_id: int, part: int = 1) -> dict | None:

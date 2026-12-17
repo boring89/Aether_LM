@@ -225,8 +225,12 @@ class ReadingMixin:
         reading_goal = self.reading_goal()
         if reading_goal:
             following = reading_goal.get("next") or ""
-            choices.append(("my reading goal",
-                            following if on_topic(following, reading_goal["text"]) else reading_goal["text"], 3.0))
+            # 12-17 re-measure: a question alone loses the goal's names (goal 25 searched "cracks as improvement",
+            # never "Duchamp" or "大玻璃", which the library has), so the goal goes along with its question
+            topic = reading_goal["text"]
+            if following and following != topic and on_topic(following, topic):
+                topic = f"{following}（{topic}）"
+            choices.append(("my reading goal", topic, 3.0))
         for goal in [g for g in self.inner["goals"] if g["status"] == "active" and g.get("kind") != "reading"][:1]:
             choices.append(("my goal", goal["text"], 1.5))
         if self.inner["recent_lessons"]:
