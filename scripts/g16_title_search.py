@@ -56,9 +56,21 @@ def search(query: str, names, ids, vecs, k: int = 8) -> list[dict]:
     return sorted(found, key=lambda f: -f.get("rerank", -99))[:k]
 
 
+def near(query: str, ids, vecs, top: int = TOP) -> list[list]:
+    """The ``top`` nearest titles by cosine alone, as [id, cosine] (for the Mac's hybrid search)."""
+    q = np.asarray(post(EMBED, {"input": [query]})["data"][0]["embedding"], dtype=np.float32)
+    q /= np.linalg.norm(q) or 1.0
+    scores = vecs @ q.astype(np.float16)
+    best = np.argpartition(-scores, top)[:top]
+    return [[int(ids[i]), round(float(scores[i]), 3)] for i in best[np.argsort(-scores[best])]]
+
+
 def main(titles: str, folder: str, queries: list[str]) -> None:
     t = time.time()
     names, ids, vecs = load(titles, folder)
+    if queries and queries[0] == "--near":
+        print(json.dumps({q: near(q, ids, vecs) for q in queries[1:]}, ensure_ascii=False))
+        return
     print(f"loaded {len(ids)} titles in {time.time() - t:.0f} s")
     for query in queries:
         t = time.time()
