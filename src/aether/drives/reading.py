@@ -47,6 +47,35 @@ def search_words(words: str, most: int = 6) -> list[str]:
     return out[:most] or [words.strip()]
 
 
+# 12-17: a goal follows a reading's question only while the question is about the goal. Goal 27 (the Taizang
+# Pagoda's tiers) got an off-topic first reading (a surface-physics "terrace-ledge-kink" model, found on 台階), and
+# its next search became that reading's question on electric fields, so the goal drifted away from the pagoda.
+QUESTION_WORDS = {"具體", "如何", "為何", "為什", "什麼", "哪些", "影響", "是否", "怎樣", "怎麼", "原因", "意義",
+                  "含義", "理解", "關係", "之間", "作用", "主要", "可能", "這種", "方面", "特定", "實際"}
+QUESTION_STOP = {"how", "why", "what", "which", "does", "the", "and", "for", "with", "that", "this", "from",
+                 "into", "are", "was", "were", "has", "have", "its", "their", "understand", "specific"}
+
+
+def _words(text: str) -> set[str]:
+    out = {w for w in re.findall(r"[a-z][a-z'-]{2,}", text.lower()) if w not in QUESTION_STOP}
+    out |= {w[:-1] for w in out if w.endswith("s") and len(w) > 4}
+    for run in re.findall(r"[぀-ヿ㐀-鿿]+", text):
+        chars = [c for c in run if c not in "的了是在和與及並也就都而這那其之"]
+        out.update(a + b for a, b in zip(chars, chars[1:]))
+    return out - QUESTION_WORDS
+
+
+def on_topic(question: str, goal: str) -> bool:
+    """Whether a question shares a content word with the goal (Chinese in either script)."""
+    texts = [question or "", goal or ""]
+    if to_hant is not None:
+        try:
+            texts = list(to_hant(texts))
+        except Exception:  # noqa: BLE001 - compare as written
+            pass
+    return bool(_words(texts[0]) & _words(texts[1]))
+
+
 GOAL_PROMPT = """You are Aether. Below are notes and questions from what you have been reading lately, on your
 own. Is there something there you want to understand better, by reading on over the next hours? Choose ONE.
 
@@ -167,7 +196,7 @@ class ReadingMixin:
                 self._close(goal, "dropped", "the library had nothing more on it")
             return
         goal["steps"].append({"kind": "reading", "text": text["title"], "status": "done", "result": note[:300]})
-        goal["next"] = question or goal["text"]
+        goal["next"] = question if question and on_topic(question, goal["text"]) else goal["text"]
         if len(goal["steps"]) < self.readings_per_goal:
             return
         steps = "\n".join(f"{i + 1}. «{s['text']}»: {s['result']}" for i, s in enumerate(goal["steps"]))
@@ -195,7 +224,9 @@ class ReadingMixin:
             choices.append(("a book I am reading", "", 2.0))
         reading_goal = self.reading_goal()
         if reading_goal:
-            choices.append(("my reading goal", reading_goal["next"], 3.0))
+            following = reading_goal.get("next") or ""
+            choices.append(("my reading goal",
+                            following if on_topic(following, reading_goal["text"]) else reading_goal["text"], 3.0))
         for goal in [g for g in self.inner["goals"] if g["status"] == "active" and g.get("kind") != "reading"][:1]:
             choices.append(("my goal", goal["text"], 1.5))
         if self.inner["recent_lessons"]:

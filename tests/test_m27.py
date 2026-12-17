@@ -288,6 +288,22 @@ class ReadingTest(StoreCase):
         self.assertEqual(len(stored), 1)
         self.assertEqual(self.app.identity.log.last("goal_reached")["data"]["steps"], 4)
 
+    def test_a_goal_does_not_follow_an_off_topic_question(self):
+        from aether.drives.reading import on_topic
+        goal = "理解台藏塔塔身逐層收分並分為三層台階的具體結構功能與文化象徵含義"
+        self.assertFalse(on_topic("電場如何具體影響表面扭折的形成數量？", goal))
+        self.assertTrue(on_topic("台藏塔的台階象徵什麼？", goal))
+        self.assertTrue(on_topic("whale sleep", "Understand how whales sleep without drowning"))
+        drives = self.drives
+        entry = {"id": 99, "kind": "reading", "text": goal, "why": "", "status": "active", "result": "",
+                 "steps": [], "next": "電場如何具體影響表面扭折的形成數量？", "misses": 0}
+        drives.inner["goals"].append(entry)
+        self.assertIn(("my reading goal", goal), [drives._topic() for _ in range(40)])
+        drives._toward_goal(entry, {"title": "台面台階扭折模型"}, "表面物理。", "表面扭折如何形成？")
+        self.assertEqual(entry["next"], goal)
+        drives._toward_goal(entry, {"title": "台藏塔遺址"}, "塔分三層。", "台藏塔為何分三層台階？")
+        self.assertEqual(entry["next"], "台藏塔為何分三層台階？")
+
     def test_no_goal_when_nothing_pulls(self):
         self.model.goal_reply = "GOAL: NONE"
         self.drives.inner["readings"] = [{"time": 0, "id": 0, "title": "Colmar", "part": 1, "note": "A town."}]
