@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -147,7 +148,7 @@ class VMComponent(AbstractComponent):
             self.vm.start(network=False)  # never a network device after provisioning
             self._up = True
             try:
-                self.vm.wait_agent(wait)
+                self._wait_agent(wait)
                 break
             except VMError as exc:
                 self._keep_console(exc)
@@ -160,6 +161,28 @@ class VMComponent(AbstractComponent):
         self.desk.reset(self.boots)
         self.desk.opened.update(app for app, _ in self.open_apps)  # M39: so a terminal waits for a fresh desktop
         self._open_apps()
+
+    def _wait_agent(self, wait: float) -> dict:
+        """The agent's first answer after a boot. 12-19: the wait runs on a helper thread while this component's
+        own thread beats each second: a slow boot waited up to 120 s on this thread, and Core saw the VM as
+        unhealthy (9 times on 12-18). The helper is the only user of ``self.vm`` meanwhile: this thread waits."""
+        if threading.current_thread() is not self._thread:
+            return self.vm.wait_agent(wait)
+        out: dict = {}
+
+        def run():
+            try:
+                out["value"] = self.vm.wait_agent(wait)
+            except BaseException as exc:  # noqa: BLE001 - raised again on this thread
+                out["error"] = exc
+        helper = threading.Thread(target=run, name="aether-vm-wait-agent", daemon=True)
+        helper.start()
+        while helper.is_alive():
+            helper.join(1.0)
+            self._beat()
+        if "error" in out:
+            raise out["error"]
+        return out.get("value")
 
     def _keep_console(self, exc: Exception) -> None:
         lines = [re.sub(r"\x1b\[[0-9;?!]*[A-Za-z]|\x1b", "", str(l)).strip()

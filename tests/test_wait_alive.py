@@ -53,3 +53,53 @@ class WaitAliveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VMBootBeatTest(unittest.TestCase):
+    def test_a_slow_boot_keeps_the_vm_component_beating(self):
+        import threading
+        import time
+        from aether.vm.component import VMComponent
+
+        class SlowVM:
+            def wait_agent(self, timeout):
+                time.sleep(2.5)
+                return {"pid": 1}
+        component = VMComponent.__new__(VMComponent)
+        component.vm = SlowVM()
+        beats = []
+        component._beat = lambda: beats.append(time.monotonic())
+        result = {}
+
+        def own_thread():
+            result["value"] = component._wait_agent(60)
+        thread = threading.Thread(target=own_thread)
+        component._thread = thread
+        thread.start()
+        thread.join(10)
+        self.assertEqual(result["value"], {"pid": 1})
+        self.assertGreaterEqual(len(beats), 2)  # a beat a second while the agent was awaited
+
+    def test_its_error_comes_back_on_the_component_thread(self):
+        import threading
+        from aether.vm.component import VMComponent
+        from aether.vm.machine import VMError
+
+        class DeadVM:
+            def wait_agent(self, timeout):
+                raise VMError("AGENT_TIMEOUT", "no answer")
+        component = VMComponent.__new__(VMComponent)
+        component.vm = DeadVM()
+        component._beat = lambda: None
+        caught = {}
+
+        def own_thread():
+            try:
+                component._wait_agent(5)
+            except VMError as exc:
+                caught["code"] = exc.code
+        thread = threading.Thread(target=own_thread)
+        component._thread = thread
+        thread.start()
+        thread.join(10)
+        self.assertEqual(caught["code"], "AGENT_TIMEOUT")
