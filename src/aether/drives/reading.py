@@ -265,7 +265,7 @@ class ReadingMixin:
         # a generic word fill all 8 places, and the zh pages were never asked for in Chinese
         lists = []
         for q in queries:
-            found = self.request("Library.Search", {"query": q, "limit": 8}).wait(30)
+            found = self.wait_alive(self.request("Library.Search", {"query": q, "limit": 8}), 30)
             lists.append([h for h in (found.value or []) if h["id"] not in read] if found.ok else [])
         hits, seen = [], set()
         for rank in range(8):

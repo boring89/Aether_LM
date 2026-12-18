@@ -483,6 +483,22 @@ class AbstractComponent:
     def _beat(self) -> None:
         self._heartbeat_ns = Clock.get_current_time_nanosecond()
 
+    def wait_alive(self, ticket: Any, timeout: float, step: float = 1.0) -> Any:
+        """Wait for ``ticket`` up to ``timeout`` seconds, beating meanwhile when called on this component's own
+        thread (12-18: her reading's library searches take about 10 s each, one after another, and the thread went
+        quiet for 40-60 s although it was only waiting). The wait is bounded, so a stuck thread still goes quiet;
+        a call from another thread never beats for this one."""
+        own = threading.current_thread() is self._thread
+        end = time.monotonic() + timeout
+        while not ticket.done():
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            ticket.wait(min(step, left))
+            if own:
+                self._beat()
+        return ticket.wait(0)
+
     def _safe(self, fn: Callable[..., Any], label: str, *args: Any) -> None:
         try:
             fn(*args)
