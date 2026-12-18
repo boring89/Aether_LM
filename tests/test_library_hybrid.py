@@ -76,10 +76,11 @@ class HybridTest(unittest.TestCase):
         component = LibraryComponent(self.tmp / "library.db", hybrid=self.hybrid({"台藏塔遺址": 1.0}))
         component.on_initialize()
         try:
-            with self.assertLogs(component.log.name, "INFO") as logs:
-                result = component.on_request("Library.Search", {"query": "台藏塔", "limit": 3})
+            result = component.on_request("Library.Search", {"query": "台藏塔", "limit": 3})
             self.assertEqual(result.value[0]["title"], "台藏塔遺址")
-            self.assertIn("search hybrid", logs.output[0])
+            import json
+            noted = json.loads((self.tmp / "searches.jsonl").read_text().splitlines()[-1])
+            self.assertEqual((noted["how"], noted["top"][0]), ("hybrid", "台藏塔遺址"))
         finally:
             component.on_stop()
 

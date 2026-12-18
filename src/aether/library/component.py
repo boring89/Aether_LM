@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from pathlib import Path
 
 from ..core import AbstractComponent, Result, Schema
@@ -43,6 +45,15 @@ class LibraryComponent(AbstractComponent):
         if self.library is not None:
             self.library.close()
 
+    def _note(self, query: str, hits: list[dict]) -> None:
+        """12-18: how each hybrid search went, in data/library/searches.jsonl (daemon.log keeps warnings only)."""
+        try:
+            with (self.path.parent / "searches.jsonl").open("a") as f:
+                f.write(json.dumps({"time": round(time.time(), 1), "how": self.hybrid.last, "query": query[:120],
+                                    "top": [h["title"][:40] for h in hits[:3]]}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
     def on_request(self, name, params):
         library = self.library
         if name == "Library.Search":
@@ -53,8 +64,7 @@ class LibraryComponent(AbstractComponent):
             limit = int(params.get("limit", 5))
             if self.hybrid is not None:
                 hits = self.hybrid.search(library, query, params.get("lang"), limit)
-                self.log.info("search %s: %.60r → %s", self.hybrid.last, query,
-                              ", ".join(h["title"][:30] for h in hits[:3]))  # 12-18: is the G16 used?
+                self._note(query, hits)
                 return Result.completed(source=self.name, value=hits)
             return Result.completed(source=self.name, value=library.search(query, params.get("lang"), limit))
         if name == "Library.Read":
