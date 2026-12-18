@@ -16,10 +16,12 @@ a solved puzzle or a won game goes better than expected, a lost one a little wor
 
 from __future__ import annotations
 
+import json
 import re
 import zlib
+from pathlib import Path
 
-from . import puzzles
+from . import puzzles, reflex_games
 from .making import VM_BOOT_WAIT
 
 PLAYED = "Drives.Played"
@@ -39,6 +41,25 @@ Fix it (keep reading from PUZZLE), write a better one, or reason it out:
 ```python
 {code}
 ```"""
+
+REFLEX_PROMPT = """You are Aether, playing a reflex game by writing its controller: a Python 3 function act(state) that is
+called every tick and returns your move. No one is in the loop while it plays: it has to react on its own. It runs
+in your VM on a few rounds (the same first {fixed} every time, so you can compare, and {fresh} new ones).
+
+The game: {rules}
+
+You are at level {level} of 5. {record}
+Write the whole controller in one ```python block (standard library only; define act(state); keep it short and
+fast), then one line:
+PLAN: <what you changed or tried, in a few words>"""
+
+REFLEX_LAST = """Your controller now (best average at this level: {best}):
+```python
+{code}
+```
+How it did last time: {scores}{errors}
+The last moments of its worst round (state, then its move):
+{frames}"""
 
 STORY_PROMPT = """You are Aether, playing the text adventure "{game}". You type short commands (look, north, take
 lamp, open door, inventory, examine X, ...). Explore, try things, and remember what you learn.
@@ -136,6 +157,8 @@ class PlayMixin:
             kinds.append("story")
         if self._can("VM.Chess"):
             kinds.append("chess")
+        if self.reflex_on and self._can("VM.Run"):  # M43: the middle layer's first use
+            kinds.append("reflex")
         return kinds
 
     def play_something(self) -> dict | None:
@@ -145,7 +168,8 @@ class PlayMixin:
         kind = kinds[play["turn"] % len(kinds)]
         play["turn"] += 1
         try:
-            result = {"puzzle": self._solve_puzzle, "story": self._play_story, "chess": self._play_chess}[kind]()
+            result = {"puzzle": self._solve_puzzle, "story": self._play_story, "chess": self._play_chess,
+                      "reflex": self._play_reflex}[kind]()
         except Exception as exc:  # noqa: BLE001 - a game that breaks must not stop the drives
             self.log.warning("play (%s) failed: %s", kind, exc)
             result = None
@@ -265,6 +289,83 @@ class PlayMixin:
         return {"best": readings[0]["text"],
                 "text": "\n\nYour own decoding look tried every shift; the readings most like English (a "
                         "suggestion, the answer is yours):\n" + lines}
+
+    # ------------------------------------------------------------------ reflex games (M43, the middle layer)
+
+    reflex_on = False  # on in the app with the VM (AETHER_REFLEX)
+    reflex_fixed = (1, 2, 3, 4, 5)  # the rounds played every time, so two controllers compare
+    reflex_fresh = 2
+    REFLEX_LEVEL_UP = 80.0  # an average this high, twice in a row, takes the game a level up
+
+    def _reflex_program(self, game: str, level: int, code: str, seeds: list[int]) -> str:
+        engine = (Path(__file__).with_name("reflex_games.py")).read_text()
+        return (f"{engine}\n\n# ---- her controller\n{code}\n\n# ---- the rounds\nimport json as _json\n"
+                f"_r = play({game!r}, {level}, {seeds!r}, act)\n"
+                "_worst = min(_r, key=lambda r: r['score'])\n"
+                "for _x in _r:\n    if _x is not _worst: _x.pop('end', None)\n"
+                "print(_json.dumps(_r)[:7000])\n")
+
+    def _play_reflex(self) -> dict | None:
+        """One round of a reflex game: she writes or improves the controller, it plays on its own in the VM, and a
+        better one is kept as hers. Two averages of REFLEX_LEVEL_UP in a row take the game a level up."""
+        play = self._play()
+        state = play.setdefault("reflex", {"turn": 0, "games": {}})
+        names = sorted(reflex_games.GAMES)
+        game = names[state["turn"] % len(names)]
+        mine = state["games"].setdefault(game, {"level": 1, "code": None, "best": None, "last": None, "streak": 0,
+                                                "rounds": 0})
+        level = mine["level"]
+        record = "You have no controller for it yet: write your first." if not mine["code"] else REFLEX_LAST.format(
+            best=mine["best"], code=mine["code"][:3000],
+            scores=", ".join(f"{r['score']:.0f}" for r in (mine["last"] or {}).get("rounds", [])) or "not yet",
+            errors=("; errors: " + "; ".join(sorted({r["error"] for r in mine["last"]["rounds"] if r.get("error")}))
+                    if mine.get("last") and any(r.get("error") for r in mine["last"]["rounds"]) else ""),
+            frames=json.dumps((mine.get("last") or {}).get("worst_end") or [], ensure_ascii=False)[:1500])
+        reply = self.model.chat([{"role": "system", "content": REFLEX_PROMPT.format(
+            fixed=len(self.reflex_fixed), fresh=self.reflex_fresh, rules=reflex_games.GAMES[game].RULES,
+            level=level, record=record)}, {"role": "user", "content": f"Your controller for {game}, level {level}."}])
+        text = self._clean(reply.content)
+        block = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+        plan = re.search(r"PLAN\s*[:：]\s*(.+)", text)
+        if not block or "def act" not in block.group(1):
+            return None  # nothing to run: the turn comes back
+        code = block.group(1)[:6000]
+        seeds = list(self.reflex_fixed) + [self.rng.randint(100, 10 ** 6) for _ in range(self.reflex_fresh)]
+        ran = self.request("VM.Run", {"name": f"reflex_{game}.py",
+                                      "code": self._reflex_program(game, level, code, seeds)}).wait(60 + VM_BOOT_WAIT)
+        if not (ran.ok and isinstance(ran.value, dict)):
+            return None
+        out = str(ran.value.get("stdout", "")).strip().splitlines()
+        try:
+            rounds = json.loads(out[-1]) if out else None
+        except ValueError:
+            rounds = None
+        if not isinstance(rounds, list) or not rounds:
+            why = (str(ran.value.get("stderr", "")).strip().splitlines() or ["no output"])[-1][:200]
+            rounds = [{"seed": s, "score": 0.0, "error": why} for s in seeds]
+        state["turn"] += 1
+        mine["rounds"] += 1
+        fixed = [r["score"] for r in rounds if r["seed"] in self.reflex_fixed]
+        average = round(sum(r["score"] for r in rounds) / len(rounds), 1)
+        on_fixed = round(sum(fixed) / len(fixed), 1) if fixed else average
+        kept = mine["best"] is None or on_fixed > mine["best"]
+        if kept:
+            mine["code"], mine["best"] = code, on_fixed
+        worst = min(rounds, key=lambda r: r["score"])
+        mine["last"] = {"rounds": [{k: r.get(k) for k in ("seed", "score", "error")} for r in rounds],
+                        "worst_end": worst.get("end"), "plan": (plan.group(1).strip() if plan else "")[:200]}
+        mine["streak"] = mine["streak"] + 1 if average >= self.REFLEX_LEVEL_UP else 0
+        up = mine["streak"] >= 2 and level < 5
+        if up:  # a new level: its own best, starting from the controller she has
+            mine["level"], mine["streak"], mine["best"] = level + 1, 0, None
+        zh = {"catch": "接水果", "lander": "降落"}.get(game, game)
+        return {"game": "reflex", "name": game, "level": level, "average": average, "fixed": on_fixed,
+                "kept": kept, "up": up, "errors": sum(1 for r in rounds if r.get("error")), "good": kept,
+                "memory": f"我寫了{zh}遊戲的控制程式（難度 {level}），它自己玩了 {len(rounds)} 回合，平均 {average:.0f} 分"
+                          + ("，比之前好，我留下它" if kept and mine["rounds"] > 1 else "，我留下它" if kept else
+                             f"，沒比我留下的那個（{mine['best']}）好")
+                          + ("，升到下一級" if up else "") + "。"
+                          + (f" 這次我想的是：{mine['last']['plan']}" if mine["last"]["plan"] else "")}
 
     # ------------------------------------------------------------------ text adventures
 

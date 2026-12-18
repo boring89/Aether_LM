@@ -269,6 +269,7 @@ def run() -> int:
         if settings.DRIVES_LANES >= 2:  # 12-13: a background lane next to the foreground one (drives.lanes)
             app.drives.enable_lanes()
         app.drives.desktop_on = settings.DESKTOP  # M39: using the VM's desktop, in the daemon only
+        app.drives.reflex_on = settings.REFLEX  # M43: reflex games, in the daemon only
         _pace(app, "local" if settings.is_local_url(settings.MODEL_URL) else "remote")
     _attach_eyes(app)  # M40: the eyes on the workshop's desktop, in the daemon only
     daemon = Daemon(app)
