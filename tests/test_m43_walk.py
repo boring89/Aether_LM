@@ -63,6 +63,31 @@ class PracticeTest(unittest.TestCase):
                 self.assertTrue(lo <= kid[k] <= hi, k)
 
 
+class PolicyTest(unittest.TestCase):
+    def test_her_feedback_is_learned_only_when_it_helps(self):
+        seen = []
+
+        def body(params, trial):
+            seen.append("policy" in params)
+            # a body that walks further the larger the first weight (up to 0.3)
+            w = (params.get("policy") or [0.0])[0]
+            gx, gz = trial.get("then", trial["goal"])
+            reach = min(1.0, 0.5 + w)
+            return {"at": [gx * reach, gz * reach], "fell": reach < 1.0, "seconds": 12.0, "help": 0.0}
+        practice = walk.Practice({"gait": {"step": 0.3}}, run=body, rng=random.Random(2), workers=1)
+        self.assertEqual(practice.policy, [0.0] * walk.POLICY_SIZE)
+        practice.session(seconds=3)
+        self.assertFalse(seen[0])  # a zero policy is not sent: the body is as before
+        self.assertGreater(practice.policy[0], 0.0)
+        kid = practice._policy_child()
+        self.assertLessEqual(sum(1 for a, b in zip(kid, practice.policy) if a != b), 8)
+        self.assertTrue(all(-2.0 <= w <= 2.0 for w in kid))
+        practice.learn_policy = False
+        before = list(practice.policy)
+        practice.session(seconds=1)
+        self.assertEqual(practice.policy, before)
+
+
 class SpinePractiseTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
