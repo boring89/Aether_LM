@@ -573,13 +573,17 @@ class Application:
             components.append(self.mind)
 
         self.library = None
+        hybrid = None
         if library is None:  # M27: the offline library, when one has been built
             library = data_dir != ":memory:" and (Path(data_dir) if data_dir is not None
                                                    else settings.DATA_DIR) / "library" / "library.db"
             library = library if library and Path(library).exists() else False
+            if library and settings.LIBRARY_HYBRID:  # 12-18: her own library, searched by meaning too
+                from aether.library.hybrid import Hybrid
+                hybrid = Hybrid()
         if library:
             from aether.library.component import LibraryComponent
-            self.library = LibraryComponent(Path(library))
+            self.library = LibraryComponent(Path(library), hybrid=hybrid)
             components.append(self.library)
 
         self.sight = self.garden = None

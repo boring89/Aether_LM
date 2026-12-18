@@ -156,6 +156,17 @@ class Library:
             return self.search(query[:4], lang, limit) or self.search(query[:3], lang, limit)
         return [self._brief(r) for r in rows[:limit]]
 
+    def leads(self, ids: list[int], chars: int = 400) -> list[dict]:
+        """12-18: briefs with each one's opening text, in the order given (for reranking)."""
+        out = []
+        with self._lock:
+            for doc_id in ids:
+                row = self.conn.execute("select id, source, lang, title, chars, body from docs where id=?",
+                                        (int(doc_id),)).fetchone()
+                if row:
+                    out.append(dict(self._brief(row), lead=zlib.decompress(row[5]).decode()[:chars]))
+        return out
+
     def read(self, doc_id: int, part: int = 1) -> dict | None:
         with self._lock:
             row = self.conn.execute("select id, source, lang, title, chars, url, license, body from docs where id=?",

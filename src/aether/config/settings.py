@@ -155,3 +155,7 @@ REHEARSE = os.environ.get("AETHER_REHEARSE", "1").lower() in ("1", "true", "yes"
 # Distributed Aether (M19): directories on other devices that each hold one sealed piece of Aether.
 NODES = [Path(p).expanduser() for p in os.environ.get("AETHER_NODES", "").split(os.pathsep) if p.strip()]
 NODES_K = int(os.environ.get("AETHER_NODES_K", "0")) or max(1, (len(NODES) + 1) // 2)
+
+# 12-18: Library search by meaning as well as words, through the G16's CPU (library/hybrid.py and the SSH tunnel,
+# com.aether.retrieval-tunnel); falls back to FTS alone when the G16 is away. 0 turns it off.
+LIBRARY_HYBRID = os.environ.get("AETHER_LIBRARY_HYBRID", "1").lower() in ("1", "true", "yes")

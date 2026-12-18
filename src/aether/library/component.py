@@ -16,10 +16,11 @@ class LibraryComponent(AbstractComponent):
     name = "Library"
     hang_timeout = 60.0
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, hybrid=None):
         super().__init__()
         self.path = Path(path)
         self.library: Library | None = None
+        self.hybrid = hybrid  # 12-18: meaning-based search through the G16, when given (library/hybrid.py)
 
     def define(self, dmz):
         dmz.capability("Library.Search", Schema.struct(
@@ -49,8 +50,11 @@ class LibraryComponent(AbstractComponent):
             if CJK.search(query):  # the library's Chinese is Traditional
                 from .hant import to_hant
                 query = to_hant([query])[0]
-            return Result.completed(source=self.name, value=library.search(
-                query, params.get("lang"), int(params.get("limit", 5))))
+            limit = int(params.get("limit", 5))
+            if self.hybrid is not None:
+                return Result.completed(source=self.name, value=self.hybrid.search(
+                    library, query, params.get("lang"), limit))
+            return Result.completed(source=self.name, value=library.search(query, params.get("lang"), limit))
         if name == "Library.Read":
             doc = library.read(int(params["id"]), int(params.get("part", 1)))
             if doc is None:
