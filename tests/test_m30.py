@@ -154,6 +154,7 @@ class Base(unittest.TestCase):
         drives = self.drives = self.app.drives
         drives.tick_interval = 3600
         drives.clock = self.clock
+        drives.chess_look_seconds = 0.5  # M43 S6: a short look-ahead keeps these tests fast
         drives.rng = random.Random(5)
         drives.inner.update(last_user=self.clock.t, curiosity_at=self.clock.t, integrity_at=self.clock.t,
                             awake_since=self.clock.t)
@@ -954,6 +955,15 @@ class ChessLookTest(Base):
         drives._play()["turn"] = 2
         drives.play_something()  # the next game is played with the lesson in view
         self.assertIn(lessons[0], self.model.chess_prompts[-1])
+
+    def test_her_look_ahead_is_shown_before_she_chooses(self):  # M43 S6
+        drives = self.drives
+        drives._play()["turn"] = 2  # chess
+        result = drives.play_something()
+        self.assertIn("Your own look-ahead", self.model.chess_prompts[0])
+        self.assertIn("a suggestion, the choice is yours", self.model.chess_prompts[0])
+        self.assertEqual(result["look"]["asked"], 2)  # f2f3, then g2g4 (into the fool's mate)
+        self.assertLessEqual(result["look"]["followed"], result["look"]["asked"])
 
     def test_a_guest_without_the_review_still_plays(self):
         drives = self.drives

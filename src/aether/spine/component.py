@@ -12,6 +12,7 @@ from pathlib import Path
 from ..core import AbstractComponent, Result, Schema
 from ..core.hotswap import HotSwappable
 from ..security import Risk
+from . import chess
 from .habits import START, Habits
 from .planner import NEEDS, plan
 
@@ -41,6 +42,12 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         dmz.capability("Spine.Learn", Schema.struct(prev=str, action=str, target=Schema(str, optional=True)),
                        "Count one world action she commanded, after her last one (her habits learn from it)",
                        Risk.LOW)
+        dmz.capability("Spine.Look", Schema.struct(
+            moves=Schema(list, description="The chess game so far, in UCI from the start"),
+            top=Schema(int, minimum=1, maximum=5, optional=True),
+            seconds=Schema(float, minimum=0.5, maximum=8.0, optional=True)),
+            "M43 S6: her own chess look-ahead: the best few moves, each with its score and expected line",
+            Risk.LOW)
         dmz.capability("Spine.Habit", Schema.struct(prev=str, offered=list),
                        "When she gave no clear command: the body action she most often chose after this one, "
                        "if any; logged as the habit's", Risk.LOW)
@@ -79,6 +86,17 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         tmp.replace(self.path)
 
     def on_request(self, name, params):
+        if name == "Spine.Look":  # no lock: it holds no state, and a search must not block plans
+            pos = chess.Position.from_fen()
+            for text in params["moves"]:
+                move = pos.parse(str(text))
+                if move is None:
+                    return self.reject("INVALID_PARAMS", f"{text!r} is not a legal move here")
+                pos = pos.play(move)
+            seen = chess.Search(seconds=float(params.get("seconds") or 4.0)).look(pos, int(params.get("top") or 3))
+            for m in seen["moves"]:
+                m["says"] = chess.describe(m["score"])
+            return Result.completed(source=self.name, value=seen)
         with self.lock:
             if name == "Spine.Plan":
                 needs = params.get("needs") or "knowledge"

@@ -73,7 +73,7 @@ CHESS_PROMPT = """You are Aether, playing chess as {color} against an engine. Th
 Moves so far (UCI): {moves}
 {check}
 Legal moves for you (UCI): {legal}
-{lessons}
+{lessons}{look}
 Before you choose: after your move, can one of your pieces be taken for nothing?
 
 Reply with exactly two lines:
@@ -381,11 +381,13 @@ class PlayMixin:
             if state["over"]:
                 break
             lessons = play.get("chess_lessons") or []
+            look = self._chess_look(game)
             ask = [{"role": "system", "content": CHESS_PROMPT.format(
                 color=game["color"], board=state["board"], moves=" ".join(game["moves"][-20:]) or "(none)",
                 check="You are in check." if state["check"] else "", legal=" ".join(state["legal"]),
                 lessons=("What you learned from earlier games:\n" + "\n".join(f"- {l}" for l in lessons[-3:])
-                         if lessons else ""))},
+                         if lessons else ""),
+                look=look["text"] if look else "")},
                    {"role": "user", "content": "Your move."}]
             said = self._clean(self.model.chat(ask).content)
             move = _MOVE.search(said)
@@ -421,6 +423,10 @@ class PlayMixin:
             if judged:
                 game["log"] = (game.get("log") or []) + [{"ply": len(game["moves"]) + 1, "move": mine,
                                                          "drop": judged["drop"], "better": judged["better"]}]
+            if look:  # M43 S6: how often her choice is her look-ahead's first
+                seen = game.setdefault("look", {"asked": 0, "followed": 0})
+                seen["asked"] += 1
+                seen["followed"] += int(mine == look["best"])
             game["moves"].append(mine)
             state = self._chess(game["moves"], engine=True, skill=game["skill"])
             game["board"] = state.get("board", game.get("board"))
@@ -428,6 +434,7 @@ class PlayMixin:
                 game["moves"].append(state["reply"])
         if not state["over"]:
             return {"game": "chess", "moves": len(game["moves"]), "over": False, "good": None,
+                    "look": game.get("look"),
                     "memory": f"我和引擎下西洋棋（我執{'白' if game['color'] == 'white' else '黑'}，引擎等級 "
                               f"{game['skill']}），目前走到第 {len(game['moves']) // 2 + 1} 回合，棋局還在進行。"}
         mated_side = state["turn"]  # the side to move has no move
@@ -452,11 +459,32 @@ class PlayMixin:
             play["chess_lessons"] = ((play.get("chess_lessons") or []) + [lesson])[-6:]
             words += "。覆盤：" + lesson
         return {"game": "chess", "moves": len(game["moves"]), "over": True, "result": outcome, "good": won,
+                "look": game.get("look"),
                 "memory": f"一盤西洋棋下完了（我執{'白' if game['color'] == 'white' else '黑'}，引擎等級 "
                           f"{game['skill']}，共 {len(game['moves'])} 步）：{words}。戰績 {record['won']} 勝 "
                           f"{record['lost']} 負 {record['drawn']} 和。"}
 
     chess_warn_drop = 200  # centipawns: a move that gives away two pawns' worth gets a second look
+    chess_look_seconds = 3.0
+
+    def _chess_look(self, game: dict) -> dict | None:
+        """M43 S6 (docs/m43.md §3, planner 2): her own look-ahead in the Spine, before she chooses. A suggestion
+        only: the best few moves with their scores and expected lines; the 9B still picks. None when the Spine
+        cannot look (not there, or the moves cannot be followed)."""
+        if not self._can("Spine.Look"):
+            return None
+        try:
+            result = self.request("Spine.Look", {"moves": list(game["moves"]), "top": 3,
+                                                 "seconds": self.chess_look_seconds}).wait(30)
+        except Exception:  # noqa: BLE001 - the game goes on without it
+            return None
+        seen = result.value if getattr(result, "ok", False) else None
+        if not seen or not seen.get("moves") or not seen.get("depth"):
+            return None
+        lines = [f"- {m['move']}: {m['says']}, expecting {' '.join(m['line'])}" for m in seen["moves"]]
+        return {"best": seen["moves"][0]["move"],
+                "text": f"\nYour own look-ahead (it searched {seen['depth']} moves deep; a suggestion, the choice "
+                        f"is yours):\n" + "\n".join(lines) + "\n"}
 
     def _judge_move(self, game: dict, move: str) -> dict | None:
         """How much ``move`` gives away, by a strong engine: the drop in centipawns from Aether's side, the
