@@ -71,6 +71,18 @@ class HybridTest(unittest.TestCase):
         h.search(self.library, "Whale", None, 5)
         self.assertEqual(len(self.calls), 2)
 
+    def test_the_component_uses_it_and_says_how_it_went(self):
+        from aether.library.component import LibraryComponent
+        component = LibraryComponent(self.tmp / "library.db", hybrid=self.hybrid({"台藏塔遺址": 1.0}))
+        component.on_initialize()
+        try:
+            with self.assertLogs(component.log.name, "INFO") as logs:
+                result = component.on_request("Library.Search", {"query": "台藏塔", "limit": 3})
+            self.assertEqual(result.value[0]["title"], "台藏塔遺址")
+            self.assertIn("search hybrid", logs.output[0])
+        finally:
+            component.on_stop()
+
 
 if __name__ == "__main__":
     unittest.main()

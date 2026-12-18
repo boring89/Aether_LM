@@ -52,8 +52,10 @@ class LibraryComponent(AbstractComponent):
                 query = to_hant([query])[0]
             limit = int(params.get("limit", 5))
             if self.hybrid is not None:
-                return Result.completed(source=self.name, value=self.hybrid.search(
-                    library, query, params.get("lang"), limit))
+                hits = self.hybrid.search(library, query, params.get("lang"), limit)
+                self.log.info("search %s: %.60r → %s", self.hybrid.last, query,
+                              ", ".join(h["title"][:30] for h in hits[:3]))  # 12-18: is the G16 used?
+                return Result.completed(source=self.name, value=hits)
             return Result.completed(source=self.name, value=library.search(query, params.get("lang"), limit))
         if name == "Library.Read":
             doc = library.read(int(params["id"]), int(params.get("part", 1)))
