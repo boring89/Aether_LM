@@ -79,10 +79,30 @@ class WorldMixin:
         state["failed"] = 0
         return result
 
+    def _world_walk(self) -> dict | None:
+        """M43 S7: her body in the world walks with what it practised at sleep: the tuned gait and the share of the
+        helping hand she manages with. Sent as her walking controller's numbers when they changed, 8 at a time."""
+        if not self._can("Spine.Practise"):
+            return None
+        status = self._value("Spine.Practise", {"skill": "walk", "op": "status"}, 30)
+        numbers = (status or {}).get("controller")
+        if not numbers or self.inner.get("walk_pushed") == numbers:
+            return None
+        items = sorted(numbers.items())
+        for i in range(0, len(items), 8):
+            done = self._value("World.Act", {"action": "set", "target": "walk", "params": dict(items[i:i + 8])}, 30)
+            if not done or done.get("refused"):
+                return None
+        self.inner["walk_pushed"] = numbers
+        return numbers
+
     def _world_visit(self, state: dict) -> dict | None:
         entered = self._value("World.Enter", None, 30)
         if not entered:
             return None
+        walked = self._world_walk()
+        if walked:
+            state["walk_help"] = walked["help"]
         observation = entered["observation"]
         steps: list[str] = []
         feedback = ""

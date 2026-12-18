@@ -226,6 +226,7 @@ func _build_ragdoll() -> void:
 		if typeof(given) == TYPE_DICTIONARY:
 			for k in given:
 				ragdoll.gait[k] = float(given[k])
+	_walk_controller(server.rules.skills["walk"]["params"] if server.rules.skills.has("walk") else {})
 	var at: Array = server.rules.body["at"]
 	var yaw := _yaw(server.rules.body["facing"])
 	ragdoll.build(Vector3(at[0], height(at[0], at[1]) + 0.02, at[1]), yaw)
@@ -322,7 +323,22 @@ func _on_fell(numbers: Dictionary) -> void:
 	server.save()
 
 
+## M43 S7: her walking controller's numbers, from her practice at sleep: the gait, and how much of the helping hand
+## (M51's 400 N·m upright, 400 N lift, 600 N lead) she still walks with.
+func _walk_controller(params: Dictionary) -> void:
+	for k in params:
+		if k == "help":
+			var share := clampf(float(params[k]), 0.0, 1.0)
+			ragdoll.walk_limit = 400.0 * share
+			ragdoll.lift_limit = 400.0 * share
+			ragdoll.lead_limit = 600.0 * share
+		elif ragdoll.gait.has(k.replace("-", "_")):  # the world's names have hyphens, the gait's underscores
+			ragdoll.gait[k.replace("-", "_")] = float(params[k])
+
+
 func _on_event(e: Dictionary) -> void:
+	if e["kind"] == "controller" and e.get("data", {}).get("skill", "") == "walk":
+		_walk_controller(e["data"]["params"])
 	if e["kind"] in ["pick_up", "place", "plant", "fill", "water", "make", "break"]:
 		ragdoll.gesture("reach")
 	elif e["kind"] == "throw":

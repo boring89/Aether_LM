@@ -49,7 +49,8 @@ class WorldComponent(AbstractComponent):
         dmz.capability("World.Observe", None, "What Aether perceives in the world now, and what she may do", Risk.LOW)
         dmz.capability("World.Act", Schema.struct(
             action=Schema(str, choices=ACTIONS), target=Schema(str, optional=True),
-            where=Schema(str, optional=True), text=Schema(str, optional=True)),
+            where=Schema(str, optional=True), text=Schema(str, optional=True),
+            params=Schema(dict, optional=True, description="a controller's numbers, for set (at most 8)")),
             "One action in the world (go to, pick up, place, look at, the mirror)", Risk.LOW)
         dmz.capability("World.Wait", Schema.struct(seconds=Schema(float, optional=True, minimum=0, maximum=MAX_WAIT)),
                        "Let time pass in the world, until the body is idle or the seconds are up", Risk.LOW)
@@ -117,10 +118,14 @@ class WorldComponent(AbstractComponent):
                     if value and not (ID.match(value) or (key == "where" and value == "here")):
                         return self.reject("INVALID_PARAMS", f"bad {key}")
                 where = params.get("where")
+                numbers = params.get("params")
+                if numbers is not None and (len(numbers) > 8 or not all(
+                        isinstance(v, (int, float)) and not isinstance(v, bool) for v in numbers.values())):
+                    return self.reject("INVALID_PARAMS", "params: at most 8 numbers")
                 try:
                     return self._done(self.bridge.act(params["action"], params.get("target") or None,
                                                       None if where in (None, "", "here") else where,
-                                                      params.get("text")))
+                                                      params.get("text"), numbers=numbers))
                 except WorldRefused as exc:
                     return self._done({"refused": exc.code, "message": exc.message,
                                        "observation": self.bridge.observe()})

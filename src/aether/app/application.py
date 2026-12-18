@@ -235,6 +235,7 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Spine.Learn")  # M43 S5: body habits, learned from her world commands
         .allow("Drives", Operation.EXEC, "Spine.Habit")
         .allow("Drives", Operation.EXEC, "Spine.Look")  # M43 S6: her chess look-ahead
+        .allow("Drives", Operation.EXEC, "Spine.Practise")  # M43 S7: her walking practice, at sleep
         .allow("Drives", Operation.EXEC, "World.*")  # M45: the 3D world (exists only with AETHER_WORLD=1)
         .allow("User", Operation.EXEC, "World.*")
         # M42 (docs/m42.md §5): the online VM (exists only with AETHER_VM_NET=1). Its own runs for the drives,
@@ -743,6 +744,9 @@ class Application:
             if mind_path is not None:  # M25: its temperament, inherited and mutated at birth
                 from aether.lineage import genome
                 genome.apply(self.drives, genome.load(mind_path.parent.parent))
+            # M43 S7: her body practises walking at sleep, when she has a body in a real world
+            self.drives.walk_practice = bool(self.world is not None and not callable(world)
+                                             and settings.WALK_PRACTICE)
             components.append(self.drives)
 
         self.sim: Sim | None = None

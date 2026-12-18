@@ -159,3 +159,5 @@ NODES_K = int(os.environ.get("AETHER_NODES_K", "0")) or max(1, (len(NODES) + 1) 
 # 12-18: Library search by meaning as well as words, through the G16's CPU (library/hybrid.py and the SSH tunnel,
 # com.aether.retrieval-tunnel); falls back to FTS alone when the G16 is away. 0 turns it off.
 LIBRARY_HYBRID = os.environ.get("AETHER_LIBRARY_HYBRID", "1").lower() in ("1", "true", "yes")
+# M43 S7: her walking practice on a headless copy of her body, at sleep (only with the world on)
+WALK_PRACTICE = os.environ.get("AETHER_WALK_PRACTICE", "1").lower() in ("1", "true", "yes")

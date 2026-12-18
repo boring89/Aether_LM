@@ -180,8 +180,11 @@ class WorldBridge:
     def observe(self) -> dict:
         return self._call("observe")["observation"]
 
-    def act(self, action: str, target: str | None = None, where: str | None = None, text: str | None = None) -> dict:
+    def act(self, action: str, target: str | None = None, where: str | None = None, text: str | None = None,
+            numbers: dict | None = None) -> dict:
         params = {"action": action}
+        if numbers:  # a controller's numbers, for "set" (M43 S7: her walking controller)
+            params["params"] = numbers
         if target:
             params["target"] = target
         if where:

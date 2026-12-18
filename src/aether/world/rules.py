@@ -150,6 +150,8 @@ class Rules:
             self.made = int(state["made"])
             self.grown = float(state["grown"])
             self.skills = copy.deepcopy(state["skills"])
+            for name, spec in sorted(definition["skills"].items()):  # a controller added since (M43 S7: walk)
+                self.skills.setdefault(name, {"params": B.defaults(spec), "tries": 0, "uses": 0, "best": None})
             self.cameras = copy.deepcopy(state["cameras"])
             self.cams = int(state["cams"])
             self.look = copy.deepcopy(state["look"])

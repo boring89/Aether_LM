@@ -12,7 +12,7 @@ from pathlib import Path
 from ..core import AbstractComponent, Result, Schema
 from ..core.hotswap import HotSwappable
 from ..security import Risk
-from . import chess
+from . import chess, walk
 from .habits import START, Habits
 from .planner import NEEDS, plan
 
@@ -28,6 +28,9 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         self.plans: dict[str, dict] = {}
         self.seq = 0
         self.habits = Habits()
+        self.walk_run = walk.godot_try  # M43 S7: one try on a headless copy of her body
+        self.walk_thread: threading.Thread | None = None
+        self.walk_last: dict | None = None
 
     def define(self, dmz):
         dmz.capability("Spine.Plan", Schema.struct(goal=str, kind=Schema(str, optional=True),
@@ -48,6 +51,11 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
             seconds=Schema(float, minimum=0.5, maximum=8.0, optional=True)),
             "M43 S6: her own chess look-ahead: the best few moves, each with its score and expected line",
             Risk.LOW)
+        dmz.capability("Spine.Practise", Schema.struct(
+            skill=Schema(str, description="walk"), op=Schema(str, description="start or status"),
+            seconds=Schema(float, minimum=30.0, maximum=3600.0, optional=True)),
+            "M43 S7: her walking practice on a headless copy of her body, letting go of the helping hand as she "
+            "manages; start runs it in the background, status says how it went", Risk.LOW)
         dmz.capability("Spine.Habit", Schema.struct(prev=str, offered=list),
                        "When she gave no clear command: the body action she most often chose after this one, "
                        "if any; logged as the habit's", Risk.LOW)
@@ -85,7 +93,77 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         tmp.write_text(json.dumps({"plans": self.plans, "seq": self.seq}, ensure_ascii=False))
         tmp.replace(self.path)
 
+    @property
+    def walk_path(self) -> Path:
+        return self.folder / "walk.json"
+
+    def walk_state(self) -> dict:
+        try:
+            return json.loads(self.walk_path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _walk_practise(self, seconds: float) -> None:
+        """The practice thread: in rounds of a few minutes, saved after each, so a restart loses little."""
+        state = self.walk_state()
+        if not state.get("gait"):
+            try:
+                state["gait"] = json.loads((walk.WORLD / "gait.json").read_text())
+            except (OSError, ValueError):
+                state["gait"] = {}
+        practice = walk.Practice(state, run=self.walk_run)
+        end = time.monotonic() + seconds
+        total = {"rounds": 0, "kept": 0, "tries": 0, "help_from": practice.help}
+        done = None
+        try:
+            while time.monotonic() < end - 5:
+                done = practice.session(min(180.0, end - time.monotonic()))
+                for k in ("rounds", "kept", "tries"):
+                    total[k] += done[k]
+                tmp = self.walk_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(practice.state()))
+                tmp.replace(self.walk_path)
+            self.walk_last = {**total, "help": practice.help, "best": round(practice.best, 3) if practice.best is not None else None,
+                              "level": practice.level, "ended": self.clock()}
+        except Exception as exc:  # noqa: BLE001 - reported by status, never raised into the bus
+            self.log.warning("walking practice failed: %s", exc)
+            self.walk_last = {**total, "error": str(exc)[:200], "ended": self.clock()}
+
+    @staticmethod
+    def _controller(mastered: dict | None) -> dict | None:
+        if not mastered or not mastered.get("gait"):
+            return None
+        return {**{k.replace("_", "-"): mastered["gait"][k] for k in walk.RANGES if k in mastered["gait"]},
+                "help": mastered["help"]}
+
+    def _walk(self, params) -> Result:
+        if params["skill"] != "walk":
+            return self.reject("INVALID_PARAMS", "only walk can be practised here")
+        running = self.walk_thread is not None and self.walk_thread.is_alive()
+        if params["op"] == "status":
+            state = self.walk_state()
+            return Result.completed(source=self.name, value={
+                "running": running, "last": self.walk_last, "help": walk.LEVELS[min(int(state.get("level", 0)),
+                                                                                  len(walk.LEVELS) - 1)],
+                "gait": state.get("gait"), "tries": state.get("tries", 0),
+                # what her body in the world takes: the gait and help with which every walk arrived (the world's
+                # names take hyphens: hip-late, cd-side)
+                "controller": self._controller(state.get("mastered"))})
+        if params["op"] != "start":
+            return self.reject("INVALID_PARAMS", "op is start or status")
+        if running:
+            return Result.completed(source=self.name, value={"started": False, "running": True})
+        if self.walk_run is walk.godot_try and not walk.GODOT.exists():
+            return self.reject("NOT_AVAILABLE", f"no Godot at {walk.GODOT}")
+        self.walk_last = None
+        self.walk_thread = threading.Thread(target=self._walk_practise, args=(float(params.get("seconds") or 1200),),
+                                            name="aether-spine-walk", daemon=True)
+        self.walk_thread.start()
+        return Result.completed(source=self.name, value={"started": True, "running": True})
+
     def on_request(self, name, params):
+        if name == "Spine.Practise":  # no lock: it starts a thread or reads a file
+            return self._walk(params)
         if name == "Spine.Look":  # no lock: it holds no state, and a search must not block plans
             pos = chess.Position.from_fen()
             for text in params["moves"]:

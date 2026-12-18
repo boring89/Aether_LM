@@ -58,6 +58,9 @@ func _init(definition: Dictionary, now: float, state = null) -> void:
 		made = int(state["made"])
 		grown = float(state["grown"])
 		skills = state["skills"].duplicate(true)
+		for name in d["skills"]:  # a controller added since (M43 S7: walk)
+			if not skills.has(name):
+				skills[name] = {"params": B.defaults(d["skills"][name]), "tries": 0, "uses": 0, "best": null}
 		cameras = state["cameras"].duplicate(true)
 		cams = int(state["cams"])
 		look = state["look"].duplicate(true)

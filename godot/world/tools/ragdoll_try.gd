@@ -95,6 +95,8 @@ func _setup() -> void:
 				push = float(given[k])
 			elif k == "support":
 				body.support = float(given[k])
+			elif k in ["walk_limit", "lift_limit", "lead_limit"]:  # M43 S7: how much help the walk gets
+				body.set(k, float(given[k]))
 			else:
 				body.gait[k] = float(given[k])
 	if unsupported:
