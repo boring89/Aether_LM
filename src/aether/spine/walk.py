@@ -44,6 +44,11 @@ for _i, _trial in enumerate(TRIALS):
         _trial["ground"] = "mesh"
 
 
+# M43 (12-19): her learned feedback (ragdoll.gd's policy): 10 numbers in, 7 corrections out, starting at zero
+POLICY_SIZE = 70
+POLICY_STEP = 0.05  # the spread of a change to one weight
+
+
 def help_numbers(level: float) -> dict:
     return {k: round(v * level, 1) for k, v in FULL.items()}
 
@@ -95,10 +100,12 @@ class Practice:
         # the gait and help with which every walk arrived: what her body in the world gets, never the level
         # still being practised
         self.mastered = state.get("mastered")
+        self.policy = list(state.get("policy") or [0.0] * POLICY_SIZE)
+        self.learn_policy = True
         self.run, self.workers, self.rng, self.clock = run, workers, rng or random.Random(), clock
 
     def state(self) -> dict:
-        return {"gait": self.gait, "level": self.level, "best": self.best, "sigma": round(self.sigma, 4),
+        return {"gait": self.gait, "policy": self.policy, "level": self.level, "best": self.best, "sigma": round(self.sigma, 4),
                 "mastered": self.mastered,
                 "tries": self.tries, "history": self.history[-50:]}
 
@@ -106,8 +113,11 @@ class Practice:
     def help(self) -> float:
         return LEVELS[min(self.level, len(LEVELS) - 1)]
 
-    def evaluate(self, gait: dict, level: float, pool) -> tuple[float, int]:
+    def evaluate(self, gait: dict, level: float, pool, policy: list | None = None) -> tuple[float, int]:
         params = {**gait, **help_numbers(level)}
+        policy = self.policy if policy is None else policy
+        if any(policy):
+            params["policy"] = policy
         got = list(pool.map(lambda trial: self.run(params, trial), TRIALS))
         self.tries += len(TRIALS)
         scored = [measure(trial, g) for trial, g in zip(TRIALS, got)]
@@ -134,11 +144,13 @@ class Practice:
                 self._maybe_let_go(arrived, pool)
             while self.clock() < end:
                 rounds += 1
-                kids = [self._child() for _ in range(children)]
-                results = [self.evaluate(k, self.help, pool) for k in kids]
+                # half the children change the gait, half her learned feedback (when it is being learned)
+                kids = [(self._child(), self.policy) if c % 2 == 0 or not self.learn_policy
+                        else (self.gait, self._policy_child()) for c in range(children)]
+                results = [self.evaluate(g, self.help, pool, p) for g, p in kids]
                 i = max(range(len(kids)), key=lambda i: results[i][0])
                 if results[i][0] > self.best:
-                    self.gait, self.best = kids[i], results[i][0]
+                    (self.gait, self.policy), self.best = kids[i], results[i][0]
                     kept += 1
                     self.sigma = min(0.15, self.sigma * 1.1)
                     self._maybe_let_go(results[i][1], pool)
@@ -149,10 +161,17 @@ class Practice:
         self.history.append({"time": round(time.time()), **done})
         return done
 
+    def _policy_child(self) -> list:
+        """A change to a few of her feedback weights (a sparse step: most stay as they are)."""
+        kid = list(self.policy)
+        for i in self.rng.sample(range(POLICY_SIZE), 8):
+            kid[i] = round(max(-2.0, min(2.0, kid[i] + self.rng.gauss(0, POLICY_STEP) * (1 + 4 * self.sigma))), 4)
+        return kid
+
     def _maybe_let_go(self, arrived: int, pool) -> None:
         """Every walk arrived: try the next level of help with the same gait; its score is the new best there."""
         while arrived == len(TRIALS):
-            self.mastered = {"gait": dict(self.gait), "help": self.help}
+            self.mastered = {"gait": dict(self.gait), "help": self.help, "policy": list(self.policy)}
             if self.level >= len(LEVELS) - 1:
                 break
             self.level += 1

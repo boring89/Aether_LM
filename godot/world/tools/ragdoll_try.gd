@@ -93,6 +93,8 @@ func _setup() -> void:
 				from_lying = true
 			elif k == "push":
 				push = float(given[k])
+			elif k == "policy":  # M43: her learned feedback (ragdoll.gd)
+				body.policy = given[k]
 			elif k == "support":
 				body.support = float(given[k])
 			elif k in ["walk_limit", "lift_limit", "lead_limit"]:  # M43 S7: how much help the walk gets

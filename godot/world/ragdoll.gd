@@ -69,6 +69,13 @@ var lead_kp := 600.0
 var lead_kd := 120.0
 var lead_limit := 600.0  # N  # N: walking, the most the hand lifts
 
+## M43 (12-19): her learned feedback, on top of the gait: a linear map from 10 numbers she feels (how far and fast
+## the balance is off the stance foot, the step's phase, the pelvis's tilt and its turning) to 7 small corrections
+## (hips, knees, ankles, lean), each at most 0.3 rad. Empty: none. The practice tunes it (spine/walk.py).
+const POLICY_IN := 10
+const POLICY_OUT := 7
+var policy := []
+
 var parts := {}  # name -> RigidBody3D
 var joints := {}  # child name -> Generic6DOFJoint3D
 var targets := {}  # child name -> Vector3 (joint angles)
@@ -685,16 +692,17 @@ func _walk(delta: float) -> void:
 	var vs := v.dot(_forward())
 	var vl := v.dot(_right())
 	var side := 1.0 if swing == "r" else -1.0
+	var fix := _policy(sag, lat, vs, vl, side)
 	_rest_targets()
 	# the swing leg: lift, then reach to where the balance needs the foot (SIMBICON's feedback)
 	var cd: float = gait["stop_cd"] if ending != "" else gait["cd"]  # stopping has its own feedback
 	var cv: float = gait["stop_cv"] if ending != "" else gait["cv"]
-	var hip_x: float = (float(gait["hip"]) * align if early else gait["hip_late"]) + cd * sag + cv * vs
-	var hip_z: float = side * float(gait["width"]) + gait["cd_side"] * lat + gait["cv_side"] * vl
-	targets["shin_" + swing] = Vector3(gait["knee"] if early else -0.05, 0, 0)
-	targets["foot_" + swing] = Vector3(gait["ankle"] if early else 0.15, 0, 0)
-	targets["shin_" + st] = Vector3(gait["stance_knee"], 0, 0)
-	targets["foot_" + st] = Vector3(gait["stance_ankle"], 0, 0)
+	var hip_x: float = (float(gait["hip"]) * align if early else gait["hip_late"]) + cd * sag + cv * vs + fix[0]
+	var hip_z: float = side * float(gait["width"]) + gait["cd_side"] * lat + gait["cv_side"] * vl + side * fix[1]
+	targets["shin_" + swing] = Vector3((gait["knee"] if early else -0.05) + fix[2], 0, 0)
+	targets["foot_" + swing] = Vector3((gait["ankle"] if early else 0.15) + fix[3], 0, 0)
+	targets["shin_" + st] = Vector3(float(gait["stance_knee"]) + fix[4], 0, 0)
+	targets["foot_" + st] = Vector3(float(gait["stance_ankle"]) + fix[5], 0, 0)
 	# arms swing against the legs
 	targets["upper_arm_" + swing] = Vector3(-0.25, 0, 0)
 	targets["upper_arm_" + st] = Vector3(0.25, 0, 0)
@@ -710,7 +718,7 @@ func _walk(delta: float) -> void:
 	var tau_sw := (rotvec(aim * _q("thigh_" + swing).inverse()) * 300.0 - thigh_sw.angular_velocity * 30.0).limit_length(strength["thigh_" + swing])
 	# speed is kept by leaning: forward when slower than her pace, back when faster (and back to stop)
 	var pace: float = float(gait["pace"]) * align if ending == "" else 0.0
-	var lean: float = float(gait["lean"]) * align + align * clampf(float(gait["k_pace"]) * (pace - vs), -0.25, 0.25)
+	var lean: float = float(gait["lean"]) * align + align * clampf(float(gait["k_pace"]) * (pace - vs), -0.25, 0.25) + fix[6]
 	var tau_pelvis := _support(heading, lean, -1.0, delta)
 	var tau_st := (-tau_pelvis - tau_sw).limit_length(strength["thigh_" + st])
 	thigh_sw.apply_torque(tau_sw)
@@ -742,6 +750,25 @@ func _walk(delta: float) -> void:
 	pelvis.apply_torque(rest)
 	support_used += rest.length() * delta
 	walk_help += rest.length() * delta
+
+
+## The learned corrections for this tick (zeros without a policy). Sideways numbers are mirrored by the swinging
+## side, so one map serves both legs.
+func _policy(sag: float, lat: float, vs: float, vl: float, side: float) -> Array:
+	var out := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	if policy.size() != POLICY_IN * POLICY_OUT:
+		return out
+	var pelvis: RigidBody3D = parts["pelvis"]
+	var up: Vector3 = pelvis.global_basis.y
+	var w: Vector3 = pelvis.angular_velocity
+	var f := [sag, lat * side, vs, vl * side, phase_time / maxf(float(gait["step"]), 0.05),
+		up.dot(_forward()), up.dot(_right()) * side, w.dot(_right()), w.dot(_forward()) * side, 1.0]
+	for o in POLICY_OUT:
+		var sum := 0.0
+		for i in POLICY_IN:
+			sum += float(policy[o * POLICY_IN + i]) * f[i]
+		out[o] = clampf(sum, -0.3, 0.3)
+	return out
 
 
 func _limp() -> void:
