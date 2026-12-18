@@ -276,8 +276,9 @@ class Timeout(Exception):
 
 
 class Search:
-    def __init__(self, seconds: float = 4.0, clock=time.monotonic, max_nodes: int = 400_000):
+    def __init__(self, seconds: float = 4.0, clock=time.monotonic, max_nodes: int = 400_000, evaluate=None):
         self.seconds, self.clock, self.max_nodes = seconds, clock, max_nodes
+        self.evaluate = evaluate or globals()["evaluate"]  # 12-19: her learned evaluation, when she has one
         self.nodes = 0
         self.deadline = 0.0
 
@@ -301,7 +302,7 @@ class Search:
 
     def quiesce(self, pos: Position, alpha: int, beta: int, ply: int) -> int:
         self._tick()
-        stand = evaluate(pos)
+        stand = self.evaluate(pos)
         if stand >= beta:
             return stand
         alpha = max(alpha, stand)

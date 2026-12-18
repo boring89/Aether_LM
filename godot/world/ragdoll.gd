@@ -23,10 +23,10 @@ const PARTS := [
 	["head", "chest", "sphere", [0.10], 4.5, [0, 1.55, 0], [0, 1.44, 0], [-0.6, 0.5, -1.1, 1.1, -0.4, 0.4], 50],
 	["upper_arm_r", "chest", "capsule", [0.045, 0.30], 1.8, [0.21, 1.27, 0], [0.21, 1.41, 0], [-0.9, 2.8, -1.0, 1.0, -0.2, 2.6], 70],
 	["forearm_r", "upper_arm_r", "capsule", [0.04, 0.26], 1.1, [0.21, 1.0, 0], [0.21, 1.12, 0], [0.0, 2.4, -1.2, 1.2, 0, 0], 45],
-	["hand_r", "forearm_r", "box", [0.04, 0.16, 0.08], 0.45, [0.21, 0.78, 0], [0.21, 0.87, 0], [-1.0, 1.0, 0, 0, -0.4, 0.4], 10],
+	["hand_r", "forearm_r", "box", [0.04, 0.16, 0.08], 0.35, [0.21, 0.78, 0], [0.21, 0.87, 0], [-1.0, 1.0, 0, 0, -0.4, 0.4], 10],
 	["upper_arm_l", "chest", "capsule", [0.045, 0.30], 1.8, [-0.21, 1.27, 0], [-0.21, 1.41, 0], [-0.9, 2.8, -1.0, 1.0, -2.6, 0.2], 70],
 	["forearm_l", "upper_arm_l", "capsule", [0.04, 0.26], 1.1, [-0.21, 1.0, 0], [-0.21, 1.12, 0], [0.0, 2.4, -1.2, 1.2, 0, 0], 45],
-	["hand_l", "forearm_l", "box", [0.04, 0.16, 0.08], 0.45, [-0.21, 0.78, 0], [-0.21, 0.87, 0], [-1.0, 1.0, 0, 0, -0.4, 0.4], 10],
+	["hand_l", "forearm_l", "box", [0.04, 0.16, 0.08], 0.35, [-0.21, 0.78, 0], [-0.21, 0.87, 0], [-1.0, 1.0, 0, 0, -0.4, 0.4], 10],
 	["thigh_r", "pelvis", "capsule", [0.065, 0.42], 7.5, [0.09, 0.67, 0], [0.09, 0.88, 0], [-0.5, 2.1, -0.6, 0.6, -0.4, 0.8], 250],
 	["shin_r", "thigh_r", "capsule", [0.05, 0.40], 3.3, [0.09, 0.26, 0], [0.09, 0.46, 0], [-2.3, 0.0, 0, 0, 0, 0], 250],
 	["foot_r", "shin_r", "box", [0.09, 0.06, 0.24], 0.9, [0.09, 0.03, -0.05], [0.09, 0.07, 0], [-0.7, 0.5, 0, 0, -0.35, 0.35], 150],
@@ -36,6 +36,21 @@ const PARTS := [
 ]
 const NAMES := ["pelvis", "abdomen", "chest", "head", "upper_arm_r", "forearm_r", "hand_r", "upper_arm_l", "forearm_l",
 	"hand_l", "thigh_r", "shin_r", "foot_r", "thigh_l", "shin_l", "foot_l"]
+## M43 (12-19): the hands' fingers (the user's design, 12-16): five a hand, one bend joint each. Given for the right
+## hand, in the hand's frame at rest (its centre at the origin, its palm towards -x, the body's side); the left hand
+## is the mirror. Four fingers hang from the hand's lower edge, the thumb from its palm side, a little higher.
+## Each bends about the hand's z axis: a finger curls towards the palm (-z angle on the right), the thumb towards
+## the fingers (+z angle on the right), so the two close on what is between them. They touch the world only
+## (not her own body), and what they touch is numbers for her controllers ([[body-touch-numbers-only]]).
+## name, centre, joint point, length, radius, mass kg, [lo, hi] of the bend (right hand), strength N·m
+const FINGERS := [
+	["index", [0.005, -0.12, -0.03], [0.005, -0.08, -0.03], 0.08, 0.009, 0.02, [-1.4, 0.8], 1.5],
+	["middle", [0.005, -0.12, -0.01], [0.005, -0.08, -0.01], 0.08, 0.009, 0.02, [-1.4, 0.8], 1.5],
+	["ring", [0.005, -0.12, 0.01], [0.005, -0.08, 0.01], 0.08, 0.009, 0.02, [-1.4, 0.8], 1.5],
+	["little", [0.005, -0.115, 0.03], [0.005, -0.08, 0.03], 0.07, 0.008, 0.015, [-1.4, 0.8], 1.2],
+	["thumb", [-0.04, -0.095, 0.0], [-0.04, -0.06, 0.0], 0.07, 0.01, 0.025, [-0.8, 1.4], 2.0],
+]
+const FINGER_NAMES := ["index", "middle", "ring", "little", "thumb"]
 const SERVO := 14.0  # 1/s: how fast a joint closes its error
 const MAX_SPEED := 14.0  # rad/s
 
@@ -147,6 +162,123 @@ func build(at: Vector3, yaw: float) -> void:
 			_flag(j, axis, Generic6DOFJoint3D.FLAG_ENABLE_MOTOR, hi > lo)
 			_param(j, axis, Generic6DOFJoint3D.PARAM_ANGULAR_DRIVE_TORQUE_LIMIT, float(p[8]))
 		joints[p[0]] = j
+	if not OS.has_environment("AETHER_NO_FINGERS"):  # for comparing with the body before the hands
+		for side in ["r", "l"]:
+			_build_fingers(side)
+
+
+## Five fingers on one hand, each a small capsule on a bend joint (the hand's z axis), built at the hand's place now.
+func _build_fingers(side: String) -> void:
+	var hand: RigidBody3D = parts["hand_" + side]
+	var m := 1.0 if side == "r" else -1.0
+	for f in FINGERS:
+		var name: String = "%s_%s" % [f[0], side]
+		var b := RigidBody3D.new()
+		b.name = name
+		b.mass = f[5]
+		b.collision_layer = 2
+		b.collision_mask = 1
+		b.contact_monitor = true
+		b.max_contacts_reported = 4
+		b.can_sleep = false
+		var material := PhysicsMaterial.new()
+		material.friction = 1.0
+		b.physics_material_override = material
+		var shape := CollisionShape3D.new()
+		var cap := CapsuleShape3D.new()
+		cap.radius = f[4]
+		cap.height = f[3]
+		shape.shape = cap
+		b.add_child(shape)
+		add_child(b)
+		var c: Array = f[1]
+		var at: Array = f[2]
+		b.global_transform = hand.global_transform * Transform3D(Basis.IDENTITY, Vector3(c[0] * m, c[1], c[2]))
+		parts[name] = b
+		targets[name] = Vector3.ZERO
+		strength[name] = float(f[7])
+		parent_of[name] = hand.name
+		var bend: Array = f[6]
+		# the left hand's bend is the mirror: its angles turn the other way
+		var lim := [0.0, 0.0, 0.0, 0.0, bend[0], bend[1]] if side == "r" else [0.0, 0.0, 0.0, 0.0, -bend[1], -bend[0]]
+		limits[name] = lim
+		var j := Generic6DOFJoint3D.new()
+		add_child(j)
+		j.global_transform = hand.global_transform * Transform3D(Basis.IDENTITY, Vector3(at[0] * m, at[1], at[2]))
+		j.node_a = hand.get_path()
+		j.node_b = b.get_path()
+		for axis in 3:
+			var lo: float = lim[axis * 2]
+			var hi: float = lim[axis * 2 + 1]
+			_param(j, axis, Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT, -hi)
+			_param(j, axis, Generic6DOFJoint3D.PARAM_ANGULAR_UPPER_LIMIT, -lo)
+			_flag(j, axis, Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_LIMIT, true)
+			_flag(j, axis, Generic6DOFJoint3D.FLAG_ENABLE_MOTOR, hi > lo)
+			_param(j, axis, Generic6DOFJoint3D.PARAM_ANGULAR_DRIVE_TORQUE_LIMIT, float(f[7]))
+		joints[name] = j
+
+
+## A hand alone, for grasp practice (tools/grasp_try.gd): the hand held still by whatever moves it (kinematic), with
+## its five fingers. Nothing else of the body is built; the physics tick only reads touch and turns the fingers.
+func build_hand(at: Transform3D, side: String = "r") -> void:
+	mode = "hand"
+	var b := RigidBody3D.new()
+	b.name = "hand_" + side
+	b.mass = 0.35
+	b.collision_layer = 2
+	b.collision_mask = 1
+	b.contact_monitor = true
+	b.max_contacts_reported = 4
+	b.freeze = true
+	b.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(0.04, 0.16, 0.08)
+	shape.shape = box
+	b.add_child(shape)
+	add_child(b)
+	b.global_transform = at
+	parts[b.name] = b
+	_build_fingers(side)
+
+
+## Grasp mode (the user's design): the four fingers move as one, the thumb on its own. Each is a share of its range:
+## -1 wide open, 0 straight, 1 closed fully. ``squeeze`` (0..1) is the share of the fingers' strength used.
+func grip(side: String, fingers: float, thumb: float, squeeze: float = 1.0) -> void:
+	var m := 1.0 if side == "r" else -1.0
+	for f in FINGERS:
+		var name: String = "%s_%s" % [f[0], side]
+		var share: float = thumb if f[0] == "thumb" else fingers
+		var bend: Array = f[6]
+		# closing is towards the far end of the range from the opening side
+		var angle: float
+		if f[0] == "thumb":
+			angle = share * (bend[1] if share > 0 else -bend[0])
+		else:
+			angle = -share * (-bend[0] if share > 0 else bend[1])
+		targets[name] = Vector3(0, 0, angle * m)
+		for axis in 3:
+			_param(joints[name], axis, Generic6DOFJoint3D.PARAM_ANGULAR_DRIVE_TORQUE_LIMIT, float(f[7]) * clampf(squeeze, 0.0, 1.0))
+
+
+## Normal mode: each finger on its own, five shares (index, middle, ring, little, thumb) from 0 straight to 1 closed.
+func finger_shares(side: String, shares: Array) -> void:
+	var m := 1.0 if side == "r" else -1.0
+	for i in mini(shares.size(), FINGERS.size()):
+		var f: Array = FINGERS[i]
+		var share := clampf(float(shares[i]), 0.0, 1.0)
+		var bend: Array = f[6]
+		var angle: float = share * bend[1] if f[0] == "thumb" else share * bend[0]
+		targets["%s_%s" % [f[0], side]] = Vector3(0, 0, angle * m)
+
+
+## What each finger of a hand touches now: the count of contacts and the rough force (numbers, for controllers).
+func finger_touch(side: String) -> Dictionary:
+	var out := {}
+	for f in FINGER_NAMES:
+		var c: Dictionary = contacts.get("%s_%s" % [f, side], {})
+		out[f] = [1 if c.get("touch", false) else 0, snappedf(float(c.get("force", 0.0)), 0.1)]
+	return out
 
 
 static func _param(j: Generic6DOFJoint3D, axis: int, param: int, value: float) -> void:

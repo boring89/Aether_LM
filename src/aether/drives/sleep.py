@@ -44,6 +44,8 @@ class SleepMixin:
     dreams_per_sleep = 3  # 12-16, the user's yes to a longer sleep: 2 → 3
     walk_practice = False  # M43 S7: on in the app when she has a body in a real world
     walk_seconds = 1200.0  # how long her body practises walking a sleep
+    chess_practice = False  # 12-19: her chess evaluation learns from games against herself while she sleeps
+    chess_seconds = 900.0
     map_rounds = 5  # 12-16: the map step repeats while things wait, at most this many batches a sleep
     activity_weight = 300.0  # each thing done counts like five more minutes awake
     # M43 S2: set by the daemon. ``update_hook()`` applies a staged update and restarts, or returns why not;
@@ -77,6 +79,9 @@ class SleepMixin:
         if self.walk_practice and self._can("Spine.Practise"):  # M43 S7: her body practises while she sleeps
             steps.insert(1, "walk")
             steps.append("walk_wait")
+        if self.chess_practice and self._can("Spine.Practise"):
+            steps.insert(1, "chess")
+            steps.append("chess_wait")
         if self.update_hook is not None and self.update_waiting():  # M43 S2: a staged update, last of all
             steps.append("update")
         self.inner["asleep"] = {"since": self.clock(), "steps": steps, "done": [], "archived": 0, "summaries": 0,
@@ -124,6 +129,17 @@ class SleepMixin:
                 state["steps"].insert(0, "walk_wait")
             elif (state.get("walk") or {}).get("started"):
                 state["walk"] = (value or {}).get("last") or {"unfinished": True}
+        elif step == "chess":  # 12-19: games against herself in the Spine's background, like the walking
+            started = self.wait_alive(self.request("Spine.Practise", {"skill": "chess", "op": "start",
+                                                                       "seconds": self.chess_seconds}), 30)
+            state["chess"] = {"started": bool(started.ok and (started.value or {}).get("running"))}
+        elif step == "chess_wait":
+            seen = self.wait_alive(self.request("Spine.Practise", {"skill": "chess", "op": "status"}), 30)
+            value = seen.value if seen.ok else {}
+            if (value or {}).get("running") and self.clock() - state["since"] < self.chess_seconds + 600:
+                state["steps"].insert(0, "chess_wait")
+            elif (state.get("chess") or {}).get("started"):
+                state["chess"] = (value or {}).get("last") or {"unfinished": True}
         elif step == "update":  # M43 S2: the daemon applies it and restarts, or says why not (it then waits)
             try:
                 state["update"] = self.update_hook()
@@ -203,6 +219,15 @@ class SleepMixin:
                          + (f", and now walks with {round(practised['help'] * 100)}% of the helping hand, "
                             f"from {round(practised['help_from'] * 100)}%)" if practised["help"] < practised["help_from"]
                             else f", still {round(practised['help'] * 100)}% of the helping hand)"))
+            held = (practised.get("grasp") or {}).get("mastered")
+            if held is not None:  # M43 hands: the things her hand now holds, in her practice
+                parts.append(f"my hand practised grasping ({practised['grasp']['tries']} tries"
+                             + (f"; it can hold {', '.join(held)})" if held else ", nothing held yet)"))
+        played = state.get("chess")
+        if played and played.get("rounds"):
+            parts.append(f"played {played['games']} chess games against myself"
+                         + (f" and kept a better sense of what a position is worth (generation {played['generation']})"
+                            if played["kept"] else ", and my sense of what a position is worth stayed as it was"))
         if dreams:
             parts.append(f"dreamt {dreams} time{'s' * (dreams != 1)}"
                          + (f" and woke with a thought: {state['insights'][-1]}" if state["insights"] else ""))
@@ -213,6 +238,7 @@ class SleepMixin:
                                   "mapped": state.get("mapped"),
                                   "insights": [i[:200] for i in state["insights"]],
                                   **({"walk": state["walk"]} if state.get("walk") else {}),
+                                  **({"chess": state["chess"]} if state.get("chess") else {}),
                                   # 12-17: why a staged update waited was lost; it is kept with the sleep now
                                   **({"update": state["update"]} if state.get("update") else {})})
         self._emit(SLEEP, {"state": "awake"})

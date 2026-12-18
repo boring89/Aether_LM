@@ -343,6 +343,11 @@ func _on_event(e: Dictionary) -> void:
 		ragdoll.gesture("reach")
 	elif e["kind"] == "throw":
 		ragdoll.gesture("throw")
+	if e["kind"] in ["pick_up", "place", "plant", "throw", "drop", "make", "break"] and ragdoll != null:
+		# M43 hands: her right hand closes round what she holds, gently, and opens when it is let go. What she
+		# holds is still the rules' (the physics grasp is practised apart, tools/grasp_try.gd)
+		var holding: bool = server.rules.body["holding"] != null
+		ragdoll.grip("r", 0.5 if holding else 0.0, 0.5 if holding else 0.0, 0.3)
 
 
 func _solids() -> void:

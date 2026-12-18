@@ -12,7 +12,7 @@ from pathlib import Path
 from ..core import AbstractComponent, Result, Schema
 from ..core.hotswap import HotSwappable
 from ..security import Risk
-from . import chess, cipher, walk
+from . import chess, chess_learn, cipher, grasp, walk
 from .habits import START, Habits
 from .planner import NEEDS, plan
 
@@ -29,6 +29,12 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         self.seq = 0
         self.habits = Habits()
         self.walk_run = walk.godot_try  # M43 S7: one try on a headless copy of her body
+        self.grasp_run = grasp.godot_try  # M43 hands (12-19): one grasp on a headless copy of her hand
+        self.grasp_share = 1 / 3  # of a practice's time, after walking
+        self.chess_thread: threading.Thread | None = None  # 12-19: her chess evaluation, learned from games
+        self.chess_last: dict | None = None
+        self.chess_workers = 3
+        self._chess_eval = (None, None)  # (the file's mtime, the evaluation)
         self.walk_thread: threading.Thread | None = None
         self.walk_last: dict | None = None
 
@@ -57,7 +63,8 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
                        "Her decoding look: the likeliest readings of a shifted message, each with its shift and how "
                        "English it looks", Risk.LOW)
         dmz.capability("Spine.Practise", Schema.struct(
-            skill=Schema(str, description="walk"), op=Schema(str, description="start or status"),
+            skill=Schema(str, description="walk (with grasping after it) or chess"),
+            op=Schema(str, description="start or status"),
             seconds=Schema(float, minimum=30.0, maximum=3600.0, optional=True)),
             "M43 S7: her walking practice on a headless copy of her body, letting go of the helping hand as she "
             "manages; start runs it in the background, status says how it went", Risk.LOW)
@@ -108,8 +115,35 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         except (OSError, ValueError):
             return {}
 
+    @property
+    def grasp_path(self) -> Path:
+        return self.folder / "grasp.json"
+
+    def grasp_state(self) -> dict:
+        try:
+            return json.loads(self.grasp_path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _grasp_practise(self, seconds: float) -> dict:
+        """Her hand's practice, after walking: rounds of a few minutes, saved after each."""
+        practice = grasp.Practice(self.grasp_state(), run=self.grasp_run)
+        end = time.monotonic() + seconds
+        total = {"rounds": 0, "kept": 0, "tries": 0, "from": practice.thing}
+        while time.monotonic() < end - 5 and not practice.done:
+            done = practice.session(min(180.0, end - time.monotonic()))
+            for k in ("rounds", "kept", "tries"):
+                total[k] += done[k]
+            tmp = self.grasp_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(practice.state()))
+            tmp.replace(self.grasp_path)
+        return {**total, "thing": practice.thing, "mastered": sorted(practice.mastered)}
+
     def _walk_practise(self, seconds: float) -> None:
-        """The practice thread: in rounds of a few minutes, saved after each, so a restart loses little."""
+        """The practice thread: in rounds of a few minutes, saved after each, so a restart loses little. Walking
+        first; the last third of the time (grasp_share) her hand practises grasping."""
+        hand = seconds * self.grasp_share if self.grasp_run is not None else 0.0
+        seconds -= hand
         state = self.walk_state()
         if not state.get("gait"):
             try:
@@ -130,9 +164,71 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
                 tmp.replace(self.walk_path)
             self.walk_last = {**total, "help": practice.help, "best": round(practice.best, 3) if practice.best is not None else None,
                               "level": practice.level, "ended": self.clock()}
+            if hand >= 30:
+                self.walk_last["grasp"] = self._grasp_practise(hand)
+                self.walk_last["ended"] = self.clock()
         except Exception as exc:  # noqa: BLE001 - reported by status, never raised into the bus
             self.log.warning("walking practice failed: %s", exc)
             self.walk_last = {**total, "error": str(exc)[:200], "ended": self.clock()}
+
+    # ------------------------------------------------------------------ chess: an evaluation learned from games
+
+    @property
+    def chess_path(self) -> Path:
+        return self.folder / "chess.json"
+
+    def chess_state(self) -> dict:
+        try:
+            return json.loads(self.chess_path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def chess_evaluation(self):
+        """Her learned evaluation if she has kept one (read again when the file changes), else the hand-written."""
+        try:
+            mtime = self.chess_path.stat().st_mtime
+        except OSError:
+            return None
+        if self._chess_eval[0] != mtime:
+            table = self.chess_state().get("table")
+            self._chess_eval = (mtime, chess_learn.make_eval(table) if table else None)
+        return self._chess_eval[1]
+
+    def _chess_practise(self, seconds: float) -> None:
+        practice = chess_learn.Practice(self.chess_state(), workers=self.chess_workers)
+        end = time.monotonic() + seconds
+        total = {"rounds": 0, "kept": 0, "games": 0, "from": practice.generation}
+        try:
+            while time.monotonic() < end - 90:  # a round is about a minute and a half
+                done = practice.round()
+                total["rounds"] += 1
+                total["kept"] += done["kept"]
+                total["games"] += done["games"]
+                total["match"] = done["match"]
+                tmp = self.chess_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(practice.state()))
+                tmp.replace(self.chess_path)
+            self.chess_last = {**total, "generation": practice.generation, "ended": self.clock()}
+        except Exception as exc:  # noqa: BLE001 - reported by status, never raised into the bus
+            self.log.warning("chess practice failed: %s", exc)
+            self.chess_last = {**total, "error": str(exc)[:200], "ended": self.clock()}
+
+    def _chess(self, params) -> Result:
+        running = self.chess_thread is not None and self.chess_thread.is_alive()
+        if params["op"] == "status":
+            state = self.chess_state()
+            return Result.completed(source=self.name, value={
+                "running": running, "last": self.chess_last, "generation": state.get("generation", 0),
+                "games": state.get("games", 0)})
+        if params["op"] != "start":
+            return self.reject("INVALID_PARAMS", "op is start or status")
+        if running:
+            return Result.completed(source=self.name, value={"started": False, "running": True})
+        self.chess_last = None
+        self.chess_thread = threading.Thread(target=self._chess_practise, args=(float(params.get("seconds") or 900),),
+                                             name="aether-spine-chess", daemon=True)
+        self.chess_thread.start()
+        return Result.completed(source=self.name, value={"started": True, "running": True})
 
     @staticmethod
     def _controller(mastered: dict | None) -> dict | None:
@@ -143,7 +239,7 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
 
     def _walk(self, params) -> Result:
         if params["skill"] != "walk":
-            return self.reject("INVALID_PARAMS", "only walk can be practised here")
+            return self.reject("INVALID_PARAMS", "walk or chess can be practised here")
         running = self.walk_thread is not None and self.walk_thread.is_alive()
         if params["op"] == "status":
             state = self.walk_state()
@@ -153,7 +249,8 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
                 "gait": state.get("gait"), "tries": state.get("tries", 0),
                 # what her body in the world takes: the gait and help with which every walk arrived (the world's
                 # names take hyphens: hip-late, cd-side)
-                "controller": self._controller(state.get("mastered"))})
+                "controller": self._controller(state.get("mastered")),
+                "grasp": sorted((self.grasp_state().get("mastered") or {}))})
         if params["op"] != "start":
             return self.reject("INVALID_PARAMS", "op is start or status")
         if running:
@@ -172,7 +269,7 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
                 return self.reject("INVALID_PARAMS", "at most 2000 characters")
             return Result.completed(source=self.name, value=cipher.look(params["text"], int(params.get("top") or 3)))
         if name == "Spine.Practise":  # no lock: it starts a thread or reads a file
-            return self._walk(params)
+            return self._chess(params) if params["skill"] == "chess" else self._walk(params)
         if name == "Spine.Look":  # no lock: it holds no state, and a search must not block plans
             pos = chess.Position.from_fen()
             for text in params["moves"]:
@@ -180,7 +277,8 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
                 if move is None:
                     return self.reject("INVALID_PARAMS", f"{text!r} is not a legal move here")
                 pos = pos.play(move)
-            seen = chess.Search(seconds=float(params.get("seconds") or 4.0)).look(pos, int(params.get("top") or 3))
+            seen = chess.Search(seconds=float(params.get("seconds") or 4.0),
+                                evaluate=self.chess_evaluation()).look(pos, int(params.get("top") or 3))
             for m in seen["moves"]:
                 m["says"] = chess.describe(m["score"])
             return Result.completed(source=self.name, value=seen)

@@ -270,6 +270,7 @@ def run() -> int:
             app.drives.enable_lanes()
         app.drives.desktop_on = settings.DESKTOP  # M39: using the VM's desktop, in the daemon only
         app.drives.reflex_on = settings.REFLEX  # M43: reflex games, in the daemon only
+        app.drives.chess_practice = settings.CHESS_PRACTICE  # 12-19: chess learned at sleep, daemon only
         _pace(app, "local" if settings.is_local_url(settings.MODEL_URL) else "remote")
     _attach_eyes(app)  # M40: the eyes on the workshop's desktop, in the daemon only
     daemon = Daemon(app)

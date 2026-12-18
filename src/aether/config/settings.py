@@ -61,6 +61,8 @@ DRIVES_LANES = int(os.environ.get("AETHER_LANES", "2"))
 DESKTOP = os.environ.get("AETHER_DESKTOP", "1").lower() in ("1", "true", "yes")
 # M43 (12-19): reflex games, played by a controller she writes and runs in her VM (no model in the loop)
 REFLEX = os.environ.get("AETHER_REFLEX", "1").lower() in ("1", "true", "yes")
+# 12-19: her chess evaluation learned from games against herself, at sleep
+CHESS_PRACTICE = os.environ.get("AETHER_CHESS_PRACTICE", "1").lower() in ("1", "true", "yes")
 # M40 (12-13): general eyes for the desktop (aether.perception.eyes): elements, change after each action, a visual
 # vocabulary she builds. Read only by the daemon, as DESKTOP is; 0 leaves M39's OCR lines alone. Her sight names at
 # most EYES_NAMES_PER_DAY unknown icons a day (one small picture each).
