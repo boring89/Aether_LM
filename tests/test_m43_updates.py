@@ -76,6 +76,19 @@ class UpdatesTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "moved"):
             updates.apply(self.root, self.data)
 
+    def test_a_commit_already_on_disk_is_staged_against_what_runs(self):
+        # 12-18: committed in the live checkout, so HEAD is the new code but the daemon still runs the old
+        updates.mark_running(self.root, self.data, self.base)
+        subprocess.run(["git", "-C", str(self.root), "merge", "-q", "--ff-only", "next"], check=True)
+        record = updates.stage(self.root, self.data, "next", "two", "OK")
+        self.assertEqual(record["base"], self.base)  # not HEAD: the diff is what runs → what will run
+        self.assertEqual(updates.changed_files(self.root, record["base"], record["commit"]), ["a.txt"])
+        subprocess.run(["git", "-C", str(self.root), "commit", "-q", "--allow-empty", "-m", "a log entry"],
+                       check=True)  # and the checkout may move on past it
+        done = updates.apply(self.root, self.data)  # nothing to merge: only the restart is owed
+        self.assertEqual(done["commit"], self.next)
+        self.assertIsNone(updates.pending(self.data))
+
     def test_the_restart_rules(self):
         db = conversation(self.tmp / "c.db", "assistant")
         idle = lambda: False  # noqa: E731

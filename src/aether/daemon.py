@@ -277,6 +277,11 @@ def run() -> int:
     if app.drives is not None:  # M43 S2: staged updates go in at her next sleep
         app.drives.update_hook = _update_hook(daemon)
     daemon.hot_updates = _hot_updates(daemon)  # M43 S4: or at once, when they need no restart
+    try:  # 12-18: which commit runs, for staging and the hot path (updates.mark_running)
+        from aether import updates
+        updates.mark_running(settings.PROJECT_ROOT, settings.DATA_DIR)
+    except Exception as exc:  # noqa: BLE001 - not a git checkout: staging falls back to HEAD
+        logging.getLogger("aether.Daemon").warning("could not record the running commit: %s", exc)
     signal.signal(signal.SIGTERM, daemon.stop)
     signal.signal(signal.SIGINT, daemon.stop)
     PIDFILE.write_text(str(os.getpid()))

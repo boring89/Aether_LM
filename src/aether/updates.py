@@ -46,8 +46,34 @@ def git(root: Path, *args: str) -> str:
                           timeout=60).stdout.strip()
 
 
+def mark_running(root: Path, data_dir: Path, commit: str | None = None) -> str:
+    """12-18: the commit the daemon runs, written at its start and after a hot update. HEAD alone cannot say: a
+    commit made in the live checkout is on disk but not running, and staging it gave an empty diff, which the hot
+    path took for 'nothing that runs' (the hybrid search, 09:49)."""
+    commit = commit or git(root, "rev-parse", "HEAD")
+    folder(data_dir).mkdir(parents=True, exist_ok=True)
+    tmp = folder(data_dir) / "running.tmp"
+    tmp.write_text(json.dumps({"commit": commit}))
+    tmp.replace(folder(data_dir) / "running.json")
+    return commit
+
+
+def running(data_dir: Path) -> str | None:
+    try:
+        return json.loads((folder(data_dir) / "running.json").read_text())["commit"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _is_ancestor(root: Path, a: str, b: str) -> bool:
+    return subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", a, b],
+                          timeout=60).returncode == 0
+
+
 def stage(root: Path, data_dir: Path, commit: str, what: str, suite: str, clock=time.time) -> dict:
-    base = git(root, "rev-parse", "HEAD")
+    head = git(root, "rev-parse", "HEAD")
+    run = running(data_dir)
+    base = run if run and _is_ancestor(root, run, head) else head  # what runs, not merely what is on disk
     full = git(root, "rev-parse", "--verify", commit + "^{commit}")
     subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", base, full], check=True, timeout=60)
     record = {"base": base, "commit": full, "what": what, "suite": suite, "staged": clock()}
@@ -84,11 +110,16 @@ def _apply(root: Path, data_dir: Path, clock=time.time) -> dict:
     record = pending(data_dir)
     if record is None:
         raise RuntimeError("nothing pending")
-    if git(root, "rev-parse", "HEAD") != record["base"]:
+    head = git(root, "rev-parse", "HEAD")
+    if _is_ancestor(root, record["commit"], head):
+        pass  # 12-18: already on disk (committed in the live checkout); only the restart or the swap is owed
+    elif head != record["base"] and not (_is_ancestor(root, record["base"], head)
+                                         and _is_ancestor(root, head, record["commit"])):
         raise RuntimeError("the checkout moved since the update was staged")
-    if git(root, "status", "--porcelain", "--untracked-files=no"):
+    elif git(root, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("the checkout has changes of its own")
-    git(root, "merge", "--ff-only", record["commit"])
+    else:
+        git(root, "merge", "--ff-only", record["commit"])
     done = dict(record, applied=clock())
     applied = folder(data_dir) / "applied"
     applied.mkdir(parents=True, exist_ok=True)
@@ -209,4 +240,5 @@ def _apply_hot(root: Path, data_dir: Path, core, replaced=None, clock=time.time)
                                  "suite": done.get("suite", ""), "staged": clock(), "on_disk": True,
                                  "hot": f"waits for sleep: {exc}"[:300]})
         return dict(done, hot=False, swapped=swapped, refused=str(exc)[:300])
+    mark_running(root, data_dir, done["commit"])
     return dict(done, hot=True, swapped=swapped)
