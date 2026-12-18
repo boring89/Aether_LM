@@ -236,6 +236,7 @@ def default_policy() -> Policy:
         .allow("Drives", Operation.EXEC, "Spine.Habit")
         .allow("Drives", Operation.EXEC, "Spine.Look")  # M43 S6: her chess look-ahead
         .allow("Drives", Operation.EXEC, "Spine.Practise")  # M43 S7: her walking practice, at sleep
+        .allow("Drives", Operation.EXEC, "Spine.Decode")  # her decoding look, for shifted messages
         .allow("Drives", Operation.EXEC, "World.*")  # M45: the 3D world (exists only with AETHER_WORLD=1)
         .allow("User", Operation.EXEC, "World.*")
         # M42 (docs/m42.md §5): the online VM (exists only with AETHER_VM_NET=1). Its own runs for the drives,

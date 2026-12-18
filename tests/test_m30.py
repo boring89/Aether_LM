@@ -317,6 +317,27 @@ class PlayTest(Base):
         self.assertIn("用推理，答錯了，正確答案是 5", results[-1]["memory"])
 
 
+class DecodeLookTest(Base):
+    def test_her_decoding_look_is_shown_for_a_shifted_message(self):
+        import random as _random
+        from aether.drives import puzzles as _puzzles
+        drives = self.drives
+        puzzle = _puzzles.caesar(_random.Random(3), 5)
+        self.model.puzzle_reply = f"The first reading reads as English.\nANSWER: {puzzle.answer}"
+        prompts = []
+        chat = self.model.chat
+        self.model.chat = lambda messages, tools=None: prompts.append(messages[0]["content"]) or chat(messages, tools)
+        tried = drives.attempt_puzzle(puzzle, learn=True)
+        self.assertIn("Your own decoding look", prompts[-1])
+        self.assertIn(f'"{puzzle.answer}"', prompts[-1])
+        self.assertTrue(tried["right"])
+        self.assertEqual(tried["look"], {"followed": True, "best_right": True})
+        drives.attempt_puzzle(puzzle, learn=False)  # the daily exam measures her alone
+        self.assertNotIn("decoding look", prompts[-1])
+        other = _puzzles.make(_random.Random(1), "number", 2)
+        self.assertNotIn("look", drives.attempt_puzzle(other, learn=True))  # only for shifted messages
+
+
 class QuizTest(Base):
     def test_it_remembers_or_goes_back_to_read_again(self):
         drives = self.drives

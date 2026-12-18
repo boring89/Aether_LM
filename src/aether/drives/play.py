@@ -189,7 +189,7 @@ class PlayMixin:
         how = "用我留下的程式" if tried["kept"] else ("用寫程式" if tried["program"] else "用推理")
         verdict = "答對了" if right else f"答錯了，正確答案是 {puzzle.answer}"
         return {"game": "puzzle", "kind": puzzle.kind, "level": puzzle.level, "good": right, "program": tried["program"],
-                "kept": tried["kept"], "saved": tried["saved"],
+                "kept": tried["kept"], "saved": tried["saved"], **({"look": tried["look"]} if "look" in tried else {}),
                 "memory": f"我解了一題{_KIND_ZH.get(puzzle.kind, puzzle.kind)}謎題（難度 {puzzle.level}），{how}，"
                           f"{verdict}。" + ("我把這個程式留下來，下次同類的題目先用它。" if tried["saved"] else "")}
 
@@ -223,7 +223,9 @@ class PlayMixin:
             if given is not None:
                 note = KEPT_NOTE.format(record=f"right {kept.get('won', 0)} times, wrong {kept.get('lost', 0)}",
                                         given=given[:80], code=kept["code"][:3000])
-        reply = self.model.chat([{"role": "system", "content": PUZZLE_PROMPT.format(kept=note)},
+        decoded = self._decode_look(puzzle) if learn else None  # not in the daily exam: it measures her alone
+        reply = self.model.chat([{"role": "system", "content": PUZZLE_PROMPT.format(kept=note)
+                                  + (decoded["text"] if decoded else "")},
                                  {"role": "user", "content": puzzle.question}])
         text = self._clean(reply.content)
         answer = re.search(r"ANSWER\s*[:：]\s*(.+)", text)
@@ -239,7 +241,30 @@ class PlayMixin:
             solvers[puzzle.kind] = {"code": program.group(1)[:6000], "won": 1, "lost": 0, "since": self.clock(),
                                     "level": puzzle.level}
             saved = True
-        return {"right": right, "given": given, "program": used_program, "kept": False, "saved": saved}
+        out = {"right": right, "given": given, "program": used_program, "kept": False, "saved": saved}
+        if decoded:  # how often her answer is her decoding look's first reading
+            out["look"] = {"followed": " ".join(decoded["best"].lower().split()) in " ".join(given.lower().split()),
+                           "best_right": puzzle.check(decoded["best"])}
+        return out
+
+    def _decode_look(self, puzzle) -> dict | None:
+        """Her decoding look in the Spine, for a shifted message: the likeliest readings, shown as a suggestion;
+        she still answers. None for other puzzles, or when the Spine cannot look."""
+        if puzzle.kind != "cipher" or not self._can("Spine.Decode"):
+            return None
+        secret = puzzle.question.rsplit(":", 1)[-1].strip()
+        try:
+            result = self.request("Spine.Decode", {"text": secret, "top": 3}).wait(30)
+        except Exception:  # noqa: BLE001 - the puzzle goes on without it
+            return None
+        readings = (result.value or {}).get("readings") if getattr(result, "ok", False) else None
+        if not readings:
+            return None
+        lines = "\n".join(f"- shift {r['shift']}: \"{r['text']}\" (looks like English: {r['score']:+.1f})"
+                          for r in readings)
+        return {"best": readings[0]["text"],
+                "text": "\n\nYour own decoding look tried every shift; the readings most like English (a "
+                        "suggestion, the answer is yours):\n" + lines}
 
     # ------------------------------------------------------------------ text adventures
 

@@ -56,12 +56,27 @@ class SearchTest(unittest.TestCase):
         self.assertTrue(all(m["score"] is not None for m in seen["moves"]))
 
 
+class DecodeTest(unittest.TestCase):
+    def test_the_likeliest_reading_of_a_shifted_message(self):
+        from aether.spine import cipher
+        seen = cipher.look(cipher.shift_text("the storm broke the mast two days ago", -3))
+        self.assertEqual(seen["readings"][0], {"shift": 3, "text": "the storm broke the mast two days ago",
+                                               "score": seen["readings"][0]["score"]})
+        self.assertEqual(len(seen["readings"]), 3)
+        self.assertGreater(seen["readings"][0]["score"], seen["readings"][1]["score"])
+
+
 class LookCapabilityTest(AppCase):
     def test_spine_looks_from_the_moves_so_far(self):
         result = self.drives.request("Spine.Look", {"moves": ["f2f3", "e7e5", "g2g4"], "seconds": 2.0}).wait(30)
         self.assertTrue(result.ok, result.message)
         self.assertEqual(result.value["moves"][0]["move"], "d8h4")  # the fool's mate
         self.assertEqual(result.value["moves"][0]["says"], "mate in 1 for you")
+
+    def test_spine_decodes(self):
+        result = self.drives.request("Spine.Decode", {"text": "wkh rog oleudub"}).wait(30)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(result.value["readings"][0]["text"], "the old library")
 
     def test_an_illegal_move_is_refused(self):
         result = self.drives.request("Spine.Look", {"moves": ["e2e5"]}).wait(30)

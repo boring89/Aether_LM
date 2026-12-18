@@ -12,7 +12,7 @@ from pathlib import Path
 from ..core import AbstractComponent, Result, Schema
 from ..core.hotswap import HotSwappable
 from ..security import Risk
-from . import chess, walk
+from . import chess, cipher, walk
 from .habits import START, Habits
 from .planner import NEEDS, plan
 
@@ -51,6 +51,11 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
             seconds=Schema(float, minimum=0.5, maximum=8.0, optional=True)),
             "M43 S6: her own chess look-ahead: the best few moves, each with its score and expected line",
             Risk.LOW)
+        dmz.capability("Spine.Decode", Schema.struct(text=Schema(str, description="A message whose letters were "
+                                                                       "all shifted by one secret amount"),
+                                                     top=Schema(int, minimum=1, maximum=5, optional=True)),
+                       "Her decoding look: the likeliest readings of a shifted message, each with its shift and how "
+                       "English it looks", Risk.LOW)
         dmz.capability("Spine.Practise", Schema.struct(
             skill=Schema(str, description="walk"), op=Schema(str, description="start or status"),
             seconds=Schema(float, minimum=30.0, maximum=3600.0, optional=True)),
@@ -162,6 +167,10 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         return Result.completed(source=self.name, value={"started": True, "running": True})
 
     def on_request(self, name, params):
+        if name == "Spine.Decode":  # no lock: it holds no state
+            if len(params["text"]) > 2000:
+                return self.reject("INVALID_PARAMS", "at most 2000 characters")
+            return Result.completed(source=self.name, value=cipher.look(params["text"], int(params.get("top") or 3)))
         if name == "Spine.Practise":  # no lock: it starts a thread or reads a file
             return self._walk(params)
         if name == "Spine.Look":  # no lock: it holds no state, and a search must not block plans
