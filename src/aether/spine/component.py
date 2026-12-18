@@ -235,6 +235,8 @@ class SpineComponent(HotSwappable, AbstractComponent):  # M43 S4: its state is o
         if not mastered or not mastered.get("gait"):
             return None
         return {**{k.replace("_", "-"): mastered["gait"][k] for k in walk.RANGES if k in mastered["gait"]},
+                # her learned feedback: all its weights once any is set, so a weight gone back to zero is sent too
+                **({f"w-{i}": w for i, w in enumerate(mastered["policy"])} if any(mastered.get("policy") or []) else {}),
                 "help": mastered["help"]}
 
     def _walk(self, params) -> Result:

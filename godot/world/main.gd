@@ -332,6 +332,14 @@ func _walk_controller(params: Dictionary) -> void:
 			ragdoll.walk_limit = 400.0 * share
 			ragdoll.lift_limit = 400.0 * share
 			ragdoll.lead_limit = 600.0 * share
+		elif k.begins_with("w-") and k.substr(2).is_valid_int():  # M43: her learned feedback, weight by weight
+			var i := int(k.substr(2))
+			if ragdoll.policy.size() != ragdoll.POLICY_IN * ragdoll.POLICY_OUT:
+				ragdoll.policy = []
+				ragdoll.policy.resize(ragdoll.POLICY_IN * ragdoll.POLICY_OUT)
+				ragdoll.policy.fill(0.0)
+			if i < ragdoll.policy.size():
+				ragdoll.policy[i] = float(params[k])
 		elif ragdoll.gait.has(k.replace("-", "_")):  # the world's names have hyphens, the gait's underscores
 			ragdoll.gait[k.replace("-", "_")] = float(params[k])
 

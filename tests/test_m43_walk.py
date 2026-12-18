@@ -88,6 +88,19 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(practice.policy, before)
 
 
+class ControllerTest(unittest.TestCase):
+    def test_the_world_gets_her_feedback_weights_with_hyphens(self):
+        from aether.spine.component import SpineComponent
+        none = SpineComponent._controller({"gait": {"hip_late": 0.1}, "help": 0.5, "policy": [0.0] * 70})
+        self.assertEqual(none, {"hip-late": 0.1, "help": 0.5})
+        policy = [0.0] * 70
+        policy[3] = 0.2
+        some = SpineComponent._controller({"gait": {"hip_late": 0.1}, "help": 0.5, "policy": policy})
+        self.assertEqual(some["w-3"], 0.2)
+        self.assertEqual(some["w-0"], 0.0)  # every weight goes, so a weight back at zero is sent
+        self.assertEqual(len([k for k in some if k.startswith("w-")]), 70)
+
+
 class SpinePractiseTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
