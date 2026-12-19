@@ -80,6 +80,10 @@ class AbstractComponent:
     #: M15: a handler running longer than this counts as stuck and the component is restarted.
     #: None for components whose work legitimately takes minutes (the LLM has its own timeouts).
     hang_timeout: float | None = 120.0
+    #: 12-19: while a handler runs, the thread is alive and ``hang_timeout`` judges it; a heartbeat lapse counts
+    #: only past this many seconds (a backstop for components without a hang timeout). The VM, busy in one
+    #: program run or story turn, was called unhealthy after 30 s four times on 12-19.
+    busy_heartbeat_timeout: float = 600.0
 
     def __init__(self, name: str | None = None):
         self.name = name or type(self).name or type(self).__name__
@@ -230,7 +234,8 @@ class AbstractComponent:
             state is S.RUNNING
             and heartbeat_age is not None
             # an idle thread only beats every poll_interval
-            and heartbeat_age > max(heartbeat_timeout, 2 * self.poll_interval)
+            and heartbeat_age > max(heartbeat_timeout if busy is None else self.busy_heartbeat_timeout,
+                                    2 * self.poll_interval)
         ):
             healthy, reason = False, f"no heartbeat for {heartbeat_age:.1f}s"
 

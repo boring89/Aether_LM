@@ -284,6 +284,7 @@ class HealthTest(unittest.TestCase):
     def test_health_report_and_alert(self):
         class Slow(AbstractComponent):
             name = "Slow"
+            busy_heartbeat_timeout = 0.2  # 12-19: a busy handler lapses only past this backstop
 
             def define(self, dmz):
                 dmz.capability("Slow.Work")

@@ -103,3 +103,31 @@ class VMBootBeatTest(unittest.TestCase):
         thread.start()
         thread.join(10)
         self.assertEqual(caught["code"], "AGENT_TIMEOUT")
+
+
+class BusyHeartbeatTest(unittest.TestCase):
+    """12-19: a component busy in a handler is judged by its hang timeout, not by the 30 s heartbeat."""
+
+    def make(self, busy, age):
+        from aether.core.component.lifecycle import LifecycleState
+        from aether.core.runtime.clock import Clock
+
+        class Running(Waiter):
+            state = property(lambda self: LifecycleState.RUNNING)
+        comp = Running()
+        comp._thread = threading.current_thread()
+        comp.hang_timeout = None
+        comp._busy = ("work", Clock.get_current_time_nanosecond()) if busy else None
+        comp._heartbeat_ns = Clock.get_current_time_nanosecond() - int(age * 1e9)
+        return comp
+
+    def test_busy_past_thirty_seconds_is_still_healthy(self):
+        self.assertTrue(self.make(busy=True, age=60).health(30.0).healthy)
+
+    def test_idle_past_thirty_seconds_is_unhealthy(self):
+        health = self.make(busy=False, age=60).health(30.0)
+        self.assertFalse(health.healthy)
+        self.assertIn("no heartbeat", health.reason)
+
+    def test_busy_past_the_backstop_is_unhealthy(self):
+        self.assertFalse(self.make(busy=True, age=700).health(30.0).healthy)
