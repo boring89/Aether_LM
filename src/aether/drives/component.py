@@ -47,6 +47,7 @@ from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
 from .desktop import DesktopMixin
 from .exam import ExamMixin
+from .feelings import Feelings
 from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .knowing import KnowingMixin
 from .lanes import BACKGROUND, BACKGROUND_THREAD, LaneLock, LockedModel, ReleasingTicket
@@ -184,7 +185,6 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         self.model = model
         self.health_source = health
         self.energy_source = energy
-        self.record = record
         self.path = path
         self.notebook = None if path is None else Path(path).parent.parent / "notebook"  # M30
         self.clock = clock
@@ -214,8 +214,11 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       # M39: using the computer (its ladder, and what it is doing now, for the dashboard)
                       "desktop": None,
                       # M42: going online (what it wants to look up, its sessions)
-                      "online": None}
+                      "online": None,
+                      # 12-19: feelings with a cause and an object (``feelings.py``)
+                      "feelings": []}
         self._load()
+        self.feelings = Feelings(self.inner.get("feelings"), clock)
         if isinstance(self.inner.get("online"), dict):
             self.inner["online"]["now"] = None  # as the desktop's: a session cut off is not under way after a restart
         if isinstance(self.inner.get("desktop"), dict):
@@ -225,6 +228,27 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         self.needs: dict = {}
         self.mood: dict = {}
         self.notes: deque = deque(maxlen=20)
+        self.record = record
+
+    @property
+    def record(self):
+        return self.__dict__.get("_record")
+
+    @record.setter
+    def record(self, write) -> None:
+        """12-19: every record of her own is appraised for a feeling before it goes to the life log."""
+        if write is None:
+            self.__dict__["_record"] = None
+            return
+
+        def appraised(kind, data, _write=write):
+            try:
+                self.feelings.record(kind, data)
+            except Exception:  # noqa: BLE001 - a feeling must never stop a record
+                self.log.warning("could not appraise a %s record", kind, exc_info=True)
+            return _write(kind, data)
+        appraised.raw = write
+        self.__dict__["_record"] = appraised
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -333,9 +357,11 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                 self.inner["talk"] = (self.inner["talk"] + [said[:200]])[-10:]
             if self.inner["noted_absence"]:
                 self.inner.update(noted_absence=False, away_log=[])
+            self.feelings.company()
         elif handle.name == SURPRISE:
             self._decay_curiosity(now)
             self.inner["curiosity"] = clamp(self.inner["curiosity"] + 0.25 * abs(float(value.get("error", 0.5))))
+            self.feelings.surprise(str(value.get("text", "")), float(value.get("error", 0.5)))
             self.inner["unresolved"] = (self.inner["unresolved"] + [{
                 "text": str(value.get("text", ""))[:200], "path": value.get("path", ""),
                 "predicted": round(float(value.get("predicted", 0.0)), 2),
@@ -349,6 +375,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         elif handle.name == PROBLEM:
             self._decay_integrity(now)
             self.inner["integrity_events"] = clamp(self.inner["integrity_events"] + 0.3)
+            self.feelings.problem(str(value.get("detail") or value.get("kind") or "something inside"))
         self.update()
 
     def _decay_curiosity(self, now: float) -> None:
@@ -398,14 +425,22 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                         - 0.3 * n["social"] + 0.2 * (1 - n["curiosity"]) - 0.3 * n["rest"], -1.0, 1.0)
         arousal = clamp(0.2 + 0.6 * n["curiosity"] + 0.5 * n["integrity"] + 0.3 * n["competence"]
                         - 0.3 * n["energy"] - 0.3 * n["rest"])
+        felt = self.feelings.now(n)
+        pull_v, pull_a = self.feelings.pull(n)
+        valence, arousal = clamp(valence + pull_v, -1.0, 1.0), clamp(arousal + pull_a)
         if self.asleep():
             arousal = min(arousal, 0.05)
         self.mood = {"label": "asleep" if self.asleep() else label(valence, arousal, n),
-                     "valence": round(valence, 2), "arousal": round(arousal, 2)}
+                     "valence": round(valence, 2), "arousal": round(arousal, 2),
+                     "feelings": [{k: f.get(k) for k in ("name", "about", "about_zh", "intensity")} for f in felt[:5]]}
+        for f in self.feelings.taken():  # a feeling that came up: a line in her history, once
+            raw = getattr(self.record, "raw", None)
+            if raw is not None:
+                raw("felt", {"feeling": f["name"], "about": f["about"], "intensity": f["intensity"]})
         if self.mood["label"] != self.inner["mood"]:
             previous, self.inner["mood"] = self.inner["mood"], self.mood["label"]
             self.inner["history"] = (self.inner["history"] + [[round(now), self.mood["label"]]])[-200:]
-            self._emit(MOOD, dict(self.mood))
+            self._emit(MOOD, {k: self.mood[k] for k in ("label", "valence", "arousal")})
             if previous and self.record:
                 self.record("mood", {"from": previous, "to": self.mood["label"], "needs": dict(n)})
         return self.needs
@@ -453,6 +488,8 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             result = self.request("Maintenance.Check").wait(120)
             ok = result.ok and isinstance(result.value, dict) and result.value.get("ok")
             self._did("integrity", "ran a self-check" + (" (all well)" if ok else " (problems reported)"))
+            if ok:
+                self.feelings.all_well()
             done.append("integrity")
         if self.asleep():  # asleep, only the sleep goes on (and the self-check above)
             self.sleep_step()
@@ -636,8 +673,10 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         if not self.mood:
             self.update()
         loud = [k for k, v in sorted(self.needs.items(), key=lambda kv: -kv[1]) if v >= 0.4][:2]
+        underneath = Feelings.words(self.mood.get("feelings") or [])
         return (f"Right now you feel {self.mood['label']}"
                 + (f" (strongest needs: {', '.join(loud)})" if loud else "")
+                + (f"; in particular: {underneath}" if underneath else "")
                 + f"; you have drawn {self.inner['lessons']} lessons from your own surprises. "
                 + ("Goals you set yourself and are working on: "
                    + " | ".join(g["text"] for g in self.open_goals()) + ". " if self.open_goals() else "")
@@ -675,7 +714,11 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
         return {"cautious": bool(reasons), "disclose": n["integrity"] >= THRESHOLDS["integrity"],
                 "low": self.mood["valence"] <= -0.25 or bool(reasons),
                 "reasons": reasons, "reasons_zh": reasons_zh,
-                "feel": self.mood["label"], "feel_zh": label_zh(self.mood["label"])}
+                "feel": self.mood["label"] + (f" ({words})" if (words := Feelings.words(
+                    self.mood.get("feelings") or [])) else ""),
+                "feel_zh": label_zh(self.mood["label"]) + (f"（{words_zh}）" if (words_zh := Feelings.words(
+                    self.mood.get("feelings") or [], zh=True)) else ""),
+                "feelings": list(self.mood.get("feelings") or [])}
 
     def on_request(self, name, params):
         with self._hold():
@@ -755,6 +798,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
     def _save(self) -> None:
         if self.path is None:
             return
+        self.inner["feelings"] = self.feelings.state()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.inner))
