@@ -89,6 +89,19 @@ class IdentityTest(unittest.TestCase):
         self.assertTrue(LifeLog(path, keys).verify()[0])
         keys.signer.close()
 
+    def test_a_caller_changing_its_record_afterwards_does_not_alter_the_log(self):
+        """12-19: the log kept the caller's own dict, so a later change made verify call the entry altered."""
+        keys = KeyPair(self.dir)
+        log = LifeLog(self.dir / "life.jsonl", keys)
+        log.append("genesis", {"id": identifier(keys.public), "public_key": __import__("base64").b64encode(
+            keys.public).decode()})
+        walk_last = {"help": 0.15, "rounds": 4}
+        log.append("sleep", {"walk": walk_last})
+        walk_last["grasp"] = {"kept": 0}  # the Spine goes on with its own dict
+        self.assertTrue(log.verify()[0])
+        self.assertNotIn("grasp", log.entries[-1]["data"]["walk"])
+        keys.signer.close()
+
     def test_forged_entry_with_another_key(self):
         identity = self.make()
         identity.on_stop()

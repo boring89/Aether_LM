@@ -43,6 +43,9 @@ class LifeLog:
 
     def append(self, kind: str, data: dict) -> dict:
         with self._lock:
+            # 12-19: its own copy, as written to disk. Kept as given, a caller changing its dict afterwards (the
+            # sleep record holds the Spine's own walk_last) made verify call this entry altered until a restart
+            data = json.loads(json.dumps(data, ensure_ascii=False))
             entry = {"seq": len(self.entries), "time": round(self.clock(), 3), "kind": kind, "data": data,
                      "prev": self.head}
             entry["hash"] = _digest(entry)

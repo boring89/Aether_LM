@@ -107,6 +107,19 @@ class LeakTrendTest(unittest.TestCase):
         m.check()
         self.assertIn("model", pushed)
 
+    def test_damage_found_says_what_in_the_log(self):
+        """12-19: damage was found every 10 minutes for an hour and nothing said which file, or what was wrong."""
+        from aether.maintenance import Maintenance, StateKeeper
+        data = Path(tempfile.mkdtemp())
+        (data / "mind").mkdir()
+        (data / "mind" / "drives.json").write_text("{not json")
+        m = Maintenance(StateKeeper(data))
+        m.push = lambda name, value: None
+        m.snapshot = lambda label="scheduled": {}
+        with self.assertLogs("aether", "WARNING") as logs:
+            m.check()
+        self.assertTrue(any("damage found in mind/drives.json" in line for line in logs.output))
+
 
 class DaemonTest(unittest.TestCase):
 

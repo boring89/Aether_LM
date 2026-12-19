@@ -174,6 +174,8 @@ class Maintenance(AbstractComponent):
                 self.push(PROBLEM, {"kind": "leak", "detail": leak})
         report["ok"] = files["ok"] and not components.get("quarantined") and report["model_server"] is not False
         for name, problem in files["problems"].items():
+            # 12-19: said in the log too. Damage was found every 10 minutes for an hour, and nothing said what
+            self.log.warning("damage found in %s: %s", name, problem)
             self.push(PROBLEM, {"kind": "file", "detail": f"{name}: {problem}"})
         if files.get("low_disk"):
             self.push(PROBLEM, {"kind": "disk", "detail": f"{files['free_mb']} MB free"})
