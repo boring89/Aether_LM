@@ -75,7 +75,7 @@ class Feelings:
         for f in self.items:
             life = KINDS[f["name"]][2]
             if life > 0:
-                f["intensity"] *= 0.5 ** (max(0.0, now - f["at"]) / life)
+                f["intensity"] = round(f["intensity"] * 0.5 ** (max(0.0, now - f["at"]) / life), 3)
             f["at"] = now
             if f["intensity"] >= FAINT:
                 kept.append(f)
