@@ -197,10 +197,11 @@ func _build_fingers(side: String) -> void:
 		cap.height = f[3]
 		shape.shape = cap
 		b.add_child(shape)
-		add_child(b)
 		var c: Array = f[1]
 		var at: Array = f[2]
-		b.global_transform = hand.global_transform * Transform3D(Basis.IDENTITY, Vector3(c[0] * m, c[1], c[2]))
+		b.transform = global_transform.affine_inverse() * hand.global_transform \
+			* Transform3D(Basis.IDENTITY, Vector3(c[0] * m, c[1], c[2]))  # 12-19: placed before it joins the world
+		add_child(b)
 		parts[name] = b
 		targets[name] = Vector3.ZERO
 		strength[name] = float(f[7])
@@ -243,8 +244,10 @@ func build_hand(at: Transform3D, side: String = "r") -> void:
 	box.size = Vector3(0.04, 0.16, 0.08)
 	shape.shape = box
 	b.add_child(shape)
+	# 12-19: placed before it joins the world. Added first, it stood a moment at the origin, inside a thing on the
+	# ground there, and flung it away (the ball 6 mm off the middle, every time)
+	b.transform = global_transform.affine_inverse() * at
 	add_child(b)
-	b.global_transform = at
 	parts[b.name] = b
 	_build_fingers(side)
 

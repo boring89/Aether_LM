@@ -82,6 +82,13 @@ class BenchTest(unittest.TestCase):
         loose = grasp.godot_try(dict(grasp.START, thing="box", fingers=-1.0, thumb=-1.0, open=-1.0), {"at": [0, 0]})
         self.assertFalse(loose["held"])  # a hand kept wide open lifts nothing: the physics, not a rule
 
+    def test_a_new_hand_does_not_fling_what_lies_at_the_origin(self):
+        """12-19: the hand stood a moment at the origin before it was placed, and flung the ball 6 mm off the
+        middle off the ground (it ended 78 m below): 540 of her tries were scored on that one broken trial."""
+        open_hand = dict(grasp.START, thing="ball", fingers=-1.0, thumb=-1.0, open=-1.0)
+        got = grasp.godot_try(open_hand, {"at": [0.006, 0.0]})
+        self.assertGreater(got["rise"], -0.01)  # it stays where it lay (flung, it fell off the ground: -78)
+
 
 if __name__ == "__main__":
     unittest.main()
