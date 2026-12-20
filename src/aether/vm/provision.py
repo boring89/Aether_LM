@@ -555,6 +555,31 @@ NET_FILES = {
     "/etc/environment": "".join(f'{k}="{v}"\n' for k, v in PROXY_VARS),
     "/etc/profile.d/aether-proxy.sh": "".join(f"export {k}={v}\n" for k, v in PROXY_VARS),
 }
+# 12-20 (M54, the user's yes: YouTube in her VM's browser): Firefox ESR, locked to the proxy and its CA, with no
+# telemetry, updates, accounts, saved passwords, add-ons or DNS over HTTPS, and the ad and tracking hosts blocked
+# in the browser itself (they never reach the proxy). Written only when firefox-esr is among the --install packages.
+BROWSER_PACKAGES = ("firefox-esr", "fonts-wqy-microhei")
+FIREFOX_POLICIES_PATH = "/usr/lib/firefox-esr/distribution/policies.json"
+FIREFOX_POLICIES = json.dumps({"policies": {
+    "Proxy": {"Mode": "manual", "HTTPProxy": "127.0.0.1:3128", "UseHTTPProxyForAllProtocols": True,
+              "Passthrough": "", "Locked": True},
+    "Certificates": {"Install": [NET_CA_PATH]},
+    "DNSOverHTTPS": {"Enabled": False, "Locked": True},
+    "DisableTelemetry": True, "DisableFirefoxStudies": True, "DisablePocket": True, "DisableAppUpdate": True,
+    "DisableFirefoxAccounts": True, "DisableDeveloperTools": True, "DisableFormHistory": True,
+    "DontCheckDefaultBrowser": True, "NoDefaultBookmarks": True, "PasswordManagerEnabled": False,
+    "OfferToSaveLogins": False, "NetworkPrediction": False, "CaptivePortal": False,
+    "OverrideFirstRunPage": "", "OverridePostUpdatePage": "",
+    "Homepage": {"URL": "https://www.youtube.com/", "StartPage": "homepage", "Locked": True},
+    "ExtensionSettings": {"*": {"installation_mode": "blocked"}},
+    "Permissions": {"Autoplay": {"Default": "allow-audio-video"}},
+    "WebsiteFilter": {"Block": [f"*://*.{host}/*" for host in (
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com",
+        "googletagmanager.com", "googletagservices.com")]},
+    "Preferences": {"network.http.http3.enable": {"Value": False, "Status": "locked"},
+                    "media.autoplay.default": {"Value": 0, "Status": "locked"},
+                    "browser.shell.checkDefaultBrowser": {"Value": False, "Status": "locked"}},
+}}, indent=1) + "\n"
 PEM_CERT = re.compile(rb"\A-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?\Z")
 
 
@@ -640,6 +665,12 @@ def main_net_image(args) -> int:
         return 1
     if not boot_once(vm):
         return 1
+    packages = list(getattr(args, "install", None) or [])
+    if packages:  # 12-20 (M54): one boot with a NAT network for the packages the user agreed to, then as before
+        if net_install(vm, packages, args.max_mb):
+            return 1
+        if not boot_once(vm):
+            return 1
     if net_image(vm, ca):
         return 1
     made = directory / "golden-net.qcow2"
@@ -659,13 +690,66 @@ def main_net_image(args) -> int:
         "units_sha256": {**manifest.get("units_sha256", {}),
                          **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in UNITS.items()},
                          **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in NET_UNITS.items()}},
-        "files_sha256": {path: hashlib.sha256(text.encode()).hexdigest() for path, text in NET_FILES.items()},
+        "files_sha256": {path: hashlib.sha256(text.encode()).hexdigest() for path, text in {
+            **NET_FILES, **({FIREFOX_POLICIES_PATH: FIREFOX_POLICIES} if "firefox-esr" in packages else {})}.items()},
+        "net_packages": packages,
     }
     (directory / "golden-net.json").write_text(json.dumps(net_manifest, indent=1) + "\n")
     vm.disk.unlink(missing_ok=True)  # 6 GB the G16 does not need to keep
     say(f"golden-net image: {made} ({made.stat().st_size >> 20} MB on disk), manifest {directory / 'golden-net.json'}")
     say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
         f"{made} {directory / 'golden-net.json'} {images}/")
+    return 0
+
+
+def download_size_mb(plan: str) -> float:
+    """apt's "Need to get 71.2 MB of archives" in MB (0 when apt names no size)."""
+    need = re.search(r"Need to get ([\d.,]+) ([kMG]?B)", plan)
+    if not need:
+        return 0.0
+    value, unit = float(need.group(1).replace(",", "")), need.group(2)
+    return value / 1024 if unit == "kB" else value * 1024 if unit == "GB" else value / 2**20 if unit == "B" else value
+
+
+def net_install(vm: VirtualMachine, packages: list[str], max_mb: float) -> int:
+    """12-20 (M54): for --net-image --install: one maintenance boot with QEMU's NAT network, apt installs the
+    packages (stopping first when the download is over --max-mb), Firefox gets its locked policies, power off.
+    Root stays password-less only until the next boot (net_image) locks it; on any failure it is locked here."""
+    if not all(re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", p) for p in packages):
+        say("invalid package name")
+        return 1
+    write_grub(vm.disk)
+    vm.start(network=True)
+    try:
+        firstboot_and_login(vm)
+        check(vm, "apt-get update -qq", 600)
+        plan = check(vm, f"apt-get install --no-install-recommends --assume-no {' '.join(packages)} 2>&1 || true")
+        size_mb = download_size_mb(plan)
+        say(f"packages to download: {size_mb:.1f} MB (limit {max_mb:.0f} MB)")
+        if size_mb > max_mb:
+            say("over the agreed limit: stopping without installing")
+            check(vm, "passwd -l root >/dev/null")
+            return 2
+        check(vm, f"apt-get install -y -qq --no-install-recommends {' '.join(packages)} >/tmp/apt.log 2>&1 "
+                  "|| (tail -20 /tmp/apt.log; false)", 1800)
+        if "firefox-esr" in packages:
+            check(vm, f"mkdir -p {os.path.dirname(FIREFOX_POLICIES_PATH)}")
+            put_file(vm, FIREFOX_POLICIES_PATH, FIREFOX_POLICIES)
+            check(vm, f"chmod 0644 {FIREFOX_POLICIES_PATH} && firefox-esr --version")
+        check(vm, "apt-get clean")
+        say("installed; powering off (the next boot locks root)")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except (VMError, subprocess.TimeoutExpired) as exc:
+        say(f"failed: {exc}")
+        try:
+            check(vm, "passwd -l root >/dev/null", 60)
+            say("root locked again")
+        except VMError:
+            say("could not lock root: the disk is not used (no golden-net was made)")
+        return 1
+    finally:
+        vm.stop()
     return 0
 
 

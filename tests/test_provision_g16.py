@@ -282,3 +282,37 @@ class MainQemuTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BrowserImageTest(unittest.TestCase):
+    """12-20 (M54): golden-net with Firefox ESR, locked to the proxy and its CA."""
+
+    def test_the_download_size_is_read_in_mb(self):
+        from aether.vm import provision as pv
+        self.assertAlmostEqual(pv.download_size_mb("Need to get 71.2 MB of archives."), 71.2)
+        self.assertAlmostEqual(pv.download_size_mb("Need to get 512 kB of archives."), 0.5)
+        self.assertAlmostEqual(pv.download_size_mb("Need to get 1,024 MB of archives."), 1024)
+        self.assertEqual(pv.download_size_mb("0 upgraded, 0 newly installed"), 0.0)
+
+    def test_firefox_is_locked_to_the_proxy_and_the_ca(self):
+        import json
+        from aether.vm import provision as pv
+        policies = json.loads(pv.FIREFOX_POLICIES)["policies"]
+        self.assertEqual(policies["Proxy"]["HTTPProxy"], "127.0.0.1:3128")
+        self.assertTrue(policies["Proxy"]["Locked"])
+        self.assertEqual(policies["Proxy"]["Passthrough"], "")
+        self.assertEqual(policies["Certificates"]["Install"], [pv.NET_CA_PATH])
+        self.assertFalse(policies["DNSOverHTTPS"]["Enabled"])
+        for off in ("DisableTelemetry", "DisableAppUpdate", "DisableFirefoxAccounts"):
+            self.assertTrue(policies[off])
+        self.assertFalse(policies["PasswordManagerEnabled"])
+        self.assertEqual(policies["ExtensionSettings"]["*"]["installation_mode"], "blocked")
+        self.assertIn("firefox-esr", pv.BROWSER_PACKAGES)
+
+    def test_bad_package_names_never_boot(self):
+        from aether.vm import provision as pv
+
+        class NoVM:
+            def start(self, **kw):
+                raise AssertionError("booted")
+        self.assertEqual(pv.net_install(NoVM(), ["firefox-esr; rm -rf /"], 200), 1)
