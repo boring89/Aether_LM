@@ -107,6 +107,12 @@ class LabHandler(BaseHTTPRequestHandler):
         if path == "/continue":
             self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
             return
+        if path == "/chunked-open":   # 12-20: googlevideo.com keeps the connection open after the last chunk
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+                             b"6;x=1\r\n world\r\n0\r\n\r\n")
+            self.wfile.flush()
+            time.sleep(4)
+            return
         if path == "/switch":
             self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
             return
@@ -696,6 +702,30 @@ def site(**over):
     return entry
 
 
+class ChunkedEndTest(unittest.TestCase):
+    BODY = b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nX-Trailer: 1\r\n\r\nNEXT"
+
+    def test_the_end_is_found_however_the_bytes_are_split(self):
+        whole = len(self.BODY) - 4
+        for step in (1, 2, 3, 7, len(self.BODY)):
+            with self.subTest(step=step):
+                end, seen = np.ChunkedEnd(), 0
+                for i in range(0, len(self.BODY), step):
+                    got = end.feed(self.BODY[i:i + step])
+                    if got is not None:
+                        self.assertEqual(seen + got, whole)
+                        break
+                    seen += len(self.BODY[i:i + step])
+                else:
+                    self.fail("no end")
+
+    def test_bad_framing_is_refused(self):
+        for bad in (b"zz\r\n", b"5\r\nhelloXX\r\n", b"1" * 16 + b"\r\n"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(np.Refuse):
+                    np.ChunkedEnd().feed(bad)
+
+
 @needs_openssl
 class BrowserSiteTest(ProxyCase):
     """12-20: YouTube in her VM's browser. A browser site is a browser's: its headers out, cookies back, POST to
@@ -718,6 +748,15 @@ class BrowserSiteTest(ProxyCase):
         self.assertEqual((sent["referer"], sent["x-goog-visitor-id"], sent["connection"]),
                          ("https://www.youtube.com/", "v1", "close"))
         self.assertEqual(self.wait_lines(1)[0]["site"], "lab")
+
+    def test_a_chunked_answer_ends_at_its_last_chunk_though_the_server_stays(self):
+        lab = self.lab(tls=True)
+        proxy = self.make(tls=lab)
+        started = time.monotonic()
+        out = self.https(proxy, f"GET /chunked-open HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+        self.assertLess(time.monotonic() - started, 1.5)   # not the 2 s idle timeout, not the server's 4 s
+        self.assertTrue(out.endswith(b"0\r\n\r\n"), out)
+        self.assertEqual(self.wait_lines(1)[0]["verdict"], "ok")
 
     def test_post_to_any_path_on_a_site_within_its_body_cap(self):
         lab = self.lab(tls=True)
@@ -775,8 +814,8 @@ class BrowserSiteTest(ProxyCase):
         youtube = config["browser_sites"][0]
         self.assertIn("googlevideo.com", youtube["suffixes"])
         self.assertEqual(config["post_allow"], [])  # nothing else is loosened
-        self.assertEqual({k: v for k, v in config.items() if k not in ("browser_sites", "connections_per_vm")},
-                         {k: v for k, v in np.DEFAULTS.items() if k not in ("browser_sites", "connections_per_vm")})
+        self.assertEqual({k: v for k, v in config.items() if k not in ("browser_sites", "connections_per_vm", "mint_rate")},
+                         {k: v for k, v in np.DEFAULTS.items() if k not in ("browser_sites", "connections_per_vm", "mint_rate")})
 
 
 @needs_openssl

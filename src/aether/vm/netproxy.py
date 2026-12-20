@@ -465,6 +465,48 @@ def parse_response_head(head: bytes, cookies: bool = False):
     return status, out, length
 
 
+class ChunkedEnd:
+    """12-20 (M54 trial): where a chunked body ends, read from the bytes as they pass (they are sent on unchanged).
+    A server may keep the connection open after the last chunk although asked to close (googlevideo.com does):
+    waiting for it to close held every video segment 30 s, until the idle timeout. ``feed`` gives how many of
+    the bytes belong to the body once its end is seen, else None; malformed framing raises Refuse."""
+
+    def __init__(self):
+        self.state, self.line, self.left = "size", b"", 0
+
+    def feed(self, data: bytes):
+        i = 0
+        while i < len(data):
+            if self.state == "data":
+                take = min(self.left, len(data) - i)
+                i += take
+                self.left -= take
+                if self.left == 0:
+                    self.state = "crlf"
+                continue
+            end = data.find(b"\n", i)
+            if end < 0:
+                self.line += data[i:]
+                if len(self.line) > 4096:
+                    raise Refuse("UPSTREAM_PROTOCOL", "a chunk line is too long")
+                return None
+            line, self.line = (self.line + data[i:end]).rstrip(b"\r"), b""
+            i = end + 1
+            if self.state == "crlf":
+                if line:
+                    raise Refuse("UPSTREAM_PROTOCOL", "no CRLF after a chunk")
+                self.state = "size"
+            elif self.state == "size":
+                size = line.split(b";", 1)[0].strip()
+                if not size or len(size) > 15 or any(c not in b"0123456789abcdefABCDEF" for c in size):
+                    raise Refuse("UPSTREAM_PROTOCOL", "a malformed chunk size")
+                self.left = int(size, 16)
+                self.state = "data" if self.left else "trailer"
+            elif not line:   # trailer: an empty line ends the body
+                return i
+        return None
+
+
 def refusal(code: str, message: str) -> bytes:
     status = HTTP_STATUS.get(code, 403)
     text = "".join(ch if " " <= ch <= "~" else "?" for ch in message)[:200]
@@ -2210,6 +2252,7 @@ class Proxy:
         ex.replied = True
         rec["status"], rec["bytes_in"] = status, total
         remaining = 0 if head_only or status in (204, 304) else length
+        chunks = ChunkedEnd() if remaining is None and _is_chunked(out) else None
         data = rest
         upstream.settimeout(idle)
         while True:
@@ -2218,6 +2261,10 @@ class Proxy:
             if data:
                 if remaining is not None:
                     data = data[:remaining]
+                elif chunks is not None:
+                    end = chunks.feed(data)
+                    if end is not None:   # the last chunk: send it, then the body is whole
+                        data, remaining = data[:end], end
                 if total + len(data) > c["max_response_bytes"]:
                     raise Refuse("CUT_SIZE", "the answer is larger than the limit")
                 room = self.inbound_room()
@@ -2248,6 +2295,11 @@ class Proxy:
                 if remaining is None:
                     return
                 raise Refuse("UPSTREAM", "the upstream closed early")
+
+
+def _is_chunked(head: bytes) -> bool:
+    return any(line.lower().startswith(b"transfer-encoding:") and b"chunked" in line.lower()
+               for line in head.split(b"\r\n"))
 
 
 def _odd_post_path(path: str) -> bool:
