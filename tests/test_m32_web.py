@@ -112,7 +112,7 @@ class Reader:
         system, user = messages[0]["content"], messages[-1]["content"]
         self.prompts.append((system, user))
         if system.startswith("Give search words"):
-            return ModelReply("WORDS: Kepler laws")
+            return ModelReply("NONE" if getattr(self, "no_words", False) else "WORDS: Kepler laws")
         if system.startswith("You want to read about a topic"):
             return ModelReply("PICK: 1")
         if system.startswith("You are Aether, reading"):
@@ -161,6 +161,15 @@ class WebReadingTest(unittest.TestCase):
         self.assertIn("Kepler's laws describe", reading)
         self.assertEqual(self.drives.inner["questions"], [])
         self.assertEqual(self.drives.inner["bookmarks"], {})
+
+    def test_a_remark_without_search_words_never_goes_out_whole(self):
+        self.make()
+        self.model.no_words = True  # the keyword step gives nothing
+        said = "我沒有讀過那一頁，剛才問的是你，所以這題不用回我。後面那幾個也許也是現想的，不是記憶。你說的兩個版本我有對上"
+        self.drives.inner["talk"] = [said]
+        self.drives._find(said)
+        self.assertIsNone(self.drives._from_web("what we talked about", said))
+        self.assertEqual(self.gateway.urls, [])
 
     def test_wandering_stays_offline(self):
         self.make()

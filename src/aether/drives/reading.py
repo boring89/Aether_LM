@@ -255,9 +255,10 @@ class ReadingMixin:
             return None
         query = (words.group(1) if words else topic)[:160]
         queries = search_words(query)
-        # M32: the web search reuses these words; the English ones, which the web sites answer best
-        self._query = (" ".join(q for q in queries if not re.search(r"[\u3040-\u9fff\uac00-\ud7af]", q))
-                       or queries[0] if queries else query)[:80]
+        # M32: the web search reuses these words; the English ones, which the web sites answer best. 12-20: only
+        # words the keyword step gave: without them the topic itself went out, once a visitor's whole remark
+        self._query = "" if not words else (" ".join(q for q in queries if not re.search(
+            r"[\u3040-\u9fff\uac00-\ud7af]", q)) or queries[0] if queries else query)[:80]
         read = {r["id"] for r in self.inner["readings"]}
         # 12-16: one search per concept and per language, interleaved. Measured on the six goals dropped for
         # "the library had nothing": four had their pages in the library (釹磁鐵, 換羽, Coverture, the
@@ -299,7 +300,9 @@ class ReadingMixin:
         """M32: what the library lacks, from an allowlisted site; only its own questions and goals."""
         if why not in self.WEB_WHY or not self._can("Web.Search"):
             return None
-        query = getattr(self, "_query", "") or topic[:80]
+        query = getattr(self, "_query", "") or (topic if len(topic) <= 40 else "")
+        if not query:  # 12-20: a long remark or question is no search; without search words, stay offline
+            return None
         lang = "zh" if re.search(r"[\u4e00-\u9fff]", query) else "en"
         read = {r["id"] for r in self.inner["readings"]}
         # M33/M34: an English question sometimes goes to arXiv or the Stanford Encyclopedia first, for something
