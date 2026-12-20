@@ -688,6 +688,97 @@ class AddressRulesTest(ProxyCase):
         self.assertEqual(len(lab.hits), 1)
 
 
+def site(**over):
+    entry = {"name": "lab", "suffixes": ["aether-test.net"], "host_rate": 50.0, "host_burst": 200,
+             "host_per_day": 1000, "requests_per_minute": 1000, "requests_per_day": 1000,
+             "spike_requests_10s": 500, "max_body": 1000, "daily_bytes_out": 1024 * 1024}
+    entry.update(over)
+    return entry
+
+
+@needs_openssl
+class BrowserSiteTest(ProxyCase):
+    """12-20: YouTube in her VM's browser. A browser site is a browser's: its headers out, cookies back, POST to
+    any path, its own budget; everything else as before, and the off flag makes it as before too."""
+
+    BROWSER = (f"GET /watch?v=x HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: Mozilla/5.0 Firefox/128.0\r\n"
+               "Cookie: VISITOR_INFO1_LIVE=abc; " + "p=" + "q" * 900 + "\r\nReferer: https://www.youtube.com/\r\n"
+               "X-Goog-Visitor-Id: v1\r\nConnection: keep-alive\r\n\r\n")
+
+    def test_a_browser_site_is_served_as_a_browser(self):
+        lab = self.lab(tls=True)
+        proxy = self.make(tls=lab, browser_sites=[site()])
+        out = self.https(proxy, self.BROWSER.encode())
+        self.assertTrue(out.startswith(b"HTTP/1.1 200"), out)
+        self.assertIn(b"set-cookie: id=1", out.lower())
+        self.assertNotIn(b"alt-svc", out.lower())
+        sent = dict(lab.hits[-1]["headers"])
+        self.assertEqual(sent["user-agent"], "Mozilla/5.0 Firefox/128.0")
+        self.assertTrue(sent["cookie"].startswith("VISITOR_INFO1_LIVE=abc"))
+        self.assertEqual((sent["referer"], sent["x-goog-visitor-id"], sent["connection"]),
+                         ("https://www.youtube.com/", "v1", "close"))
+        self.assertEqual(self.wait_lines(1)[0]["site"], "lab")
+
+    def test_post_to_any_path_on_a_site_within_its_body_cap(self):
+        lab = self.lab(tls=True)
+        proxy = self.make(tls=lab, browser_sites=[site(max_body=10)])
+        out = self.https(proxy, f"POST /youtubei/v1/player?key=k HTTP/1.1\r\nHost: {HOST}\r\n"
+                                f"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}".encode())
+        self.assertTrue(out.endswith(b"got 2"), out)
+        big = self.https(proxy, f"POST /x HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 20\r\n\r\n{'x' * 20}".encode())
+        self.assertEqual(self.code_of(big), "BODY")
+        odd = self.https(proxy, f"POST /a/../b HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\n\r\nx".encode())
+        self.assertEqual(self.code_of(odd), "METHOD")
+
+    def test_the_off_flag_and_other_hosts_keep_the_old_rules(self):
+        lab = self.lab(tls=True)
+        flag = self.tmp / "etc" / "BROWSER_OFF"
+        proxy = self.make(tls=lab, browser_sites=[site(suffixes=["other-site.org"])], browser_off_flag=str(flag))
+        self.https(proxy, self.BROWSER.encode())  # not a site: as before
+        self.assertEqual({n for n, _ in lab.hits[-1]["headers"]}, {"host", "user-agent", "connection"})
+        proxy.stop()
+        proxy = self.make(tls=lab, browser_sites=[site()], browser_off_flag=str(flag))
+        flag.write_text("")
+        out = self.https(proxy, self.BROWSER.encode())
+        self.assertNotIn(b"set-cookie", out.lower())
+        self.assertEqual(dict(lab.hits[-1]["headers"])["user-agent"], np.USER_AGENT)
+        post = self.https(proxy, f"POST /x HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\n\r\nx".encode())
+        self.assertEqual(self.code_of(post), "METHOD")
+
+    def test_a_site_has_its_own_budget_and_spike_limit(self):
+        lab = self.lab(tls=True)
+        proxy = self.make(tls=lab, browser_sites=[site(requests_per_day=4)], requests_per_day=1,
+                          spike_requests_10s=2)
+        for _ in range(4):  # the global day (1) and spike (2) limits do not apply to the site
+            self.assertTrue(self.https(proxy, self.BROWSER.encode()).startswith(b"HTTP/1.1 200"))
+        self.assertEqual(self.code_of(self.https(proxy, self.BROWSER.encode())), "BUDGET")
+        self.assertEqual(proxy.state["requests"], 0)
+        proxy.stop()
+        self.now[0] += 11  # the first five arrivals leave the site's 10 s window
+        proxy = self.make(tls=lab, browser_sites=[site(spike_requests_10s=2)])
+        outs = [self.https(proxy, self.BROWSER.encode()) for _ in range(3)]
+        self.assertTrue(all(o.startswith(b"HTTP/1.1 200") for o in outs[:2]))
+        self.assertFalse(outs[2].startswith(b"HTTP/1.1 200"))
+        self.assertEqual(len(proxy.state["cuts"]), 1)  # the site's own spike limit cuts as the global one does
+
+    def test_site_entries_are_checked(self):
+        for bad in (site(suffixes=["com"]), site(host_rate=500.0), site(name=""), site(suffixes=[]),
+                    {"name": "x"}, site(max_body=2 * 1024 * 1024), site(host_burst=True)):
+            with self.subTest(bad=str(bad)[:60]):
+                with self.assertRaises(np.SetupError):
+                    self.config(browser_sites=[bad])
+        with self.assertRaises(np.SetupError):
+            self.config(browser_sites=[site(), site()])  # one name twice
+
+    def test_the_shipped_youtube_config_passes(self):
+        config = np.make_config(json.loads((G16 / "netproxy-youtube.json").read_text()))
+        youtube = config["browser_sites"][0]
+        self.assertIn("googlevideo.com", youtube["suffixes"])
+        self.assertEqual(config["post_allow"], [])  # nothing else is loosened
+        self.assertEqual({k: v for k, v in config.items() if k not in ("browser_sites", "connections_per_vm")},
+                         {k: v for k, v in np.DEFAULTS.items() if k not in ("browser_sites", "connections_per_vm")})
+
+
 @needs_openssl
 class TunnelTest(ProxyCase):
 

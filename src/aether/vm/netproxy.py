@@ -93,6 +93,13 @@ DEFAULTS = {
     "own_address_max_age": 3600.0,  # seconds an agreement stays good; older than this, nothing is served
     "own_address_keep_days": 30,   # how long an address once learned stays denied (while the proxy runs)
     "post_allow": [],              # [{"host": "...", "path": "/prefix", "max_body": 65536}]
+    # 12-20 (the user's yes: YouTube in her VM's browser): sites a real browser may use as a browser, each with
+    # its own budget. On their hosts the guest's own headers (User-Agent, cookies, Referer, Origin, X-*) go out,
+    # Set-Cookie comes back, POST is allowed to any path, and their requests count against the site's limits,
+    # not the global ones (a page load is a hundred requests in a few seconds). Every other host is as before.
+    # Off: the root-owned browser_off_flag, or the list empty (the default).
+    "browser_sites": [],
+    "browser_off_flag": "/etc/aether-net/BROWSER_OFF",
     "max_response_bytes": 200 * MB,
     "daily_bytes_in": 2048 * MB,
     "daily_bytes_out": 4 * MB,
@@ -313,6 +320,7 @@ _TARGET = re.compile(rb"[\x21\x22\x24-\x7e]+\Z")   # visible ASCII except '#': n
 _BARE_LF = re.compile(rb"(?<!\r)\n")
 _BARE_CR = re.compile(rb"\r(?!\n)")
 _PRINTABLE = re.compile(r"[\x20-\x7e]{0,256}\Z")
+_PRINTABLE_LONG = re.compile(r"[\x20-\x7e]{0,8192}\Z")  # 12-20: a browser site's headers (cookies run long)
 _STATUS_LINE = re.compile(rb"HTTP/1\.[01] ([1-9][0-9]{2})(?: ([\x09\x20-\x7e]*))?.*\Z", re.S)
 
 
@@ -407,13 +415,24 @@ def first(headers, name: str):
 # outbound: rebuilt from these only (no Cookie, Authorization, Referer, Origin, X-*, ...)
 FORWARD = (("accept", "Accept"), ("accept-language", "Accept-Language"), ("accept-encoding", "Accept-Encoding"),
            ("range", "Range"), ("if-none-match", "If-None-Match"), ("if-modified-since", "If-Modified-Since"))
+# 12-20: on a browser site, the guest's headers go out except these (hop-by-hop, framing, the proxy's own)
+DROP_REQUEST = frozenset({"host", "content-length", "connection", "proxy-connection", "keep-alive",
+                          "transfer-encoding", "te", "trailer", "upgrade", "http2-settings", "expect",
+                          "proxy-authorization", "proxy-authenticate"})
+BROWSER_SITE_KEYS = {"name": str, "suffixes": list, "host_rate": (int, float), "host_burst": int, "host_per_day": int,
+                     "requests_per_minute": int, "requests_per_day": int, "spike_requests_10s": int, "max_body": int,
+                     "daily_bytes_out": int}
+BROWSER_SITE_MAX = {"host_rate": 50, "host_burst": 200, "host_per_day": 50000, "requests_per_minute": 1000,
+                    "requests_per_day": 50000, "spike_requests_10s": 500, "max_body": 1024 * 1024,
+                    "daily_bytes_out": 256 * 1024 * 1024}
 # inbound: dropped
 DROP_RESPONSE = frozenset({"set-cookie", "set-cookie2", "alt-svc", "connection", "keep-alive", "proxy-connection",
                            "proxy-authenticate", "upgrade"})
 
 
-def parse_response_head(head: bytes):
-    """(status, the head to send to the guest, content length or None). Cookies and hop-by-hop headers dropped."""
+def parse_response_head(head: bytes, cookies: bool = False):
+    """(status, the head to send to the guest, content length or None). Cookies (but on a browser site, 12-20)
+    and hop-by-hop headers dropped."""
     lines = head[:-4].split(b"\r\n")
     match = _STATUS_LINE.match(lines[0])
     if not match:
@@ -427,7 +446,7 @@ def parse_response_head(head: bytes):
             continue
         key = name.decode("ascii").lower()
         value = value.strip(b" \t")
-        if key in DROP_RESPONSE or any((c < 0x20 and c != 0x09) or c == 0x7f for c in value):
+        if (key in DROP_RESPONSE and not (cookies and key == "set-cookie")) or any((c < 0x20 and c != 0x09) or c == 0x7f for c in value):
             continue
         if key == "content-length":
             if not value.isdigit() or len(value) > 15:
@@ -519,7 +538,28 @@ def make_config(raw: dict) -> dict:
             raise SetupError("post_allow: no dot segments, no %2e/%2f/%5c, no backslash, no query in the path")
         if not isinstance(entry["max_body"], int) or not 0 <= entry["max_body"] <= MB:
             raise SetupError("post_allow: max_body is at most 1 MB")
-    for key in ("state_dir", "log_dir", "flag_dir", "root_flag", "openssl"):
+    names = set()
+    for site in config["browser_sites"]:
+        if not isinstance(site, dict) or set(site) != set(BROWSER_SITE_KEYS):
+            raise SetupError(f"browser_sites: entries have exactly {sorted(BROWSER_SITE_KEYS)}")
+        for key, kind in BROWSER_SITE_KEYS.items():
+            if isinstance(site[key], bool) or not isinstance(site[key], kind):
+                raise SetupError(f"browser_sites: {key} has the wrong type")
+            if key in BROWSER_SITE_MAX and not 0 < site[key] <= BROWSER_SITE_MAX[key]:
+                raise SetupError(f"browser_sites: {key} is above 0 and at most {BROWSER_SITE_MAX[key]}")
+        if not site["name"] or not _PRINTABLE.match(site["name"]) or site["name"] in names:
+            raise SetupError("browser_sites: each needs its own printable name")
+        names.add(site["name"])
+        if not site["suffixes"]:
+            raise SetupError("browser_sites: suffixes may not be empty")
+        for suffix in site["suffixes"]:
+            if not isinstance(suffix, str) or suffix.count(".") < 1:
+                raise SetupError("browser_sites: a suffix is a name with a dot (youtube.com, not com)")
+            try:
+                check_host(suffix)
+            except Refuse as exc:
+                raise SetupError(f"browser_sites: {exc}") from None
+    for key in ("state_dir", "log_dir", "flag_dir", "root_flag", "browser_off_flag", "openssl"):
         if not os.path.isabs(config[key]):
             raise SetupError(f"{key} must be an absolute path")
     if not _PRINTABLE.match(config["user_agent"]):
@@ -1113,12 +1153,13 @@ class _Exchange:
         self.can_reply = True      # False between "200 Connection established" and a finished handshake
         self.replied = False       # the upstream's head has gone to the guest
         self.rec = rec
+        self.site = None           # 12-20: the browser site of this request, if any
 
 
 def _fresh_state(day: str) -> dict:
     return {"version": 1, "day": day, "requests": 0, "bytes_in": 0, "bytes_out": 0, "blocked": 0, "hosts": {},
             "arrivals": [], "accepted": [], "bytes_recent": [], "hosts_recent": {}, "blocked_recent": [],
-            "cuts": [], "starts": []}
+            "cuts": [], "starts": [], "sites": {}}
 
 
 class Proxy:
@@ -1280,7 +1321,7 @@ class Proxy:
     def _roll(self, now: float) -> None:
         day = self._day(now)
         if self.state["day"] != day:
-            self.state.update(day=day, requests=0, bytes_in=0, bytes_out=0, blocked=0, hosts={})
+            self.state.update(day=day, requests=0, bytes_in=0, bytes_out=0, blocked=0, hosts={}, sites={})
             self.dirty = True
             self._prune_logs()
 
@@ -1346,6 +1387,72 @@ class Proxy:
             st["accepted"].append(now)
             st["hosts"][host] = st["hosts"].get(host, 0) + 1
             st["hosts_recent"][host] = now
+            self.dirty = True
+
+    # -- browser sites (12-20) -------------------------------------------
+    def site_of(self, host: str):
+        """The browser site ``host`` belongs to, or None (none configured, or the off flag present)."""
+        sites = self.config["browser_sites"]
+        if not sites or os.path.lexists(self.config["browser_off_flag"]):
+            return None
+        return next((s for s in sites if any(host == x or host.endswith("." + x) for x in s["suffixes"])), None)
+
+    def site_arrival(self, site) -> None:
+        """A request for a browser site leaves the global spike count for the site's own."""
+        with self.lock:
+            now = self.clock()
+            if self.state["arrivals"]:
+                self.state["arrivals"].pop()
+            box = self.state["sites"].setdefault(site["name"], {"requests": 0, "bytes_out": 0})
+            box["arrivals"] = [t for t in box.get("arrivals", []) if now - t < 10] + [now]
+            count = len(box["arrivals"])
+            self.dirty = True
+        if count > site["spike_requests_10s"]:
+            self.cut("REQUEST_SPIKE", {"requests_10s": count, "site": site["name"]})
+            raise Refuse("CUT", "request spike")
+
+    def admit_site(self, host: str, site) -> None:
+        c = self.config
+        with self.lock:
+            now = self.clock()
+            self._roll(now)
+            self._prune(now)
+            st = self.state
+            box = st["sites"].setdefault(site["name"], {"requests": 0, "bytes_out": 0})
+            box["accepted"] = [t for t in box.get("accepted", []) if now - t < 60]
+            if box["requests"] >= site["requests_per_day"]:
+                raise Refuse("BUDGET", f"the day's requests for {site['name']} are used up")
+            if st["bytes_in"] >= c["daily_bytes_in"]:
+                raise Refuse("BUDGET", "the day's download budget is used up")
+            if box["bytes_out"] >= site["daily_bytes_out"]:
+                raise Refuse("BUDGET", f"the day's upload budget for {site['name']} is used up")
+            if len(box["accepted"]) >= site["requests_per_minute"]:
+                raise Refuse("RATE", f"too many requests to {site['name']} this minute")
+            if st["hosts"].get(host, 0) >= site["host_per_day"]:
+                raise Refuse("RATE", f"enough requests to {host} today")
+            cut = None
+            if host not in st["hosts"] and len(st["hosts"]) + 1 > c["hosts_per_day"]:
+                cut = ("HOSTS_DAY", {"hosts_day": len(st["hosts"]) + 1})
+            elif host not in st["hosts_recent"] and len(st["hosts_recent"]) + 1 > c["hosts_per_hour"]:
+                cut = ("HOSTS_HOUR", {"hosts_hour": len(st["hosts_recent"]) + 1})
+            if cut:
+                self.cut(*cut)
+                raise Refuse("CUT", "too many distinct hosts")
+            if not self._take(("host", host), float(site["host_rate"]), float(site["host_burst"]), now):
+                raise Refuse("RATE", f"slow down for {host}")
+            box["requests"] += 1
+            box["accepted"].append(now)
+            st["hosts"][host] = st["hosts"].get(host, 0) + 1
+            st["hosts_recent"][host] = now
+            self.dirty = True
+
+    def add_site_bytes_out(self, site, n: int) -> None:
+        with self.lock:
+            self._roll(self.clock())
+            box = self.state["sites"].setdefault(site["name"], {"requests": 0, "bytes_out": 0})
+            if box["bytes_out"] + n > site["daily_bytes_out"]:
+                raise Refuse("BUDGET", f"the day's upload budget for {site['name']} is used up")
+            box["bytes_out"] += n
             self.dirty = True
 
     def _take(self, key, rate: float, burst: float, now: float) -> bool:
@@ -1769,7 +1876,11 @@ class Proxy:
         else:
             host, path = self._absolute_target(target, rec)
             self._check_host_header(headers, host, 80)
-        length = self._check_request(method, path, headers, host)
+        site = ex.site = self.site_of(host)
+        if site is not None:
+            rec["site"] = site["name"]
+            self.site_arrival(site)
+        length = self._check_request(method, path, headers, host, site)
         body = b""
         if method == "POST":
             if (first(headers, "expect") or "").lower() == "100-continue" and not rest:
@@ -1777,11 +1888,17 @@ class Proxy:
             body = read_exact(ex.reply, length, rest, time.monotonic() + c["head_timeout"])
         # 12-14 (security review): from here on the guest is only written to, never read. Bytes it sent after the
         # request are dropped, so a CONNECT can never become a two-way channel past the one request.
-        self.admit(host)
+        if site is not None:
+            self.admit_site(host, site)
+        else:
+            self.admit(host)
         address = self._vet(host)
         rec["address"] = address
-        request = self._outbound(method, host, path, headers, body)
-        self.add_bytes_out(len(request))
+        request = self._outbound(method, host, path, headers, body, site)
+        if site is not None:
+            self.add_site_bytes_out(site, len(request))
+        else:
+            self.add_bytes_out(len(request))
         rec["bytes_out"] = len(request)
         upstream = self._connect(address, rec["port"], host, rec["scheme"], conn)
         try:
@@ -1872,7 +1989,7 @@ class Proxy:
         if first(headers, "upgrade") is not None or first(headers, "http2-settings") is not None or "upgrade" in tokens:
             raise Refuse("UPGRADE", "no protocol upgrades (websocket, h2c)")
 
-    def _check_request(self, method: str, path: str, headers, host: str) -> int:
+    def _check_request(self, method: str, path: str, headers, host: str, site=None) -> int:
         if len(path) > self.config["url_max"]:
             raise Refuse("URL_TOO_LONG", f"the URL is longer than {self.config['url_max']}")
         self._no_upgrade(headers)
@@ -1892,8 +2009,9 @@ class Proxy:
             bare = path.split("?", 1)[0]
             if _odd_post_path(bare):
                 raise Refuse("METHOD", f"POST to {host}: dot segments, encoded dots or slashes, or a backslash")
-            rule = next((r for r in self.config["post_allow"]
-                         if r["host"] == host and _under(bare, r["path"])), None)
+            rule = ({"max_body": site["max_body"]} if site is not None else
+                    next((r for r in self.config["post_allow"] if r["host"] == host and _under(bare, r["path"])),
+                         None))
             if rule is None:
                 raise Refuse("METHOD", f"POST to {host}{bare} is not on the allowlist")
             if value is None:
@@ -1928,7 +2046,19 @@ class Proxy:
                 raise Refuse("PRIVATE_ADDRESS", f"{host} resolves to {address}, which is not a public address")
         return str(addresses[0])
 
-    def _outbound(self, method: str, host: str, path: str, headers, body: bytes) -> bytes:
+    def _outbound(self, method: str, host: str, path: str, headers, body: bytes, site=None) -> bytes:
+        if site is not None:  # 12-20: a browser site gets the browser's own headers (no hop-by-hop, no framing)
+            lines = [f"{method} {path} HTTP/1.1", f"Host: {host}"]
+            for key, value in headers:
+                if key not in DROP_REQUEST and _TOKEN.match(key.encode("ascii", "replace")) \
+                        and _PRINTABLE_LONG.match(value):
+                    lines.append(f"{key}: {value}")
+            if not first(headers, "user-agent"):
+                lines.append(f"User-Agent: {self.config['user_agent']}")
+            if method == "POST":
+                lines.append(f"Content-Length: {len(body)}")
+            lines.append("Connection: close")
+            return ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + body
         lines = [f"{method} {path} HTTP/1.1", f"Host: {host}", f"User-Agent: {self.config['user_agent']}"]
         for key, title in FORWARD:
             value = first(headers, key)
@@ -2061,7 +2191,7 @@ class Proxy:
             except OSError as exc:
                 raise Refuse(conn.killed or "UPSTREAM", f"reading the answer: {exc}") from None
             total += len(head)
-            status, out, length = parse_response_head(head)
+            status, out, length = parse_response_head(head, cookies=ex.site is not None)
             if status == 101:
                 raise Refuse("UPSTREAM_PROTOCOL", "the upstream switched protocols")
             if 100 <= status < 200:   # 100 Continue, 103 Early Hints: dropped

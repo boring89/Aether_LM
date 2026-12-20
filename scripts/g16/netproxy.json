@@ -24,6 +24,8 @@
   "own_address_max_age": 3600.0,
   "own_address_keep_days": 30,
   "post_allow": [],
+  "browser_sites": [],
+  "browser_off_flag": "/etc/aether-net/BROWSER_OFF",
   "max_response_bytes": 209715200,
   "daily_bytes_in": 2147483648,
   "daily_bytes_out": 4194304,
