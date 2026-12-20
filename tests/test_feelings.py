@@ -57,6 +57,13 @@ class AppraisalTest(unittest.TestCase):
         self.assertNotIn("disappointed", now)  # half-life 30 min: gone
         self.assertGreater(now["proud"], 0.35)  # half-life 3 h
 
+    def test_feelings_fade_even_when_looked_at_every_few_seconds(self):
+        self.f.add("glad", "a visit", 0.6)
+        for _ in range(int(2 * 3600 / 5)):  # two hours, looked at every 5 s as the daemon does
+            self.clock.t += 5
+            self.f.now()
+        self.assertAlmostEqual(self.f.now()[0]["intensity"], 0.3, places=2)  # one half-life
+
     def test_records_of_her_own_are_appraised_and_the_world_is_not(self):
         self.f.record("played", {"game": "reflex", "name": "lander", "good": True, "kept": True, "average": 0.0})
         self.f.record("quizzed", {"title": "x", "right": True})

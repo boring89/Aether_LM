@@ -65,7 +65,7 @@ class Feelings:
 
     def state(self) -> list:
         self._fade()
-        return [dict(f) for f in self.items]
+        return [dict(f, intensity=round(f["intensity"], 6)) for f in self.items]
 
     # -- the core -----------------------------------------------------------------------------------------
 
@@ -75,7 +75,8 @@ class Feelings:
         for f in self.items:
             life = KINDS[f["name"]][2]
             if life > 0:
-                f["intensity"] = round(f["intensity"] * 0.5 ** (max(0.0, now - f["at"]) / life), 3)
+                # 12-20: never rounded here: faded every few seconds, a rounded step is no step (0.509 stayed 0.509)
+                f["intensity"] *= 0.5 ** (max(0.0, now - f["at"]) / life)
             f["at"] = now
             if f["intensity"] >= FAINT:
                 kept.append(f)
@@ -206,7 +207,7 @@ class Feelings:
     def now(self, needs: dict | None = None) -> list[dict]:
         """All feelings now, strongest first: the events' and three read off the needs."""
         self._fade()
-        found = [dict(f) for f in self.items]
+        found = [dict(f, intensity=round(f["intensity"], 3)) for f in self.items]
         needs = needs or {}
         if needs.get("social", 0) >= 0.5:
             found.append({"name": "lonely", "about": "nobody has talked with me for a long time",
