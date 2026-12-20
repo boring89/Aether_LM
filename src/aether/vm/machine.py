@@ -152,6 +152,8 @@ class VirtualMachine:
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, bufsize=0, pass_fds=(self._disk_lock,))
         (self.dir / "vm.pid").write_text(str(self.process.pid))
+        with self._console_lock:  # 12-20: positions count from the start of this boot, never an earlier one's
+            self._console_text, self._console_dropped = "", 0
         threading.Thread(target=self._read_console, args=(self.process.stdout,), daemon=True).start()
         threading.Thread(target=self._read_console, args=(self.process.stderr, "[host] "), daemon=True).start()
 

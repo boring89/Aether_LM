@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import shutil
+import sys
 import hashlib
 import json
 import tempfile
@@ -316,3 +318,22 @@ class BrowserImageTest(unittest.TestCase):
             def start(self, **kw):
                 raise AssertionError("booted")
         self.assertEqual(pv.net_install(NoVM(), ["firefox-esr; rm -rf /"], 200), 1)
+
+
+class SecondBootConsoleTest(unittest.TestCase):
+    def test_a_new_boot_never_matches_the_last_boots_login_prompt(self):
+        """12-20: --net-image --install boots twice in one VM object; the second login matched the first
+        boot's "login:" and typed root before the getty was up."""
+        import tempfile
+        from aether.vm.machine import VirtualMachine
+        from aether.vm.machine import VMError
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        vm = VirtualMachine(directory)
+        (directory / "disk.raw").write_bytes(b"")
+        vm._append_console("localhost login: root\nroot@localhost:~# ")
+        vm.host_command = lambda network: [sys.executable, "-c", "import time; time.sleep(0.3)"]
+        vm.start()
+        self.addCleanup(vm.stop)
+        with self.assertRaises(VMError):
+            vm.expect("login: ", timeout=1)
