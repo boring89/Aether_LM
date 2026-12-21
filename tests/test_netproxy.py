@@ -125,6 +125,11 @@ class LabHandler(BaseHTTPRequestHandler):
         self._record(body)
         self._send(200, b"got %d" % len(body))
 
+    def do_OPTIONS(self):   # 12-21: a CORS preflight
+        self._record()
+        self._send(204, b"", [("Access-Control-Allow-Origin", "https://www.youtube.com"),
+                              ("Access-Control-Allow-Methods", "POST")])
+
 
 class LabServer:
     def __init__(self, tls: bool = False):
@@ -768,6 +773,23 @@ class BrowserSiteTest(ProxyCase):
         self.assertEqual(self.code_of(big), "BODY")
         odd = self.https(proxy, f"POST /a/../b HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\n\r\nx".encode())
         self.assertEqual(self.code_of(odd), "METHOD")
+
+    def test_a_cors_preflight_passes_on_a_site_only(self):
+        """12-21 (M54 trial 5): YouTube's player asks jnn-pa.googleapis.com for its playback token with a CORS
+        preflight first. Refused, the stream lacks its token and YouTube cuts it after the first segments."""
+        lab = self.lab(tls=True)
+        proxy = self.make(tls=lab, browser_sites=[site()])
+        preflight = (f"OPTIONS /$rpc/x HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://www.youtube.com\r\n"
+                     f"Access-Control-Request-Method: POST\r\n\r\n").encode()
+        out = self.https(proxy, preflight)
+        self.assertIn(b"204", out.split(b"\r\n", 1)[0])
+        self.assertIn(b"access-control-allow-origin", out.lower())
+        self.assertEqual((lab.hits[-1]["command"], dict(lab.hits[-1]["headers"])["origin"]), ("OPTIONS", "https://www.youtube.com"))
+        body = self.https(proxy, f"OPTIONS /x HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 1\r\n\r\nx".encode())
+        self.assertEqual(self.code_of(body), "BODY")
+        proxy.stop()
+        proxy = self.make(tls=lab, browser_sites=[site(suffixes=["other-site.org"])])
+        self.assertEqual(self.code_of(self.https(proxy, preflight)), "METHOD")
 
     def test_the_off_flag_and_other_hosts_keep_the_old_rules(self):
         lab = self.lab(tls=True)

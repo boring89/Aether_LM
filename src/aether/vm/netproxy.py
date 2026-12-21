@@ -2041,7 +2041,9 @@ class Proxy:
         if value is not None and (not value.isdigit() or len(value) > 12):
             raise Refuse("BAD_REQUEST", "malformed Content-Length")
         length = int(value) if value is not None else 0
-        if method in ("GET", "HEAD"):
+        if method in ("GET", "HEAD") or (method == "OPTIONS" and site is not None):
+            # 12-21 (M54): a browser site also gets the CORS preflight; YouTube's player sends one before it asks
+            # jnn-pa.googleapis.com for the token its stream needs. Like a GET it carries no body.
             if length:
                 raise Refuse("BODY", f"a {method} has no body")
             return 0
@@ -2061,7 +2063,7 @@ class Proxy:
             if length > rule["max_body"]:
                 raise Refuse("BODY", f"the body is larger than {rule['max_body']} bytes")
             return length
-        raise Refuse("METHOD", f"{method} is not allowed (GET, HEAD; POST only on the allowlist)")
+        raise Refuse("METHOD", f"{method} is not allowed (GET, HEAD; POST only on the allowlist; OPTIONS on a browser site)")
 
     def _vet(self, host: str) -> str:
         try:
