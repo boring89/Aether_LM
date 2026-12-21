@@ -311,6 +311,42 @@ class BrowserImageTest(unittest.TestCase):
         self.assertEqual(policies["ExtensionSettings"]["*"]["installation_mode"], "blocked")
         self.assertIn("firefox-esr", pv.BROWSER_PACKAGES)
 
+    def test_the_browser_gets_a_silent_sound_card_that_keeps_real_time(self):
+        """12-21 (M54 trials 7-8): no card, or ALSA's null device, and YouTube's player errors."""
+        from aether.vm import provision as pv
+        self.assertEqual(pv.browser_files(["fonts-wqy-microhei"]), {})
+        files = pv.browser_files(list(pv.BROWSER_PACKAGES))
+        self.assertEqual(files[pv.SOUND_MODULES_PATH], "snd-dummy\n")
+        self.assertIn(pv.FIREFOX_POLICIES_PATH, files)
+        ran, put = [], {}
+
+        class FakeVM:
+            disk = Path("/nonexistent")
+            process = type("P", (), {"wait": lambda self, t=None: 0})()
+
+            def start(self, **kw):
+                pass
+
+            def send(self, text):
+                ran.append(("send", text))
+
+            def stop(self):
+                pass
+
+        def fake_check(vm, command, timeout=600):
+            ran.append(command)
+            return "Need to get 1 MB of archives." if "--assume-no" in command else ""
+
+        with mock.patch.object(pv, "write_grub"), mock.patch.object(pv, "firstboot_and_login"), \
+                mock.patch.object(pv, "check", fake_check), \
+                mock.patch.object(pv, "put_file", lambda vm, path, text: put.__setitem__(path, text)):
+            self.assertEqual(pv.net_install(FakeVM(), list(pv.BROWSER_PACKAGES), 200), 0)
+        self.assertEqual(put, files)
+        sound = next(c for c in ran if isinstance(c, str) and "snd-dummy" in c)
+        self.assertIn("usermod -aG audio aether", sound)
+        self.assertIn("test -e /dev/snd/pcmC0D0p", sound)
+        self.assertLess(ran.index(sound), ran.index("apt-get clean"))
+
     def test_bad_package_names_never_boot(self):
         from aether.vm import provision as pv
 

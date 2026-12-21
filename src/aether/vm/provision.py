@@ -580,6 +580,20 @@ FIREFOX_POLICIES = json.dumps({"policies": {
                     "media.autoplay.default": {"Value": 0, "Status": "locked"},
                     "browser.shell.checkDefaultBrowser": {"Value": False, "Status": "locked"}},
 }}, indent=1) + "\n"
+# 12-21 (M54 trials 7-8): YouTube's player keeps time by the audio clock. With no sound card Firefox has no audio
+# output and the player errors; with ALSA's "null" device the samples vanish at once, the clock races (60 s of
+# media in about a second), every frame is dropped and the player errors. snd-dummy, already in Debian's kernel,
+# is a silent card driven by the kernel's real-time timer: nothing to download, no QEMU device, no host sound.
+SOUND_MODULES_PATH = "/etc/modules-load.d/aether-sound.conf"
+SOUND_MODULES = "snd-dummy\n"
+
+
+def browser_files(packages) -> dict[str, str]:
+    """The files the browser needs in golden-net (only when firefox-esr is installed)."""
+    return {FIREFOX_POLICIES_PATH: FIREFOX_POLICIES, SOUND_MODULES_PATH: SOUND_MODULES} \
+        if "firefox-esr" in packages else {}
+
+
 PEM_CERT = re.compile(rb"\A-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\r?\n?\Z")
 
 
@@ -691,7 +705,7 @@ def main_net_image(args) -> int:
                          **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in UNITS.items()},
                          **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in NET_UNITS.items()}},
         "files_sha256": {path: hashlib.sha256(text.encode()).hexdigest() for path, text in {
-            **NET_FILES, **({FIREFOX_POLICIES_PATH: FIREFOX_POLICIES} if "firefox-esr" in packages else {})}.items()},
+            **NET_FILES, **browser_files(packages)}.items()},
         "net_packages": packages,
     }
     (directory / "golden-net.json").write_text(json.dumps(net_manifest, indent=1) + "\n")
@@ -736,6 +750,9 @@ def net_install(vm: VirtualMachine, packages: list[str], max_mb: float) -> int:
             check(vm, f"mkdir -p {os.path.dirname(FIREFOX_POLICIES_PATH)}")
             put_file(vm, FIREFOX_POLICIES_PATH, FIREFOX_POLICIES)
             check(vm, f"chmod 0644 {FIREFOX_POLICIES_PATH} && firefox-esr --version")
+            put_file(vm, SOUND_MODULES_PATH, SOUND_MODULES)
+            check(vm, f"chmod 0644 {SOUND_MODULES_PATH} && usermod -aG audio aether && modprobe snd-dummy "
+                      "&& test -e /dev/snd/pcmC0D0p")
         check(vm, "apt-get clean")
         say("installed; powering off (the next boot locks root)")
         vm.send("poweroff\n")
