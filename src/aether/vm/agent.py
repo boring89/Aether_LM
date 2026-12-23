@@ -459,6 +459,304 @@ class Stockfish:
 CHESS = Stockfish()
 
 
+# ---------------------------------------------------------------------------
+# Arcade (M55, docs/m55.md): real-time games from Debian, played by a controller she writes. The agent reads the
+# screen straight from the X server (XGetImage through ctypes, a few ms a frame), shrinks it, hands it to her
+# controller (its own process: python3 -I, limited, no DISPLAY) and holds the keys it names (XTest), at most
+# ARCADE_FPS times a second. No model is in the loop while it plays.
+# ---------------------------------------------------------------------------
+
+GAME_DIR = WORLD + "/play"   # the games' HOME: their settings and saves, in the world
+# the six games the user agreed to (12-23); argv fixed here, nothing the host sends is put in it
+GAMES = {
+    "frozen-bubble": ["/usr/games/frozen-bubble", "--no-fullscreen", "--no-sound"],
+    "chromium-bsu": ["/usr/games/chromium-bsu", "--nofullscreen", "--noaudio"],
+    "pingus": ["/usr/games/pingus", "--window", "--disable-sound", "--disable-music"],
+    "xmoto": ["/usr/games/xmoto", "--windowed", "--nosound"],
+    "supertux": ["/usr/games/supertux2", "--window"],
+    "hedgewars": ["/usr/games/hedgewars"],
+}
+GAME_ENV = {"LIBGL_ALWAYS_SOFTWARE": "1", "SDL_AUDIODRIVER": "dummy", "GALLIUM_DRIVER": "llvmpipe",
+            "LP_NUM_THREADS": "2", "QT_QPA_PLATFORM": "xcb"}
+# keys a controller may hold (X keysym names); letters and digits are added below
+ARCADE_KEYS = frozenset({"Left", "Right", "Up", "Down", "space", "Return", "Escape", "Shift_L", "Control_L",
+                         "Alt_L", "Tab", "BackSpace"} | set("abcdefghijklmnopqrstuvwxyz0123456789"))
+ARCADE_MAX_SECONDS = 40   # the host waits 60 s for a reply
+ARCADE_FPS = 20
+ARCADE_STEP = 4           # 1024x768 becomes 256x192
+ARCADE_HELD = 6           # keys held at once, at most
+
+
+class Game:
+    """The one game running on the screen (a new one stops the old)."""
+
+    def __init__(self):
+        self.proc = None
+        self.name = None
+        self.lock = threading.Lock()
+
+    def start(self, name):
+        if name not in GAMES:
+            raise Fault("NOT_ALLOWED", f"{name} is not one of the games")
+        with self.lock:
+            self._stop()
+            os.makedirs(os.path.join(GAME_DIR, name), exist_ok=True)
+            env = {"PATH": "/usr/games:/usr/bin:/bin", "HOME": os.path.join(GAME_DIR, name), "LANG": "C.UTF-8",
+                   **DISPLAY, **GAME_ENV}
+            self.proc = subprocess.Popen(GAMES[name], cwd=os.path.join(GAME_DIR, name), env=env,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True,
+                                         preexec_fn=lambda: _game_limits())
+            self.name = name
+        return {"game": name, "pid": self.proc.pid}
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def _stop(self):
+        if self.proc is not None:
+            _kill_group(self.proc.pid)
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+        self.proc, self.name = None, None
+
+    def stop(self):
+        with self.lock:
+            was = self.name
+            self._stop()
+        return {"stopped": was}
+
+    def status(self):
+        return {"game": self.name if self.running() else None,
+                "exited": self.proc.returncode if self.proc is not None and not self.running() else None}
+
+
+def _game_limits():
+    for limit, value in ((resource.RLIMIT_NPROC, 256), (resource.RLIMIT_FSIZE, 64 << 20)):
+        try:
+            resource.setrlimit(limit, (value, value))
+        except (ValueError, OSError):
+            pass
+
+
+GAME = Game()
+
+
+def shrink(data, width, height, bpl, step):
+    """32-bit BGRX rows (X's ZPixmap on a little-endian 24-bit screen) to packed RGB, every ``step``-th pixel of
+    every ``step``-th row. Slices only, so it costs about a millisecond for 1024x768 at step 4."""
+    w, h = width // step, height // step
+    out = bytearray(w * h * 3)
+    view = memoryview(out)
+    for j in range(h):
+        start = j * step * bpl
+        row = data[start:start + w * step * 4]
+        seg = view[j * w * 3:(j + 1) * w * 3]
+        seg[0::3] = row[2::4 * step]
+        seg[1::3] = row[1::4 * step]
+        seg[2::3] = row[0::4 * step]
+    return bytes(out), w, h
+
+
+class XScreen:
+    """The X server through ctypes: XGetImage for frames, XTest for keys. Opened on first use."""
+
+    def __init__(self):
+        import ctypes
+        import ctypes.util
+
+        class Funcs(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_void_p) for n in ("create_image",)] + [
+                ("destroy_image", ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p))] + [
+                (n, ctypes.c_void_p) for n in ("get_pixel", "put_pixel", "sub_image", "add_pixel")]
+
+        class XImage(ctypes.Structure):
+            _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
+                        ("format", ctypes.c_int), ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int),
+                        ("bitmap_unit", ctypes.c_int), ("bitmap_bit_order", ctypes.c_int),
+                        ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int), ("bytes_per_line", ctypes.c_int),
+                        ("bits_per_pixel", ctypes.c_int), ("red_mask", ctypes.c_ulong),
+                        ("green_mask", ctypes.c_ulong), ("blue_mask", ctypes.c_ulong), ("obdata", ctypes.c_void_p),
+                        ("f", Funcs)]
+
+        self.c = ctypes
+        self.X = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+        self.T = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
+        self.X.XOpenDisplay.restype = ctypes.c_void_p
+        self.X.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.X.XDefaultRootWindow.restype = ctypes.c_ulong
+        self.X.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        self.X.XGetImage.restype = ctypes.POINTER(XImage)
+        self.X.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                                     ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+        self.X.XStringToKeysym.restype = ctypes.c_ulong
+        self.X.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self.X.XKeysymToKeycode.restype = ctypes.c_ubyte
+        self.X.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.X.XFlush.argtypes = [ctypes.c_void_p]
+        self.X.XDisplayWidth.argtypes = self.X.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        self.T.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        self.d = self.X.XOpenDisplay(DISPLAY["DISPLAY"].encode())
+        if not self.d:
+            raise Fault("X_FAILED", "cannot open the display")
+        self.root = self.X.XDefaultRootWindow(self.d)
+        self.size = (self.X.XDisplayWidth(self.d, 0), self.X.XDisplayHeight(self.d, 0))
+        self.codes = {}
+
+    def grab(self, step):
+        w, h = self.size
+        image = self.X.XGetImage(self.d, self.root, 0, 0, w, h, 0xFFFFFFFF, 2)  # AllPlanes, ZPixmap
+        if not image:
+            raise Fault("X_FAILED", "XGetImage failed")
+        try:
+            im = image.contents
+            if im.bits_per_pixel != 32:
+                raise Fault("X_FAILED", f"{im.bits_per_pixel} bits a pixel")
+            data = self.c.string_at(im.data, im.bytes_per_line * im.height)
+            return shrink(data, im.width, im.height, im.bytes_per_line, step)
+        finally:
+            image.contents.f.destroy_image(self.c.cast(image, self.c.c_void_p))
+
+    def key(self, name, down):
+        code = self.codes.get(name)
+        if code is None:
+            code = self.codes[name] = self.X.XKeysymToKeycode(self.d, self.X.XStringToKeysym(name.encode()))
+        if code:
+            self.T.XTestFakeKeyEvent(self.d, code, 1 if down else 0, 0)
+            self.X.XFlush(self.d)
+
+
+X_SCREEN = []   # opened on the first run
+
+
+def x_screen():
+    if not X_SCREEN:
+        X_SCREEN.append(XScreen())
+    return X_SCREEN[0]
+
+
+def arcade_keys(reply, allowed):
+    """The keys a controller's reply line names: a JSON list of key names, only allowed ones, at most
+    ARCADE_HELD. Anything else holds nothing."""
+    try:
+        keys = json.loads(reply)
+    except ValueError:
+        return set(), "not a JSON list"
+    if not isinstance(keys, list):
+        return set(), "not a JSON list"
+    bad = [k for k in keys if not isinstance(k, str) or k not in allowed]
+    keys = [k for k in keys if isinstance(k, str) and k in allowed]
+    return set(keys[:ARCADE_HELD]), (f"not allowed: {', '.join(map(str, bad))[:80]}" if bad else None)
+
+
+def op_arcade(path, seconds=20, fps=10, keys=None, _screen=None, _clock=time.monotonic, _sleep=time.sleep):
+    """Run her controller (a Python file of the world, made by the host: the frame reader, her act(), the loop)
+    against the game on the screen for ``seconds``. Each tick: a frame to its stdin (one JSON header line, then
+    the RGB bytes), one reply line of keys to hold from its stdout. Keys go down and up as the set changes, and
+    all come up at the end. Returns what happened, for her coach (the 9B) to read."""
+    full = world_path(path)
+    if not full.endswith(".py") or not os.path.isfile(full):
+        raise Fault("NOT_FOUND", f"{path} is not a Python file in the world")
+    own = _screen is None   # the tests give their own screen, clock and sleep
+    if own and not GAME.running():
+        raise Fault("NO_GAME", "no game is running")
+    clock, sleep = _clock, _sleep
+    seconds = max(1.0, min(float(seconds), ARCADE_MAX_SECONDS))
+    fps = max(1, min(int(fps), ARCADE_FPS))
+    allowed = ARCADE_KEYS if keys is None else frozenset(k for k in keys if k in ARCADE_KEYS)
+    screen = x_screen() if own else _screen
+    env = {"PATH": "/usr/bin:/bin", "HOME": WORLD, "LANG": "C.UTF-8"}   # no DISPLAY
+    proc = subprocess.Popen([PYTHON, "-I", full], cwd=os.path.dirname(full), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True,
+                            preexec_fn=lambda: _limits(profile="workshop"))
+    held, used, timeline, problems = set(), {}, [], {}
+    err = bytearray()
+    ticks = late = 0
+    started = clock()
+    ended = "time"
+    last_second = -1
+
+    def drain_err():
+        while select.select([proc.stderr], [], [], 0)[0]:
+            chunk = os.read(proc.stderr.fileno(), 4096)
+            if not chunk:
+                break
+            err.extend(chunk)
+            del err[:-4000]
+
+    try:
+        while clock() - started < seconds:
+            tick_at = clock()
+            if proc.poll() is not None:
+                ended = "controller exited"
+                break
+            if own and not GAME.running():
+                ended = "game exited"
+                break
+            rgb, w, h = screen.grab(ARCADE_STEP)
+            header = json.dumps({"tick": ticks, "time": round(tick_at - started, 3), "w": w, "h": h,
+                                 "held": sorted(held)}) + "\n"
+            try:
+                proc.stdin.write(header.encode() + rgb)
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                ended = "controller exited"
+                break
+            ready = select.select([proc.stdout], [], [], max(0.05, 2.0 / fps))[0]
+            drain_err()
+            if not ready:
+                late += 1
+                want = held   # no answer in time: hold what is held
+            else:
+                line = proc.stdout.readline()
+                if not line:
+                    ended = "controller exited"
+                    break
+                want, problem = arcade_keys(line.decode(errors="replace").strip(), allowed)
+                if problem:
+                    problems[problem] = problems.get(problem, 0) + 1
+            for k in sorted(held - want):
+                screen.key(k, False)
+            for k in sorted(want - held):
+                screen.key(k, True)
+                used[k] = used.get(k, 0) + 1
+            held = set(want)
+            ticks += 1
+            second = int(tick_at - started)
+            if second != last_second:
+                last_second = second
+                timeline.append({"t": second, "held": sorted(held)})
+            rest = 1.0 / fps - (clock() - tick_at)
+            if rest > 0:
+                sleep(rest)
+    finally:
+        for k in sorted(held):
+            try:
+                screen.key(k, False)
+            except Exception:  # noqa: BLE001 - the keys must come up; a failure here is reported below
+                pass
+        _kill_group(proc.pid)
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        try:
+            drain_err()
+        except (OSError, ValueError):
+            pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+    took = clock() - started
+    return {"ticks": ticks, "seconds": round(took, 2), "fps": round(ticks / took, 1) if took else 0.0,
+            "late": late, "ended": ended, "keys_used": used, "timeline": timeline[-40:],
+            "problems": problems, "stderr": err.decode(errors="replace")[-1500:],
+            "game": GAME.status() if own else None}
+
+
 OPS = {
     "ping": lambda: {"pid": os.getpid(), "uid": os.getuid()},
     "display.capture": SCREEN.capture,
@@ -481,6 +779,10 @@ OPS = {
     "if.stop": STORY.stop,
     "chess.play": CHESS.play,
     "chess.review": CHESS.review,
+    "game.start": GAME.start,
+    "game.stop": GAME.stop,
+    "game.status": GAME.status,
+    "arcade.run": op_arcade,
 }
 
 
@@ -491,7 +793,7 @@ def serve(conn):
             try:
                 request = json.loads(line)
                 reply["id"] = request.get("id")
-                params = dict(request.get("params") or {})
+                params = {k: v for k, v in dict(request.get("params") or {}).items() if not str(k).startswith("_")}
                 if request.get("op") == "hid.click":
                     params["x_"] = params.pop("x")
                 handler = OPS.get(request.get("op"))
