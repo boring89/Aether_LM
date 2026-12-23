@@ -20,7 +20,7 @@ from pathlib import Path
 from ..core import AbstractComponent, ComponentError, Result, Schema
 from ..security import Risk
 from .backend import VMBackend
-from .desktop import ACTIONS as DESK_ACTIONS, APPS as DESK_APPS, Desk, Reader, Refused
+from .desktop import ACTIONS as DESK_ACTIONS, APPS as DESK_APPS, GAMES as DESK_GAMES, Desk, Reader, Refused
 from .machine import VirtualMachine, VMError
 
 STATUS = "VM.Current.Status"
@@ -39,7 +39,7 @@ class VMComponent(AbstractComponent):
     def __init__(self, vm: VMBackend, *, max_restarts_per_hour: int = 3, keep_checkpoints: int = 5,
                  boot_timeout: float = 240.0, open_apps: tuple[tuple[str, str | None], ...] = (("mousepad", "notes.txt"),),
                  fresh_from: VirtualMachine | None = None, on_demand: bool = False,
-                 idle_stop_after: float = 600.0, reader: Reader | None = None):
+                 idle_stop_after: float = 600.0, reader: Reader | None = None, arcade: bool = False):
         """``open_apps``: (app, world file) pairs opened after each boot, so the world has something to work in.
 
         ``fresh_from``: boot every time from a new APFS clone of that VM's disk (M30). The workshop needs
@@ -70,7 +70,7 @@ class VMComponent(AbstractComponent):
         self._up = False  # the VM is meant to be running (else, on demand, it is resting)
         self._last_used = time.monotonic()
         self.boots = 0
-        self.desk = Desk(reader)  # M39: the desktop as VM.Desktop uses it, reset at every boot
+        self.desk = Desk(reader, arcade=arcade)  # M39 (M55: arcade, the games): the desktop as VM.Desktop uses it, reset at every boot
         self._programs_boot: int | None = None  # the boot in which a program last ran (VM.Run)
 
     def define(self, dmz):
@@ -114,7 +114,8 @@ class VMComponent(AbstractComponent):
             return
         dmz.capability("VM.Desktop", Schema.struct(
             action=Schema(str, choices=DESK_ACTIONS, description="open, look, key, type, click, read, close or name"),
-            app=Schema(str, choices=DESK_APPS, optional=True, description="open: mousepad or xterm"),
+            app=Schema(str, choices=DESK_APPS + DESK_GAMES, optional=True,
+                       description="open: mousepad or xterm (with the arcade on, a game too)"),
             file=Schema(str, optional=True, description="open: the file mousepad opens, desk/<name>.txt"),
             seed=Schema(dict, optional=True, description="open: files to put in place first, path -> text"),
             key=Schema(str, optional=True, description="key: Enter, Backspace, Tab, Escape, Ctrl+A/N/Q/S or "
@@ -131,7 +132,10 @@ class VMComponent(AbstractComponent):
             # 12-13 (review): a board's cell by name (an empty square has no number); the host finds its centre
             cell=Schema(str, optional=True, description="click: a cell of the board on that screen, as r4c4"),
             names=Schema(int, minimum=0, maximum=1, optional=True,
-                         description="open: 1 lets her sight name one icon while she is alone")),
+                         description="open: 1 lets her sight name one icon while she is alone"),
+            # M55: her controller for the game in front
+            code=Schema(str, optional=True, description="run: a controller, def act(frame, memory) -> keys"),
+            seconds=Schema(int, minimum=1, maximum=20, optional=True, description="run: how long it plays")),
             "Use the VM's desktop like a person: open mousepad or xterm, look (the screen's text, read by OCR), "
             "press a key, type, click on text the screen shows, read a file back", Risk.MEDIUM)
 
@@ -424,8 +428,8 @@ class VMComponent(AbstractComponent):
         action = params["action"]
         try:
             if action == "open":
-                if params.get("app") not in DESK_APPS:
-                    return self.reject("INVALID_PARAMS", f"app must be one of {', '.join(DESK_APPS)}")
+                if params.get("app") not in self.desk.apps():
+                    return self.reject("INVALID_PARAMS", f"app must be one of {', '.join(self.desk.apps())}")
                 self._ensure_up()
                 if self.desk.boots != self.boots:
                     self.desk.reset(self.boots)

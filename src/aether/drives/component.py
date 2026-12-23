@@ -45,6 +45,7 @@ from typing import Callable
 
 from ..core import AbstractComponent, DataHandle, Result, Schema
 from ..security import Risk
+from .arcade import ArcadeMixin
 from .desktop import DesktopMixin
 from .exam import ExamMixin
 from .feelings import Feelings
@@ -168,7 +169,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
           "languages, textbooks, quotations and books) and keep notes. When part of you breaks, you check yourself. You never stop existing between conversations.")
 
 
-class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, QuizMixin, WritingMixin,
+class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, ArcadeMixin, QuizMixin, WritingMixin,
              SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
              ExamMixin, DesktopMixin, WorldMixin, OnlineMixin, AbstractComponent):
     name = "Drives"

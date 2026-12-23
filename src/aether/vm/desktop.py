@@ -33,9 +33,14 @@ from .machine import VMError
 log = logging.getLogger(__name__)
 
 APPS = ("mousepad", "xterm")
-ACTIONS = ("open", "look", "key", "type", "click", "read", "close", "name")
+# M55 (docs/m55.md): the games the user agreed to (12-23), offered only with the arcade on (the image has them)
+GAMES = ("frozen-bubble", "chromium-bsu", "pingus", "xmoto", "supertux", "hedgewars")
+ACTIONS = ("open", "look", "key", "type", "click", "read", "close", "name", "run")
+RUN_SECONDS = 20     # a controller's run at most (the guest's call has 30 s)
+RUN_FPS = 10
 # the deployed agent's keys (agent.py KEYS), or one character; nothing else reaches the guest
 DESK_KEYS = ("Enter", "Backspace", "Ctrl+S", "Ctrl+N", "Ctrl+A", "Ctrl+Q", "Escape", "Tab")
+GAME_KEYS = ("Left", "Right", "Up", "Down", "Space")   # M55: only in a game (the new agent has them)
 DESK_PATH = re.compile(r"desk/[A-Za-z0-9_-]{1,40}\.txt")
 MAX_TYPE = 400       # characters per type: the guest's xdotool has 15 s, at 12 ms a character
 MAX_SEEDS = 3        # files an open may put in place first, each at most MAX_SEED_CHARS
@@ -46,6 +51,7 @@ MAX_LINE = 100       # characters of each
 DEPLOYED_OPS = frozenset({"ping", "display.capture", "hid.key", "hid.type", "hid.move", "hid.button", "hid.click",
                           "app.launch", "fs.read", "fs.write", "fs.list", "fs.mkdir", "py.run", "if.games",
                           "if.start", "if.send", "if.stop", "chess.play", "chess.review"})
+ARCADE_OPS = frozenset({"game.start", "game.stop", "game.status", "arcade.run"})   # M55's image
 # keys after which the screen is expected to change (a dialog, a new document, a saved title): wait for it
 SETTLE_KEYS = ("Enter", "Ctrl+S", "Ctrl+N", "Ctrl+Q")
 DISCARD = ("Don't Save", "Close without Saving", "Discard")
@@ -315,7 +321,8 @@ class Desk:
     settle_wait = 0.6
 
     def __init__(self, reader: Reader | None = None, sleep: Callable[[float], None] = time.sleep, eyes=None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, arcade: bool = False):
+        self.arcade = arcade   # M55: the games may be opened (the image has them and the new agent)
         self.reader = reader or read_screen
         self.sleep = sleep
         # M40: the eyes (perception/eyes), attached by the daemon; None is M39 exactly
@@ -505,10 +512,15 @@ class Desk:
             out["change"] = change.as_dict()
         return out
 
+    def apps(self) -> tuple[str, ...]:
+        return APPS + GAMES if self.arcade else APPS
+
     def _open(self, vm, params) -> dict:
         app = params.get("app")
-        if app not in APPS:
-            raise Refused("INVALID_PARAMS", f"app must be one of {', '.join(APPS)}")
+        if app not in self.apps():
+            raise Refused("INVALID_PARAMS", f"app must be one of {', '.join(self.apps())}")
+        if app in GAMES:
+            return self._open_game(vm, app)
         file = params.get("file")
         if file is not None and app != "mousepad":
             raise Refused("INVALID_PARAMS", "only mousepad opens a file")
@@ -554,6 +566,48 @@ class Desk:
         return {"screen": shown, "error": "NOT_OPEN",
                 "message": f"{app} did not come to the front (the window is {shown['focus'] if shown else ''!r})"}
 
+    def _open_game(self, vm, app: str) -> dict:
+        """M55: the game starts in the guest (its argv is the agent's); open once it runs and has a window in
+        front. Up to ~30 s: llvmpipe and a cold disk make the first frame slow."""
+        vm.call("game.start", name=app)
+        self.opened.add(app)
+        self.app = app
+        if self.eyes is not None:
+            self.eyes.new_session()
+        shown = None
+        for poll in range(self.open_polls * 2):
+            self.sleep(self.open_wait)
+            status = vm.call("game.status")
+            if status.get("game") != app:
+                return {"screen": shown, "error": "NOT_OPEN",
+                        "message": f"{app} exited at the start (code {status.get('exited')})"}
+            shown, _ = self.look(vm)
+            if shown.get("focus") and poll >= 1:
+                return {"screen": shown}
+        return {"screen": shown, "error": "NOT_OPEN", "message": f"{app} showed no window"}
+
+    def _run(self, vm, params) -> dict:
+        """M55: her controller plays the game in front for a few seconds, on its own (agent ``arcade.run``).
+        The program is built here around her code (``arcade.program``) and written to arcade/<game>.py."""
+        from . import arcade
+        if self.app not in GAMES:
+            raise Refused("INVALID_PARAMS", "run is for a game: open one first")
+        code = params.get("code")
+        if not isinstance(code, str) or not code.strip() or len(code) > arcade.MAX_CODE or "def act" not in code:
+            raise Refused("INVALID_PARAMS", f"code is a controller defining act(frame, memory), at most "
+                                            f"{arcade.MAX_CODE} characters")
+        seconds = params.get("seconds") or RUN_SECONDS
+        if not isinstance(seconds, int) or not 1 <= seconds <= RUN_SECONDS:
+            raise Refused("INVALID_PARAMS", f"seconds is 1 to {RUN_SECONDS}")
+        path = f"arcade/{self.app}.py"
+        vm.call("fs.mkdir", path="arcade")
+        vm.call("fs.write", path=path, data=base64.b64encode(arcade.program(code).encode()).decode("ascii"))
+        before = self.last
+        ran = vm.call("arcade.run", path=path, seconds=seconds, fps=RUN_FPS)
+        out = self._acted(vm, before, False)
+        out["run"] = ran
+        return out
+
     @staticmethod
     def _is_open(app: str, want: str | None, focus: str) -> bool:
         """Mousepad by its file's name in the title (a leftover window, or the file opened as a tab of one, is
@@ -568,8 +622,9 @@ class Desk:
 
     def _key(self, vm, params) -> dict:
         key = params.get("key")
-        if not isinstance(key, str) or not (key in DESK_KEYS or len(key) == 1 and printable(key) and key != "\n"):
-            raise Refused("INVALID_PARAMS", f"a key is one of {', '.join(DESK_KEYS)} or one character")
+        keys = DESK_KEYS + (GAME_KEYS if self.app in GAMES else ())
+        if not isinstance(key, str) or not (key in keys or len(key) == 1 and printable(key) and key != "\n"):
+            raise Refused("INVALID_PARAMS", f"a key is one of {', '.join(keys)} or one character")
         if self.xterm:
             refused = self._terminal_key(key)
             if refused:
@@ -825,7 +880,9 @@ class Desk:
         """Best effort, errors swallowed: Escape first (it closes a file chooser, where Ctrl+Q does nothing),
         then quit, discarding what was not saved. A terminal is left with exit, unless a line is half typed."""
         try:
-            if self.app == "xterm":
+            if self.app in GAMES:
+                vm.call("game.stop")
+            elif self.app == "xterm":
                 if not self.pending:
                     vm.call("hid.type", text="exit\n")
             elif self.app == "mousepad":

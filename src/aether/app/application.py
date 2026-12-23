@@ -517,7 +517,8 @@ class Application:
             # 12-13: on the G16 when AETHER_VM_HOST names it (workshop_vm)
             golden = VirtualMachine()
             self.vm = VMComponent(workshop_vm(golden), open_apps=(),
-                                  fresh_from=golden, on_demand=True, boot_timeout=480.0)
+                                  fresh_from=golden, on_demand=True, boot_timeout=480.0,
+                                  arcade=settings.VM_ARCADE)
             components.append(self.vm)
         self.online = None
         if online is None:  # M42: off unless AETHER_VM_NET=1, and only with the G16 (online_vm says why not)

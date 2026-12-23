@@ -197,7 +197,9 @@ class Action:
 
 
 KEY_ALIASES = {"enter": "Enter", "return": "Enter", "backspace": "Backspace", "tab": "Tab", "esc": "Escape",
-               "escape": "Escape", **{f"ctrl+{c}": f"Ctrl+{c.upper()}" for c in "anqs"}}
+               "escape": "Escape", **{f"ctrl+{c}": f"Ctrl+{c.upper()}" for c in "anqs"},
+               # M55: for the games' menus (VM.Desktop takes them only while a game is open)
+               "left": "Left", "right": "Right", "up": "Up", "down": "Down", "space": "Space"}
 MAX_ACTIONS = 3
 MAX_CLICK = 100  # characters of a click's text, as VM.Desktop takes (vm/desktop.py MAX_LINE)
 # 12-13: in capitals only, as the prompt writes them, so a line of prose ("Type the total then save.") is passed

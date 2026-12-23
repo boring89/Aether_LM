@@ -179,3 +179,223 @@ class ControllerTextTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------- the host: the desk and the drive
+
+import random
+import base64 as _b64
+
+from aether.app.application import Application
+from aether.components.lm.base import ModelReply
+from aether.core import AbstractComponent, Schema
+from aether.drives import arcade as arcade_drive
+from aether.security import Budgets, Risk
+from aether.vm.desktop import GAMES, Desk, Refused
+from test_m22 import Clock
+
+
+class FakeGuest:
+    """The guest's ops a game needs, for Desk: a game that runs, a screen, arcade.run's report."""
+
+    def __init__(self, start_fails=False):
+        self.calls, self.files, self.game, self.start_fails = [], {}, None, start_fails
+
+    def call(self, op, **params):
+        self.calls.append((op, params))
+        if op == "game.start":
+            self.game = None if self.start_fails else params["name"]
+            return {}
+        if op == "game.status":
+            return {"game": self.game, "exited": 1 if self.start_fails else None}
+        if op == "game.stop":
+            self.game = None
+            return {}
+        if op == "display.capture":
+            return {"png": "", "width": 1024, "height": 768, "frame": len(self.calls), "focus": "SuperTux",
+                    "pointer": [0, 0]}
+        if op == "fs.write":
+            self.files[params["path"]] = _b64.b64decode(params["data"]).decode()
+            return {}
+        if op == "arcade.run":
+            return {"ticks": 150, "seconds": 15.0, "fps": 10.0, "late": 0, "ended": "time",
+                    "keys_used": {"Right": 2, "space": 5}, "timeline": [], "problems": {}, "stderr": "hi\n"}
+        return {}
+
+
+class DeskGameTest(unittest.TestCase):
+    def desk(self, arcade_on=True):
+        return Desk(reader=lambda png, w, h: [("Start Game", 400, 300, 120)], sleep=lambda s: None, arcade=arcade_on)
+
+    def test_games_only_with_the_arcade_on(self):
+        with self.assertRaises(Refused):
+            self.desk(False).serve(FakeGuest(), "open", {"app": "supertux"})
+        guest = FakeGuest()
+        opened = self.desk().serve(guest, "open", {"app": "supertux"})
+        self.assertNotIn("error", opened)
+        self.assertIn(("game.start", {"name": "supertux"}), guest.calls)
+
+    def test_a_game_that_exits_at_once_is_not_open(self):
+        opened = self.desk().serve(FakeGuest(start_fails=True), "open", {"app": "pingus"})
+        self.assertEqual(opened["error"], "NOT_OPEN")
+
+    def test_run_writes_the_program_and_reports(self):
+        desk, guest = self.desk(), FakeGuest()
+        with self.assertRaises(Refused):
+            desk.serve(guest, "run", {"code": "def act(frame, memory):\n    return []\n"})   # no game open
+        desk.serve(guest, "open", {"app": "supertux"})
+        with self.assertRaises(Refused):
+            desk.serve(guest, "run", {"code": "print('no act')"})
+        with self.assertRaises(Refused):
+            desk.serve(guest, "run", {"code": "def act(f, m): return []", "seconds": 60})
+        out = desk.serve(guest, "run", {"code": "def act(frame, memory):\n    return ['Right']\n", "seconds": 15})
+        self.assertEqual(out["run"]["ended"], "time")
+        self.assertIn("return ['Right']", guest.files["arcade/supertux.py"])
+        self.assertIn("_main()", guest.files["arcade/supertux.py"])
+        self.assertIn(("arcade.run", {"path": "arcade/supertux.py", "seconds": 15, "fps": 10}), guest.calls)
+
+    def test_game_keys_in_a_game_only_and_close_stops_it(self):
+        desk, guest = self.desk(), FakeGuest()
+        with self.assertRaises(Refused):
+            desk.serve(guest, "key", {"key": "Left"})
+        desk.serve(guest, "open", {"app": "supertux"})
+        desk.serve(guest, "key", {"key": "Left"})
+        self.assertIn(("hid.key", {"key": "Left"}), guest.calls)
+        desk.serve(guest, "close", {})
+        self.assertIn(("game.stop", {}), guest.calls)
+
+    def test_the_agent_maps_the_new_keys(self):
+        agent = load_agent()
+        for key in ("Left", "Right", "Up", "Down", "Space"):
+            self.assertIn(key, agent.KEYS)
+        self.assertEqual(set(GAMES), set(agent.GAMES))
+
+
+class FakeArcade(AbstractComponent):
+    """VM.Desktop for the drive: a game that opens, a screen, runs that report."""
+
+    name = "VM"
+
+    def __init__(self):
+        super().__init__()
+        self.requests, self.boots, self.refuse_open = [], 1, False
+
+    def define(self, dmz):
+        opt = lambda t: Schema(t, optional=True)  # noqa: E731
+        dmz.capability("VM.Desktop", Schema.struct(action=str, app=opt(str), key=opt(str), text=opt(str),
+                                                   occurrence=opt(int), element=opt(int), scene=opt(int),
+                                                   code=opt(str), seconds=opt(int), names=opt(int), file=opt(str),
+                                                   seed=opt(dict), path=opt(str)), "desktop", Risk.MEDIUM)
+
+    def screen(self):
+        return {"focus": "SuperTux", "lines": [{"text": "Start Game", "x": 0, "y": 0, "w": 0}]}
+
+    def on_request(self, name, params):
+        self.requests.append(dict(params))
+        action = params["action"]
+        if action == "open" and self.refuse_open:
+            return self.reject("AGENT_UNAVAILABLE", "no VM")
+        value = {"screen": self.screen(), "boots": self.boots}
+        if action == "run":
+            value["run"] = {"ticks": 150, "seconds": 15.0, "fps": 10.0, "late": 0, "ended": "time",
+                            "keys_used": {"Right": 3}, "problems": {}, "stderr": "tick 0 ok\n"}
+        from aether.core import Result
+        return Result.completed(source=self.name, value=value)
+
+
+class Gamer:
+    """The model: a menu reply, then scripted steps; notes at the end."""
+
+    def __init__(self, menu="GAME: supertux\nWHY: jumping looks fun"):
+        self.menu, self.steps, self.prompts = menu, [], []
+
+    def chat(self, messages, tools=None):
+        system = messages[0]["content"]
+        self.prompts.append(messages)
+        if system.startswith("You are Aether. It is time to play"):
+            return ModelReply(self.menu)
+        if system.startswith("You are Aether, playing"):
+            return ModelReply(self.steps.pop(0) if self.steps else "QUIT")
+        if system.startswith("You are Aether. You just played"):
+            return ModelReply("Start Game with Enter. My controller runs right.\nFELT: 跑得還不錯，但常掉下去。")
+        return ModelReply("ok")
+
+
+class ArcadeDriveTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "ws").mkdir()
+        self.model = Gamer()
+        self.app = Application(self.model, workspace=self.tmp / "ws", data_dir=self.tmp / "data", body=None,
+                               vectors=False, budgets=Budgets(()), perception=False, library=False)
+        self.vm = FakeArcade()
+        self.app.core.register(self.vm)
+        self.clock = Clock()
+        drives = self.drives = self.app.drives
+        drives.tick_interval = 3600
+        drives.clock = self.clock
+        drives.rng = random.Random(5)
+        drives.arcade_on = True
+        drives.inner.update(last_user=self.clock.t, curiosity_at=self.clock.t, integrity_at=self.clock.t,
+                            awake_since=self.clock.t)
+        drives.should_sleep = lambda away: False
+        self.app.start()
+
+    def tearDown(self):
+        self.app.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_she_picks_steps_in_runs_her_controller_and_keeps_notes(self):
+        self.model.steps = ["THINK: start\nKEY Enter",
+                            "THINK: run right\nRUN 15\n```python\ndef act(frame, memory):\n    return ['Right']\n```",
+                            "QUIT"]
+        self.assertIn("arcade", self.drives._games())
+        result = self.drives._play_arcade()
+        self.assertEqual((result["name"], result["runs"], result["why"]), ("supertux", 1, "jumping looks fun"))
+        actions = [r["action"] for r in self.vm.requests]
+        self.assertEqual(actions, ["open", "key", "run", "close"])
+        self.assertEqual(self.vm.requests[0]["app"], "supertux")
+        self.assertEqual(self.vm.requests[2]["seconds"], 15)
+        state = self.drives.inner["play"]["arcade"]
+        self.assertEqual(state["choices"][-1]["game"], "supertux")
+        mine = state["games"]["supertux"]
+        self.assertEqual((mine["sessions"], mine["runs"]), (1, 1))
+        self.assertIn("return ['Right']", mine["code"])
+        self.assertIn("Start Game with Enter", mine["notes"])
+        self.assertEqual(mine["felt"], "跑得還不錯，但常掉下去。")
+        self.assertIn("SuperTux", result["memory"])
+        # her run's report came back to her in the next step
+        third = self.model.prompts[3][1]["content"]
+        self.assertIn("keys pressed: Right x3", third)
+        self.assertIn("your log (last lines): tick 0 ok", third)
+
+    def test_the_menu_shows_her_record_and_a_bad_pick_falls_back(self):
+        state = self.drives._arcade()
+        state["games"]["pingus"] = {"sessions": 2, "felt": "好難", "runs": 0, "code": None, "notes": "", "last": None}
+        self.model.menu = "I would like the penguin one."
+        game, why = self.drives._choose_game(state)
+        self.assertNotEqual(game, "pingus")   # the least played, never the one she played twice
+        menu = self.model.prompts[-1][0]["content"]
+        self.assertIn("You played it 2 times; last time: 好難.", menu)
+        self.assertIn("You have not played it yet.", menu)
+        self.assertEqual(arcade_drive.pick_game("GAME: X-Moto"), "xmoto")
+        self.assertEqual(arcade_drive.pick_game("GAME: frozen-bubble"), "frozen-bubble")
+
+    def test_a_game_that_does_not_open_is_no_session(self):
+        self.vm.refuse_open = True
+        self.assertIsNone(self.drives._play_arcade())
+        self.assertNotIn("supertux", self.drives.inner["play"]["arcade"]["games"].get("supertux", {}).get("x", ""))
+        self.assertEqual(self.drives.inner["play"]["arcade"]["games"]["supertux"]["sessions"], 0)
+
+    def test_runs_are_capped_and_a_run_without_code_is_told(self):
+        run = "RUN 10\n```python\ndef act(frame, memory):\n    return []\n```"
+        self.model.steps = ["RUN 10"] + [run] * 6
+        result = self.drives._play_arcade()
+        self.assertEqual(result["runs"], self.drives.arcade_runs)
+        texts = "\n".join(p[1]["content"] for p in self.model.prompts if p[0]["content"].startswith("You are Aether, playing"))
+        self.assertIn("write the controller in a ```python block", texts)
+        self.assertIn("no runs left this session", texts)
+
+    def test_off_unless_on(self):
+        self.drives.arcade_on = False
+        self.assertNotIn("arcade", self.drives._games())

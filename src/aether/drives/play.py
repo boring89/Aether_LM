@@ -159,6 +159,8 @@ class PlayMixin:
             kinds.append("chess")
         if self.reflex_on and self._can("VM.Run"):  # M43: the middle layer's first use
             kinds.append("reflex")
+        if getattr(self, "arcade_on", False) and self._can("VM.Desktop"):  # M55: the real-time games
+            kinds.append("arcade")
         return kinds
 
     def play_something(self) -> dict | None:
@@ -169,7 +171,7 @@ class PlayMixin:
         play["turn"] += 1
         try:
             result = {"puzzle": self._solve_puzzle, "story": self._play_story, "chess": self._play_chess,
-                      "reflex": self._play_reflex}[kind]()
+                      "reflex": self._play_reflex, "arcade": getattr(self, "_play_arcade", None)}[kind]()
         except Exception as exc:  # noqa: BLE001 - a game that breaks must not stop the drives
             self.log.warning("play (%s) failed: %s", kind, exc)
             result = None

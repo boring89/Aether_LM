@@ -24,7 +24,9 @@ WORLD = "/srv/world"
 DISPLAY = {"DISPLAY": ":0"}
 APPS = {"mousepad": ["mousepad"], "xterm": ["xterm"]}
 KEYS = {"Enter": "Return", "Backspace": "BackSpace", "Ctrl+S": "ctrl+s", "Ctrl+N": "ctrl+n", "Ctrl+A": "ctrl+a",
-        "Ctrl+Q": "ctrl+q", "Escape": "Escape", "Tab": "Tab"}
+        "Ctrl+Q": "ctrl+q", "Escape": "Escape", "Tab": "Tab",
+        # M55: for the games' menus
+        "Left": "Left", "Right": "Right", "Up": "Up", "Down": "Down", "Space": "space"}
 
 
 class Fault(Exception):
@@ -468,12 +470,12 @@ CHESS = Stockfish()
 
 GAME_DIR = WORLD + "/play"   # the games' HOME: their settings and saves, in the world
 # the six games the user agreed to (12-23); argv fixed here, nothing the host sends is put in it
-GAMES = {
+GAMES = {   # flags as each game's --help on the image gives them (probed 12-23)
     "frozen-bubble": ["/usr/games/frozen-bubble", "--no-fullscreen", "--no-sound"],
-    "chromium-bsu": ["/usr/games/chromium-bsu", "--nofullscreen", "--noaudio"],
+    "chromium-bsu": ["/usr/games/chromium-bsu", "--window", "--noaudio"],
     "pingus": ["/usr/games/pingus", "--window", "--disable-sound", "--disable-music"],
-    "xmoto": ["/usr/games/xmoto", "--windowed", "--nosound"],
-    "supertux": ["/usr/games/supertux2", "--window"],
+    "xmoto": ["/usr/games/xmoto", "--nosound", "--nowww"],
+    "supertux": ["/usr/games/supertux2", "--disable-sound", "--disable-music"],
     "hedgewars": ["/usr/games/hedgewars"],
 }
 GAME_ENV = {"LIBGL_ALWAYS_SOFTWARE": "1", "SDL_AUDIODRIVER": "dummy", "GALLIUM_DRIVER": "llvmpipe",
@@ -481,7 +483,7 @@ GAME_ENV = {"LIBGL_ALWAYS_SOFTWARE": "1", "SDL_AUDIODRIVER": "dummy", "GALLIUM_D
 # keys a controller may hold (X keysym names); letters and digits are added below
 ARCADE_KEYS = frozenset({"Left", "Right", "Up", "Down", "space", "Return", "Escape", "Shift_L", "Control_L",
                          "Alt_L", "Tab", "BackSpace"} | set("abcdefghijklmnopqrstuvwxyz0123456789"))
-ARCADE_MAX_SECONDS = 40   # the host waits 60 s for a reply
+ARCADE_MAX_SECONDS = 25   # the host waits 30 s for any reply
 ARCADE_FPS = 20
 ARCADE_STEP = 4           # 1024x768 becomes 256x192
 ARCADE_HELD = 6           # keys held at once, at most
