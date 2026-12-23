@@ -366,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--net-image", action="store_true",
                         help="qemu (M42): make golden-net.qcow2 from the installed golden image, with the proxy's "
                              "CA and the vsock forwarder; boots without a network and downloads nothing")
+    parser.add_argument("--add-to-golden", action="store_true",
+                        help="qemu (M55): a new golden.qcow2 from the installed one plus --install's packages (one NAT "
+                             "boot for apt) and the current agent; the base packages are not downloaded again")
     parser.add_argument("--ca", type=Path, default=None, help="--net-image: the proxy CA's certificate (PEM)")
     parser.add_argument("--images", type=Path, default=Path("/srv/aether-vm/images"),
                         help="--net-image: where the installed golden.qcow2 and golden.json are")
@@ -382,6 +385,11 @@ def main(argv: list[str] | None = None) -> int:
             say("--net-image is for the G16: add --backend qemu")
             return 1
         return main_net_image(args)
+    if args.add_to_golden:
+        if args.backend != "qemu":
+            say("--add-to-golden is for the G16: add --backend qemu")
+            return 1
+        return main_add_to_golden(args)
     if args.backend == "qemu":
         return main_qemu(args)
 
@@ -713,6 +721,112 @@ def main_net_image(args) -> int:
     say(f"golden-net image: {made} ({made.stat().st_size >> 20} MB on disk), manifest {directory / 'golden-net.json'}")
     say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
         f"{made} {directory / 'golden-net.json'} {images}/")
+    return 0
+
+
+# ----------------------------------------------------------------------
+# M55 (docs/m55.md): packages added to the installed golden image, like --net-image's install boot but the
+# result is the workshop's own golden.qcow2. Only the added packages are downloaded; the agent and units are
+# copied in again (the current ones), and root is locked before the disk is converted.
+# ----------------------------------------------------------------------
+
+def installed_golden(images: Path) -> tuple[Path, dict]:
+    """The installed golden.qcow2 and its manifest, after checking the image against golden_sha256."""
+    manifest = json.loads((images / "golden.json").read_text())
+    golden = images / "golden.qcow2"
+    expected = manifest.get("golden_sha256")
+    say(f"checking {golden} against golden.json")
+    if not expected or file_sha256(golden) != expected:
+        raise VMError("BAD_IMAGE", f"{golden} does not match golden.json's golden_sha256")
+    return golden, manifest
+
+
+def refresh_agent(vm: VirtualMachine) -> int:
+    """A boot without a network: the current agent and units in, checked, root locked, power off."""
+    write_grub(vm.disk)
+    vm.start(network=False)
+    try:
+        firstboot_and_login(vm)
+        say("logged in on the console (no network)")
+        check(vm, "test -z \"$(ip -br link | grep -v '^lo ')\"", 60)
+        put_file(vm, "/opt/aether/agent.py", AGENT.read_text())
+        for name, unit in UNITS.items():
+            put_file(vm, f"/etc/systemd/system/{name}", unit)
+        check(vm, "python3 -c \"import ast; ast.parse(open('/opt/aether/agent.py').read())\"")
+        check(vm, "systemctl daemon-reload && systemctl is-enabled -q " + " ".join(UNITS))
+        check(vm, "apt-get clean; passwd -l root >/dev/null")
+        say("root locked again; powering off")
+        vm.send("poweroff\n")
+        vm.process.wait(120)
+    except (VMError, subprocess.TimeoutExpired) as exc:
+        say(f"failed: {exc}")
+        try:
+            check(vm, "passwd -l root >/dev/null", 60)
+            say("root locked again")
+        except VMError:
+            say("could not lock root: the disk is not used (no golden was made)")
+        return 1
+    finally:
+        vm.stop()
+    return 0
+
+
+def main_add_to_golden(args) -> int:
+    """The G16, as ych: the installed golden, the packages the user agreed to (stopping over --max-mb), the
+    current agent, then golden.qcow2 and golden.json in the build folder and the one sudo step."""
+    if os.geteuid() == 0:
+        say("run this as ych, not root: only the last step (installing golden.qcow2) takes sudo")
+        return 1
+    packages = list(args.install or [])
+    directory = Path(args.dir or Path.home() / "aether-vm-build-games")
+    images = Path(args.images)
+    try:
+        golden, manifest = installed_golden(images)
+    except (OSError, ValueError, VMError) as exc:
+        say(f"failed: {exc}")
+        return 1
+    directory.mkdir(parents=True, exist_ok=True)
+    for stale in ("golden.qcow2", "golden.json", "disk.raw", "efi.vars"):
+        (directory / stale).unlink(missing_ok=True)
+    vm = QemuVM(directory)
+    say(f"converting {golden.name} to a raw disk in {directory}")
+    try:
+        run_tool(["qemu-img", "convert", "-q", "-f", "qcow2", "-O", "raw", str(golden), str(vm.disk)])
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    if not boot_once(vm):
+        return 1
+    if packages:
+        if net_install(vm, packages, args.max_mb):
+            return 1
+        if not boot_once(vm):
+            return 1
+    if refresh_agent(vm):
+        return 1
+    made = directory / "golden.qcow2"
+    say("converting the disk to golden.qcow2")
+    try:
+        run_tool(["qemu-img", "convert", "-q", "-f", "raw", "-O", "qcow2", str(vm.disk), str(made)])
+    except VMError as exc:
+        say(f"failed: {exc}")
+        return 1
+    added = [p for p in packages if p not in manifest.get("added_packages", [])]
+    new = {
+        **manifest,
+        "made": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "golden_sha256": file_sha256(made),
+        "from_golden_sha256": manifest["golden_sha256"],
+        "agent_sha256": hashlib.sha256(AGENT.read_bytes()).hexdigest(),
+        "units_sha256": {**manifest.get("units_sha256", {}),
+                         **{name: hashlib.sha256(text.encode()).hexdigest() for name, text in UNITS.items()}},
+        "added_packages": [*manifest.get("added_packages", []), *added],
+    }
+    (directory / "golden.json").write_text(json.dumps(new, indent=1) + "\n")
+    vm.disk.unlink(missing_ok=True)
+    say(f"golden image: {made} ({made.stat().st_size >> 20} MB on disk), manifest {directory / 'golden.json'}")
+    say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
+        f"{made} {directory / 'golden.json'} {images}/")
     return 0
 
 

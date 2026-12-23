@@ -282,6 +282,80 @@ class MainQemuTest(unittest.TestCase):
             self.assertEqual(manifest["agent_sha256"], hashlib.sha256(provision.AGENT.read_bytes()).hexdigest())
 
 
+class AddToGoldenTest(unittest.TestCase):
+    """12-23 (M55): the games added to the installed golden image, without downloading the base again."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.images = self.tmp / "images"
+        self.images.mkdir()
+        (self.images / "golden.qcow2").write_bytes(b"old golden")
+        (self.images / "golden.json").write_text(json.dumps({
+            "golden_sha256": hashlib.sha256(b"old golden").hexdigest(), "packages": ["frotz 2.54"],
+            "image": {"file": "debian.tar.xz"}}))
+        self.build = self.tmp / "build"
+
+    def run_main(self, *extra, sha=None):
+        calls = []
+
+        def tool(argv, env=None):
+            calls.append(argv[:2])
+            if argv[:2] == ["qemu-img", "convert"]:
+                Path(argv[-1]).write_bytes(b"new golden" if argv[-1].endswith(".qcow2") else b"raw")
+            return ""
+
+        with mock.patch.object(provision, "run_tool", side_effect=tool), mock.patch.object(provision, "say") as said, \
+                mock.patch.object(provision, "boot_disk"), mock.patch.object(provision, "QemuVM") as made, \
+                mock.patch.object(provision, "boot_once", side_effect=lambda vm: calls.append("boot_once") or True), \
+                mock.patch.object(provision, "net_install",
+                                  side_effect=lambda vm, pk, mb: calls.append(("install", tuple(pk), mb)) or 0), \
+                mock.patch.object(provision, "refresh_agent", side_effect=lambda vm: calls.append("agent") or 0):
+            made.return_value.disk = self.build / "disk.raw"
+            code = provision.main(["--backend", "qemu", "--add-to-golden", "--dir", str(self.build),
+                                   "--images", str(self.images), *extra])
+        return code, calls, " ".join(c[0][0] for c in said.call_args_list)
+
+    def test_only_the_added_packages_then_the_agent_then_the_image(self):
+        code, calls, said = self.run_main("--install", "frozen-bubble", "supertux", "--max-mb", "500")
+        self.assertEqual(code, 0)
+        steps = [c for c in calls if not isinstance(c, list)]
+        self.assertEqual(steps, ["boot_once", ("install", ("frozen-bubble", "supertux"), 500.0), "boot_once", "agent"])
+        manifest = json.loads((self.build / "golden.json").read_text())
+        self.assertEqual(manifest["golden_sha256"], hashlib.sha256(b"new golden").hexdigest())
+        self.assertEqual(manifest["from_golden_sha256"], hashlib.sha256(b"old golden").hexdigest())
+        self.assertEqual(manifest["added_packages"], ["frozen-bubble", "supertux"])
+        self.assertEqual(manifest["packages"], ["frotz 2.54"])
+        self.assertEqual(manifest["agent_sha256"], hashlib.sha256(provision.AGENT.read_bytes()).hexdigest())
+        self.assertFalse((self.build / "disk.raw").exists())
+        self.assertIn("sudo install -o root -g root -m 0644", said)
+        self.assertEqual((self.images / "golden.qcow2").read_bytes(), b"old golden")  # the installed one untouched
+
+    def test_a_golden_that_does_not_match_its_manifest_is_refused(self):
+        (self.images / "golden.qcow2").write_bytes(b"tampered")
+        code, calls, said = self.run_main("--install", "pingus")
+        self.assertEqual(code, 1)
+        self.assertNotIn("boot_once", calls)
+        self.assertIn("does not match", said)
+
+    def test_over_the_limit_makes_no_image(self):
+        with mock.patch.object(provision, "run_tool", return_value=""), mock.patch.object(provision, "say"), \
+                mock.patch.object(provision, "boot_disk"), mock.patch.object(provision, "QemuVM"), \
+                mock.patch.object(provision, "boot_once", return_value=True), \
+                mock.patch.object(provision, "net_install", return_value=2), \
+                mock.patch.object(provision, "refresh_agent") as agent:
+            code = provision.main(["--backend", "qemu", "--add-to-golden", "--dir", str(self.build),
+                                   "--images", str(self.images), "--install", "hedgewars"])
+        self.assertEqual(code, 1)
+        agent.assert_not_called()
+        self.assertFalse((self.build / "golden.qcow2").exists())
+
+    def test_never_as_root(self):
+        with mock.patch("os.geteuid", return_value=0):
+            code, calls, said = self.run_main("--install", "pingus")
+        self.assertEqual(code, 1)
+        self.assertIn("not root", said)
+
+
 if __name__ == "__main__":
     unittest.main()
 
