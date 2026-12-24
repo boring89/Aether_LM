@@ -826,7 +826,7 @@ def main_add_to_golden(args) -> int:
     vm.disk.unlink(missing_ok=True)
     say(f"golden image: {made} ({made.stat().st_size >> 20} MB on disk), manifest {directory / 'golden.json'}")
     say("install it (the one sudo step): sudo install -o root -g root -m 0644 "
-        f"{made} {directory / 'golden.json'} {images}/")
+        f"{made} {directory / 'golden.json'} /srv/aether-vm/images/")  # where the host serves it; --images is only the source
     return 0
 
 

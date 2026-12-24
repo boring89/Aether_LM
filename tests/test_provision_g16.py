@@ -328,6 +328,8 @@ class AddToGoldenTest(unittest.TestCase):
         self.assertEqual(manifest["agent_sha256"], hashlib.sha256(provision.AGENT.read_bytes()).hexdigest())
         self.assertFalse((self.build / "disk.raw").exists())
         self.assertIn("sudo install -o root -g root -m 0644", said)
+        self.assertIn("golden.json /srv/aether-vm/images/", said)  # 12-24: it named the --images source
+        self.assertNotIn(f"{self.images}/", said.split("sudo install")[-1])
         self.assertEqual((self.images / "golden.qcow2").read_bytes(), b"old golden")  # the installed one untouched
 
     def test_a_golden_that_does_not_match_its_manifest_is_refused(self):
