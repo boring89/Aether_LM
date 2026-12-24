@@ -67,7 +67,7 @@ class KeysTest(unittest.TestCase):
 
     def test_the_games_argv_is_fixed_and_known(self):
         agent = load_agent()
-        self.assertEqual(set(agent.GAMES), {"frozen-bubble", "chromium-bsu", "pingus", "xmoto", "supertux",
+        self.assertEqual(set(agent.ARCADE_GAMES), {"frozen-bubble", "chromium-bsu", "pingus", "xmoto", "supertux",
                                             "hedgewars"})
         with self.assertRaises(agent.Fault):
             agent.GAME.start("bash")
@@ -268,7 +268,7 @@ class DeskGameTest(unittest.TestCase):
         agent = load_agent()
         for key in ("Left", "Right", "Up", "Down", "Space"):
             self.assertIn(key, agent.KEYS)
-        self.assertEqual(set(GAMES), set(agent.GAMES))
+        self.assertEqual(set(GAMES), set(agent.ARCADE_GAMES))
 
 
 class FakeArcade(AbstractComponent):
@@ -399,3 +399,26 @@ class ArcadeDriveTest(unittest.TestCase):
     def test_off_unless_on(self):
         self.drives.arcade_on = False
         self.assertNotIn("arcade", self.drives._games())
+
+
+class AgentNamesTest(unittest.TestCase):
+    """12-24: the arcade table was first called GAMES, the name of the stories' folder further up; the second
+    assignment won, and every text adventure failed with 'expected str ... not dict' once the image was in."""
+
+    def test_no_top_level_name_is_assigned_twice(self):
+        import ast
+        from pathlib import Path
+        tree = ast.parse(Path(__file__).resolve().parents[1].joinpath("src/aether/vm/agent.py").read_text())
+        seen, twice = set(), []
+        for node in tree.body:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target] \
+                if isinstance(node, ast.AnnAssign) else []
+            for t in targets:
+                if isinstance(t, ast.Name) and t.id.isupper():
+                    (twice.append(t.id) if t.id in seen else seen.add(t.id))
+        self.assertEqual(twice, [])
+
+    def test_the_story_folder_is_a_path(self):
+        agent = load_agent()
+        self.assertIsInstance(agent.GAMES, str)
+        self.assertTrue(agent.GAMES.endswith("/games"))

@@ -470,7 +470,7 @@ CHESS = Stockfish()
 
 GAME_DIR = WORLD + "/play"   # the games' HOME: their settings and saves, in the world
 # the six games the user agreed to (12-23); argv fixed here, nothing the host sends is put in it
-GAMES = {   # flags as each game's --help on the image gives them (probed 12-23)
+ARCADE_GAMES = {   # flags as each game's --help on the image gives them (probed 12-23)
     "frozen-bubble": ["/usr/games/frozen-bubble", "--no-fullscreen", "--no-sound"],
     "chromium-bsu": ["/usr/games/chromium-bsu", "--window", "--noaudio"],
     "pingus": ["/usr/games/pingus", "--window", "--disable-sound", "--disable-music"],
@@ -498,14 +498,14 @@ class Game:
         self.lock = threading.Lock()
 
     def start(self, name):
-        if name not in GAMES:
+        if name not in ARCADE_GAMES:
             raise Fault("NOT_ALLOWED", f"{name} is not one of the games")
         with self.lock:
             self._stop()
             os.makedirs(os.path.join(GAME_DIR, name), exist_ok=True)
             env = {"PATH": "/usr/games:/usr/bin:/bin", "HOME": os.path.join(GAME_DIR, name), "LANG": "C.UTF-8",
                    **DISPLAY, **GAME_ENV}
-            self.proc = subprocess.Popen(GAMES[name], cwd=os.path.join(GAME_DIR, name), env=env,
+            self.proc = subprocess.Popen(ARCADE_GAMES[name], cwd=os.path.join(GAME_DIR, name), env=env,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, start_new_session=True,
                                          preexec_fn=lambda: _game_limits())
