@@ -1424,3 +1424,20 @@ class ChessBriefTest(unittest.TestCase):
         ramble = "Let me think about every line. " * 2000 + "\nTHINK: the bishop is free\nMOVE: f2f3"
         self.assertEqual(_brief(ramble), "THINK: the bishop is free\nMOVE: f2f3")
         self.assertLessEqual(len(_brief("x" * 50000)), 400)
+
+
+class SleepWaitsOutAVisitTest(Base):
+    """12-25: a visit began, she fell asleep 4 s later, and the visit's next message woke her after a minute."""
+
+    def test_no_sleep_while_a_visitor_has_just_spoken(self):
+        from aether.drives.component import Drives
+        drives = self.drives
+        should = Drives.should_sleep.__get__(drives)
+        drives.needs["rest"] = 1.0
+        away = drives.idle_before_sleep + 1
+        drives.inner["last_visit"] = None
+        self.assertTrue(should(away))
+        drives.inner["last_visit"] = self.clock.t - 5
+        self.assertFalse(should(away))
+        drives.inner["last_visit"] = self.clock.t - 601
+        self.assertTrue(should(away))

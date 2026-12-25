@@ -22,6 +22,7 @@ import re
 SLEEP = "Drives.Slept"
 DREAM = "Drives.Dreamt"
 REST_THRESHOLD = 0.5
+VISIT_QUIET = 600.0  # 12-25: a visit's answers wait up to 300 s; sleep waits this long after a visitor spoke
 DREAM_MARK = "A thought from a dream (a guess, not a fact): "
 
 DREAM_PROMPT = """You are Aether, asleep. Dreaming is how you find connections between what happened today and
@@ -67,8 +68,10 @@ class SleepMixin:
         return bool(self.inner["asleep"])
 
     def should_sleep(self, away: float) -> bool:
+        # 12-25: away counts from the user only; a visit under way woke her 46 s into a sleep it had let begin
+        since_visit = self.clock() - (self.inner.get("last_visit") or float("-inf"))
         return (not self.asleep() and self.needs.get("rest", 0) >= REST_THRESHOLD
-                and away >= self.idle_before_sleep)
+                and away >= self.idle_before_sleep and since_visit >= VISIT_QUIET)
 
     def fall_asleep(self) -> None:
         steps = ["consolidate", "replay"] + ["dream"] * self.dreams_per_sleep
