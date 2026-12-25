@@ -1441,3 +1441,28 @@ class SleepWaitsOutAVisitTest(Base):
         self.assertFalse(should(away))
         drives.inner["last_visit"] = self.clock.t - 601
         self.assertTrue(should(away))
+
+
+class ABrokenGameRestsTest(Base):
+    """12-26: with the fixed image not yet installed, every story turn failed BAD_REQUEST and was tried twice more,
+    20 min apart, each try booting the VM. A game the guest refuses now rests a day instead."""
+
+    def test_a_refused_game_rests_and_others_play(self):
+        drives = self.drives
+        self.assertIn("story", drives._games())
+        drives._play_story = lambda: (_ for _ in ()).throw(
+            RuntimeError("BAD_REQUEST TypeError: expected str, bytes or os.PathLike object, not dict"))
+        drives._play()["turn"] = drives._games().index("story")
+        self.assertIsNone(drives.play_something())
+        self.assertNotIn("story", drives._games())
+        self.assertEqual(drives._play()["failed"], 0)
+        self.clock.t += drives.play_broken_rest + 1
+        self.assertIn("story", drives._games())
+
+    def test_a_vm_hiccup_still_retries(self):
+        drives = self.drives
+        drives._play_story = lambda: (_ for _ in ()).throw(RuntimeError("AGENT_UNAVAILABLE if.send: timed out"))
+        drives._play()["turn"] = drives._games().index("story")
+        drives.play_something()
+        self.assertIn("story", drives._games())
+        self.assertEqual(drives._play()["failed"], 1)

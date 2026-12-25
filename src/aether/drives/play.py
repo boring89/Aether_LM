@@ -126,6 +126,7 @@ class PlayMixin:
     play_cooldown = 2 * 3600.0
     play_retries = 2             # times the same game is tried again after a failure that was not its own
     play_retry_after = 20 * 60.0
+    play_broken_rest = 24 * 3600.0  # 12-26: a game the guest refuses (BAD_REQUEST: a bug in it) rests this long
     # 12-13: longer sessions rather than more of them: more play for the same VM boots (the VM is the Mac's cost)
     story_moves = 16
     chess_moves = 12
@@ -152,6 +153,14 @@ class PlayMixin:
                 and bool(self._games()))
 
     def _games(self) -> list[str]:
+        kinds = [k for k in self._all_games() if not self._resting(k)]
+        return kinds or ["puzzle"]
+
+    def _resting(self, kind: str) -> bool:
+        since = (self._play().get("resting") or {}).get(kind)
+        return since is not None and self.clock() - since < self.play_broken_rest
+
+    def _all_games(self) -> list[str]:
         kinds = ["puzzle"]
         if self._can("VM.Story"):
             kinds.append("story")
@@ -174,6 +183,13 @@ class PlayMixin:
                       "reflex": self._play_reflex, "arcade": getattr(self, "_play_arcade", None)}[kind]()
         except Exception as exc:  # noqa: BLE001 - a game that breaks must not stop the drives
             self.log.warning("play (%s) failed: %s", kind, exc)
+            if str(exc).startswith("BAD_REQUEST"):
+                # 12-26: the guest refused it: a bug there, not the VM or the model, so trying again in 20 min
+                # only boots the VM for nothing (story, 12-24..26, while a fixed image waited). Rest it a day.
+                play.setdefault("resting", {})[kind] = self.clock()
+                play["failed"] = 0
+                self.log.warning("play (%s) rests for %.0f h: the guest refused it", kind, self.play_broken_rest / 3600)
+                return None
             result = None
         if result is None:
             # It did not get to play (the VM, the disk, the model): the same game keeps its turn and comes
