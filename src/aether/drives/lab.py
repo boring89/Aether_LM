@@ -52,8 +52,23 @@ class LabMixin:
 
     def _notebook(self) -> str:
         found = (self.inner.get("lab") or {}).get("found") or []
-        return "\n".join(f"- {f['setup']}: {f['lesson']}" + (f" (next: {f['next']})" if f.get("next") else "")
-                         for f in found[-6:]) or "(empty: this is your first experiment)"
+        lines = "\n".join(f"- {f['setup']}: {f['lesson']}" + (f" (next: {f['next']})" if f.get("next") else "")
+                          for f in found[-6:]) or "(empty: this is your first experiment)"
+        return lines + self._kinds_tried(found)
+
+    @staticmethod
+    def _kinds_tried(found: list) -> str:
+        """12-27: 23 throws in a row (12-19..27): the notebook showed only throws, each 'next' asked for another.
+        Information only, no rule: which kinds the last experiments were, and which were not among them."""
+        if len(found) < 3:
+            return ""
+        tally: dict[str, int] = {}
+        for f in found:
+            tally[f.get("kind") or f["setup"].split()[0]] = tally.get(f.get("kind") or f["setup"].split()[0], 0) + 1
+        missing = [k for k in world.KINDS if k not in tally]
+        return (f"\nYour last {len(found)} experiments by kind: "
+                + ", ".join(f"{k} {n}" for k, n in sorted(tally.items(), key=lambda kv: -kv[1]))
+                + (f"; not among them: {', '.join(missing)}." if missing else "."))
 
     def experiment(self) -> dict | None:
         self.inner["last_action"]["experiment"] = self.clock()

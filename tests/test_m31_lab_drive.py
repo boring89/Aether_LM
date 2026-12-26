@@ -87,3 +87,16 @@ class LabDriveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KindsTriedTest(unittest.TestCase):
+    """12-27: she ran a throw 23 times running; the notebook now says which kinds the last ones were."""
+
+    def test_the_notebook_tallies_kinds_and_names_the_untried(self):
+        from aether.drives.lab import LabMixin
+        found = [{"kind": "throw", "setup": f"throw speed={s}", "lesson": "x"} for s in range(10)] + \
+                [{"kind": "collide", "setup": "collide m1=1", "lesson": "y"}]
+        said = LabMixin._kinds_tried(found)
+        self.assertIn("Your last 11 experiments by kind: throw 10, collide 1", said)
+        self.assertIn("not among them: bounce, pendulum, slope, spring.", said)
+        self.assertEqual(LabMixin._kinds_tried(found[:2]), "")  # too few to say anything
