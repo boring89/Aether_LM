@@ -74,7 +74,9 @@ VISITOR_MODEL = os.environ.get("AETHER_VISITOR_MODEL", "claude-sonnet-5-5")  # t
 VISITOR_PER_DAY = int(os.environ.get("AETHER_VISITOR_PER_DAY", "2"))
 VISITOR_TURNS = int(os.environ.get("AETHER_VISITOR_TURNS", "12"))  # longer talks, as the user asked
 VISITOR_DAILY_USD = float(os.environ.get("AETHER_VISITOR_DAILY_USD", "1.0"))
-VISITOR_TOTAL_USD = float(os.environ.get("AETHER_VISITOR_TOTAL_USD", "30.0"))
+# 12-26 the user: no cap in all (a visit costs about $0.2 on their monthly plan); the daily cap stays as a runaway guard.
+# Set AETHER_VISITOR_TOTAL_USD to a number to put one back.
+VISITOR_TOTAL_USD = float(os.environ["AETHER_VISITOR_TOTAL_USD"]) if os.environ.get("AETHER_VISITOR_TOTAL_USD") else None
 # How many tokens one prompt may fill, reply included (12-13). The servers (G16 and the Mac stand-in) run
 # -c 32768 with an 8-bit cache: the model is a hybrid, only 8 of its 32 layers attend, so that costs ~0.6 GB.
 # The 4 slots share one cache, so a prompt gets 24576 and 8192 stays for whatever else runs at that moment.

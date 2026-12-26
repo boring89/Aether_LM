@@ -110,6 +110,18 @@ class VisitorTest(unittest.TestCase):
         v.step()
         self.assertEqual(v.why_not(), "the whole budget is spent")
 
+    def test_no_cap_in_all_by_default(self):
+        """12-26 the user: no cap in all; only the daily one stops visits."""
+        api = FakeAPI(["嗨"] * 10, usage={"input_tokens": 100_000, "output_tokens": 10_000})
+        v = self.make(api, daily_usd=1.0)
+        v.state["total_usd"] = 10_000.0
+        self.assertIsNone(v.total_usd)
+        self.assertNotEqual(v.why_not(), "the whole budget is spent")
+        v.step()
+        self.assertEqual(v.why_not(), "today's budget is spent")
+        self.clock.t += 24 * 3600
+        self.assertNotIn(v.why_not() or "", ("the whole budget is spent", "today's budget is spent"))
+
     def test_a_refused_key_stops_visits_and_a_failure_waits(self):
         v = self.make(FakeAPI([PermissionError("the API key was refused (401)")]))
         self.assertIsNone(v.step())

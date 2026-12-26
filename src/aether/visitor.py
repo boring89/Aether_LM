@@ -144,7 +144,7 @@ class Visitor:
     def __init__(self, api, visit: Callable[[str], str | None], ready: Callable[[], str | None],
                  recent: Callable[[], str], state: Path, transcripts: Path, per_day: int = 2,
                  readings: Callable[[], str] = lambda: "",
-                 daily_usd: float = 1.0, total_usd: float = 30.0, clock: Callable[[], float] = time.time):
+                 daily_usd: float = 1.0, total_usd: float | None = None, clock: Callable[[], float] = time.time):
         self.api, self.visit, self.ready, self.recent, self.readings = api, visit, ready, recent, readings
         self.state_path, self.transcripts = Path(state), Path(transcripts)
         self.per_day, self.daily_usd, self.total_usd, self.clock = per_day, daily_usd, total_usd, clock
@@ -178,7 +178,7 @@ class Visitor:
             return "enough visits today"
         if today["usd"] >= self.daily_usd:
             return "today's budget is spent"
-        if self.state["total_usd"] >= self.total_usd:
+        if self.total_usd is not None and self.state["total_usd"] >= self.total_usd:
             return "the whole budget is spent"
         if now - self.state["last_visit"] < self.min_gap:
             return "visited not long ago"
@@ -260,7 +260,7 @@ class Visitor:
         return summary
 
     def _over_budget(self) -> bool:
-        return self._today()["usd"] >= self.daily_usd or self.state["total_usd"] >= self.total_usd
+        return self._today()["usd"] >= self.daily_usd or (self.total_usd is not None and self.state["total_usd"] >= self.total_usd)
 
     def _write(self, started: float, lines: list[str]) -> str:
         """The visit, for the user to read: data/visits/2026-12-10-1530.md."""

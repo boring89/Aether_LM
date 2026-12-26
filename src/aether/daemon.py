@@ -421,9 +421,9 @@ def _visitor(daemon):
                             transcripts=settings.DATA_DIR / "visits", per_day=settings.VISITOR_PER_DAY,
                             daily_usd=settings.VISITOR_DAILY_USD, total_usd=settings.VISITOR_TOTAL_USD)
     found.turns = settings.VISITOR_TURNS
-    logging.getLogger("aether.Daemon").warning("Claude visits are on (%s, %d a day, up to %d turns, $%.2f a day, $%.2f in all)",
+    logging.getLogger("aether.Daemon").warning("Claude visits are on (%s, %d a day, up to %d turns, $%.2f a day, %s in all)",
                                                settings.VISITOR_MODEL, found.per_day, found.turns, found.daily_usd,
-                                               found.total_usd)
+                                               "no cap" if found.total_usd is None else f"${found.total_usd:.2f}")
     return found
 
 
