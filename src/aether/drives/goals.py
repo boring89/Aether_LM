@@ -120,7 +120,7 @@ class GoalsMixin:
         entry = {"id": self.inner["goal_seq"] + 1, "text": goal.group(1).strip()[:300],
                  "why": (why.group(1).strip() if why else "")[:300], "created": self.clock(),
                  "status": "active", "steps": [], "result": ""}
-        builds = re.search(r"BUILDS:\s*(\d+)", text)  # 12-27: goals hopped topic to topic; one may go on from another
+        builds = re.search(r"BUILDS\s*[:：]\s*(?:goal|#|no\.?|目標)?\s*(\d+)", text, re.I)  # 12-27: goals hopped topic to topic; one may go on from another
         if builds and any(g["id"] == int(builds.group(1)) for g in reached):
             entry["builds_on"] = int(builds.group(1))
         if any(g["text"].lower() == entry["text"].lower() for g in self.inner["goals"]):

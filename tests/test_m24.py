@@ -210,6 +210,16 @@ class GoalTest(AppCase):
         self.assertEqual(goal["builds_on"], 7)
         self.assertEqual(self.app.identity.log.last("goal_set")["data"]["builds_on"], 7)
 
+    def test_builds_may_be_written_as_goal_n(self):
+        """12-28: goal 66 (critical sections) went on from 65 (race conditions) and was not marked."""
+        drives = self.drives
+        drives.inner["goals"] = [{"id": 65, "text": "Why races escape tests", "status": "reached",
+                                  "result": "timing", "steps": [], "created": 0}]
+        drives.inner["goal_seq"] = 65
+        self.model.step = "STEP: TASK read notes\nBUILDS：Goal 65"
+        self.learn_three_lessons()
+        self.assertEqual(drives.open_goals()[0]["builds_on"], 65)
+
     def test_a_goal_cannot_claim_to_build_on_one_never_reached(self):
         self.model.step = "STEP: TASK read notes\nBUILDS: 99"
         self.learn_three_lessons()
