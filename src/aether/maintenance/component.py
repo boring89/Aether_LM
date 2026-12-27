@@ -136,9 +136,13 @@ class Maintenance(AbstractComponent):
         var = sum((t - mean_t) ** 2 for t, _ in points)
         return sum((t - mean_t) * (v - mean_v) for t, v in points) / var * 3600 if var else 0.0
 
+    leak_min_hours = 6.0  # 12-28: 4 h after a restart one arcade session read as "+156 MB/day", three times
+
     def leaks(self) -> list[str]:
         found = []
         last = self.samples[-1] if self.samples else None
+        if last is None or last["t"] - self.samples[0]["t"] < self.leak_min_hours * 3600:
+            return found
         for key, per_day, floor in (("rss_mb", 0.25, 300.0), ("threads", 0.5, 64), ("fds", 0.5, 200)):
             slope = self.trend(key)
             if last is None or slope is None:

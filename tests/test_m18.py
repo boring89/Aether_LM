@@ -78,6 +78,16 @@ class LeakTrendTest(unittest.TestCase):
         self.assertEqual(len(leaks), 1)
         self.assertIn("rss_mb", leaks[0])
 
+    def test_a_few_hours_after_a_restart_are_too_few_to_call_a_leak(self):
+        """12-28: 4 h after a restart a plateau after an arcade game read as a leak and unsettled her."""
+        from aether.maintenance import Maintenance, StateKeeper
+        now = [0.0]
+        m = Maintenance(StateKeeper(Path(tempfile.mkdtemp())), clock=lambda: now[0])
+        for step in range(24):  # 4 h, one sample every 10 min
+            now[0] = step * 600
+            m.samples.append({"t": now[0], "rss_mb": 220 + 5 * step, "threads": 30, "fds": 50})
+        self.assertEqual(m.leaks(), [])
+
     def test_upkeep_runs_and_reports_failures(self):
         from aether.maintenance import Maintenance, StateKeeper
         m = Maintenance(StateKeeper(Path(tempfile.mkdtemp())),
