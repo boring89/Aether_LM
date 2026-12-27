@@ -196,6 +196,25 @@ class GoalTest(AppCase):
         self.assertIn("Goals you set yourself", self.app.identity.prompt())
         self.assertNotIn("goal", drives.regulate())  # one goal per batch of lessons
 
+    def test_a_new_goal_sees_the_reached_ones_and_may_build_on_one(self):
+        """12-27: goals hopped from enzymes to Hu Shih to race conditions; the reached ones are shown now,
+        and a goal may say which it goes on from."""
+        drives = self.drives
+        drives.inner["goals"] = [{"id": 7, "text": "Know how serpins misfold", "status": "reached",
+                                  "result": "they polymerise after the R to I change", "steps": [], "created": 0}]
+        drives.inner["goal_seq"] = 7
+        self.model.step = "STEP: TASK read notes\nBUILDS: 7"
+        self.learn_three_lessons()
+        self.assertIn("7: Know how serpins misfold What came of it: they polymerise", self.model.asked[-1][1])
+        goal = drives.open_goals()[0]
+        self.assertEqual(goal["builds_on"], 7)
+        self.assertEqual(self.app.identity.log.last("goal_set")["data"]["builds_on"], 7)
+
+    def test_a_goal_cannot_claim_to_build_on_one_never_reached(self):
+        self.model.step = "STEP: TASK read notes\nBUILDS: 99"
+        self.learn_three_lessons()
+        self.assertNotIn("builds_on", self.drives.open_goals()[0])
+
     def test_a_goal_older_than_a_week_is_dropped(self):
         self.learn_three_lessons()
         self.clock.t += 8 * 86400

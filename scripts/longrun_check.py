@@ -193,6 +193,14 @@ def main() -> int:
             lines.append(f"- daily exam: {' → '.join(e['score'] for e in exams[-7:])}; last by kind "
                          + ", ".join(f"{k} {v}" for k, v in last["by_kind"].items())
                          + f"; kept solvers: {', '.join(sorted(puzzle.get('solvers') or {})) or 'none'}")
+        try:  # 12-27: is she growing? exam mean by week, kept programs, spaced review, goals built on
+            from aether.drives import growth
+            marks_file = DATA_DIR / "guard" / "exams.jsonl"
+            marks = ([json.loads(x) for x in marks_file.read_text().splitlines() if x.strip()]
+                     if marks_file.exists() else None)
+            lines.append("- growth: " + growth.line(growth.summary(inner, time.time(), marks)))
+        except Exception as exc:  # noqa: BLE001 - a report line, never a failure
+            lines.append(f"- growth: unknown ({exc})")
     except (OSError, ValueError) as exc:
         lines.append(f"- activity: unknown ({exc})")
     report = "\n".join(lines)

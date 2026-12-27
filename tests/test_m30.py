@@ -328,8 +328,9 @@ class DecodeLookTest(Base):
         chat = self.model.chat
         self.model.chat = lambda messages, tools=None: prompts.append(messages[0]["content"]) or chat(messages, tools)
         tried = drives.attempt_puzzle(puzzle, learn=True)
-        self.assertIn("Your own decoding look", prompts[-1])
-        self.assertIn(f'"{puzzle.answer}"', prompts[-1])
+        asked = [p for p in prompts if p.startswith(PUZZLE_PROMPT.split("{")[0])][-1]  # 12-27: a distill turn follows
+        self.assertIn("Your own decoding look", asked)
+        self.assertIn(f'"{puzzle.answer}"', asked)
         self.assertTrue(tried["right"])
         self.assertEqual(tried["look"], {"followed": True, "best_right": True})
         drives.attempt_puzzle(puzzle, learn=False)  # the daily exam measures her alone
@@ -359,6 +360,51 @@ class QuizTest(Base):
         self.assertIn(("to remember it again", "Tide"), [drives._topic() for _ in range(60)])
         self.assertEqual(self.app.identity.log.last("quizzed")["data"]["score"], "1/2")
         self.assertFalse(drives.should_quiz(3600 * 24))  # both done
+
+    def test_spaced_review_brings_a_question_back_at_growing_gaps(self):
+        """12-27: each question was asked once and never again; now it comes back, 7, 21, 60 days on while
+        she knows it, 3 days on when she does not."""
+        drives = self.drives
+        drives.inner["quiz"] = {"asked": 0, "right": 0, "done": [], "history": [], "reviews": []}
+        item = {"title": "Colmar", "question": "Where is Colmar?", "expected": "France", "step": 0,
+                "asked": self.clock.t}
+        drives._schedule_review(item, True)
+        self.assertEqual(drives._due_reviews(), [])
+        self.clock.t += 7 * 86400 + 1
+        due = drives._due_reviews()
+        self.assertEqual(due[0]["step"], 1)
+        self.assertTrue(drives.should_quiz(3600 * 24))
+        drives.model.judge = ["RIGHT"]
+        done = drives.quiz_myself()
+        self.assertTrue(done["right"])
+        self.assertEqual(drives.inner["quiz"]["reviews"][0]["step"], 2)
+        self.assertAlmostEqual(drives.inner["quiz"]["reviews"][0]["due"], self.clock.t + 21 * 86400, delta=5)
+        self.assertEqual(self.app.identity.log.last("reviewed")["data"]["step"], 1)
+        self.assertTrue(any("天前考過的" in m for m in self.memories("我複習")))
+        self.clock.t += 21 * 86400 + 1
+        drives.model.judge = ["WRONG"]
+        self.assertFalse(drives.quiz_myself()["right"])
+        again = drives.inner["quiz"]["reviews"][0]
+        self.assertEqual(again["step"], 2)  # forgotten: back in 3 days, at the same step
+        self.assertAlmostEqual(again["due"], self.clock.t + 3 * 86400, delta=5)
+        self.assertEqual(drives.inner["quiz"]["review_stats"]["by_step"], {"1": [1, 1], "2": [0, 1]})
+        self.assertIn("Colmar", drives.inner["reread"])
+
+    def test_known_after_the_longest_gap_is_learned(self):
+        drives = self.drives
+        drives.inner["quiz"] = {"asked": 0, "right": 0, "done": [], "history": [], "reviews": []}
+        drives._schedule_review({"title": "T", "question": "Q?", "expected": "A", "step": 3, "asked": 0}, True)
+        self.assertEqual(drives.inner["quiz"]["reviews"], [])
+        self.assertEqual(drives.inner["quiz"]["learned"], 1)
+
+    def test_old_questions_are_seeded_as_reviews(self):
+        drives = self.drives
+        drives.inner["quiz"] = {"asked": 2, "right": 1, "done": [], "history": [
+            {"time": 100.0, "title": "A", "question": "qa", "expected": "ea", "right": True},
+            {"time": 200.0, "title": "B", "question": "qb", "expected": "eb", "right": False}]}
+        reviews = drives._quiz()["reviews"]
+        self.assertEqual([(r["title"], r["step"], r["due"]) for r in reviews],
+                         [("A", 1, 100.0 + 7 * 86400), ("B", 0, 200.0 + 3 * 86400)])
 
 
 class ReadingsKeptTest(Base):

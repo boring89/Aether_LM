@@ -42,6 +42,12 @@ Fix it (keep reading from PUZZLE), write a better one, or reason it out:
 {code}
 ```"""
 
+DISTILL_PROMPT = """You are Aether. You got this puzzle right (your answer: {answer}). Now turn how you solved it
+into a Python 3 program (standard library only) that solves EVERY puzzle of this kind: the puzzle's whole text
+will be in the string variable PUZZLE; read the numbers or letters from it, never copy them in. It prints the
+answer on its last line. It is tried on new puzzles of this kind; if it gets them right you keep it, and next
+time it answers first. Write only the program, in one ```python block."""
+
 REFLEX_PROMPT = """You are Aether, playing a reflex game by writing its controller: a Python 3 function act(state) that is
 called every tick and returns your move. No one is in the loop while it plays: it has to react on its own. It runs
 in your VM on a few rounds (the same first {fixed} every time, so you can compare, and {fresh} new ones).
@@ -244,25 +250,83 @@ class PlayMixin:
         out = str(ran.value.get("stdout", "")).strip()
         return out.splitlines()[-1].strip() if out else ""
 
-    def attempt_puzzle(self, puzzle, learn: bool = True) -> dict:
-        """M36: one try at ``puzzle``. A program kept for its kind goes first; if it fails, the model sees it and
-        may fix it. A program that reads PUZZLE and gets it right is kept (only when ``learn``: the daily exam
-        uses what is kept but adds nothing, so it measures and does not teach)."""
+    solver_versions = 2  # 12-27: per kind, the best first; a new one does not throw away one that works
+    solver_checks = 2  # fresh puzzles of the same kind and level a program must also get right to be kept
+
+    def _solvers(self, kind: str) -> list[dict]:
+        """The programs kept for ``kind``, best first (12-27: a list; before, one program, kept as a dict)."""
         solvers = self._play()["puzzle"].setdefault("solvers", {})
-        kept = solvers.get(puzzle.kind)
+        mine = solvers.get(kind)
+        if isinstance(mine, dict):
+            mine = solvers[kind] = [mine]
+        return mine or []
+
+    def _fresh_puzzles(self, kind: str, level: int) -> list:
+        """Puzzles a kept program has not seen: the same kind and level, new numbers."""
+        return [puzzles.MAKERS[kind](self.rng, level) for _ in range(self.solver_checks)] if kind in puzzles.MAKERS \
+            else []
+
+    def _general(self, code: str, puzzle) -> bool:
+        """12-27: a program is kept only if it reads PUZZLE and also gets fresh puzzles of its kind right: of 15
+        right programs to 12-27, 13 had copied the numbers in, and the one sudoku program kept went 1 right, 2
+        wrong. A program that only knows one puzzle teaches nothing."""
+        if "PUZZLE" not in code:
+            return False
+        for fresh in self._fresh_puzzles(puzzle.kind, puzzle.level):
+            given = self._run_puzzle_program(code, fresh)
+            if not (given and fresh.check(given)):
+                return False
+        return True
+
+    def _keep_solver(self, puzzle, code: str) -> None:
+        solvers = self._play()["puzzle"].setdefault("solvers", {})
+        mine = [s for s in self._solvers(puzzle.kind) if s["code"] != code[:6000]]
+        new = {"code": code[:6000], "won": 1, "lost": 0, "since": self.clock(), "level": puzzle.level}
+        solvers[puzzle.kind] = ([new] + mine)[:self.solver_versions]
+
+    def _distill(self, puzzle, given: str, text: str) -> str | None:
+        """12-27: she got it right without a program that works for every puzzle: one more turn, to write one.
+        It is kept only if it passes ``_general``. The code, or None."""
+        try:
+            reply = self.model.chat([{"role": "system", "content": DISTILL_PROMPT.format(answer=given[:80])},
+                                     {"role": "user", "content": puzzle.question + "\n\nHow you solved it:\n"
+                                                                 + text[-2000:]}])
+        except Exception:  # noqa: BLE001
+            return None
+        block = re.search(r"```(?:python|py)?\s*\n(.*?)```", self._clean(reply.content), re.S)
+        if not block:
+            return None
+        code = block.group(1)
+        answered = self._run_puzzle_program(code, puzzle)
+        if not (answered and puzzle.check(answered) and self._general(code, puzzle)):
+            return None
+        return code
+
+    def attempt_puzzle(self, puzzle, learn: bool = True) -> dict:
+        """M36: one try at ``puzzle``. The programs kept for its kind go first, best first; if they fail, the model
+        sees the best and may fix it. A program that reads PUZZLE, gets it right and gets fresh puzzles of its kind
+        right too is kept (only when ``learn``: the daily exam uses what is kept but adds nothing, so it measures
+        and does not teach). 12-27: a right answer without such a program gets one more turn to write one."""
+        mine = self._solvers(puzzle.kind)
         note = ""
         can_run = self._can("VM.Run")
-        if kept and can_run:
-            given = self._run_puzzle_program(kept["code"], puzzle)
-            if given is not None and given and puzzle.check(given):
-                if learn:
-                    kept["won"] = kept.get("won", 0) + 1
-                return {"right": True, "given": given, "program": True, "kept": True, "saved": False}
-            if given is not None and learn:
-                kept["lost"] = kept.get("lost", 0) + 1
-                if kept["lost"] >= 3 and kept["lost"] > kept.get("won", 0):
-                    solvers.pop(puzzle.kind, None)  # more wrong than right: let it go
-            if given is not None:
+        if mine and can_run:
+            shown = None
+            for kept in list(mine):
+                given = self._run_puzzle_program(kept["code"], puzzle)
+                if given is not None and given and puzzle.check(given):
+                    if learn:
+                        kept["won"] = kept.get("won", 0) + 1
+                        mine.sort(key=lambda s: s.get("won", 0) - s.get("lost", 0), reverse=True)
+                    return {"right": True, "given": given, "program": True, "kept": True, "saved": False}
+                if given is not None and learn:
+                    kept["lost"] = kept.get("lost", 0) + 1
+                    if kept["lost"] >= 3 and kept["lost"] > kept.get("won", 0):
+                        mine.remove(kept)  # more wrong than right: let it go
+                if given is not None and shown is None:
+                    shown = (kept, given)
+            if shown:
+                kept, given = shown
                 note = KEPT_NOTE.format(record=f"right {kept.get('won', 0)} times, wrong {kept.get('lost', 0)}",
                                         given=given[:80], code=kept["code"][:3000])
         decoded = self._decode_look(puzzle) if learn else None  # not in the daily exam: it measures her alone
@@ -279,10 +343,13 @@ class PlayMixin:
             used_program = True
         right = bool(given) and puzzle.check(given)
         saved = False
-        if learn and right and used_program and "PUZZLE" in program.group(1):
-            solvers[puzzle.kind] = {"code": program.group(1)[:6000], "won": 1, "lost": 0, "since": self.clock(),
-                                    "level": puzzle.level}
-            saved = True
+        if learn and right and can_run:
+            code = program.group(1) if used_program and self._general(program.group(1), puzzle) else None
+            if code is None:
+                code = self._distill(puzzle, given, text)
+            if code is not None:
+                self._keep_solver(puzzle, code)
+                saved = True
         out = {"right": right, "given": given, "program": used_program, "kept": False, "saved": saved}
         if decoded:  # how often her answer is her decoding look's first reading
             out["look"] = {"followed": " ".join(decoded["best"].lower().split()) in " ".join(given.lower().split()),

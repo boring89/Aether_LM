@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 
-from . import puzzles
+from . import growth, puzzles
 from ..guard.exam import PAPER_LEVELS, paper  # noqa: F401 - the paper is Guard's (M43 S1)
 
 
@@ -95,4 +95,24 @@ class ExamMixin:
         if self.record:
             self.record("examined", {k: mark[k] for k in ("score", "by_kind", "how")})
         self._did("exam", f"sat the daily exam: {mark['score']}", away=True)
+        self._weekly_growth()
         return mark
+
+    growth_every = 7 * 86400.0
+
+    def _weekly_growth(self) -> dict | None:
+        """12-27: once a week, after the exam, how she grew: signed into the life log and told to her."""
+        if self.clock() - float(self.inner.get("growth_at") or 0.0) < self.growth_every:
+            return None
+        marks = None
+        if self._can("Guard.Scores"):
+            got = self.request("Guard.Scores", {"limit": 30}).wait(15)
+            marks = got.value if got.ok and isinstance(got.value, list) else None
+        found = growth.summary(self.inner, self.clock(), marks)
+        self.inner["growth_at"] = self.clock()
+        self.inner["growth"] = (self.inner.get("growth") or [])[-51:] + [{"time": self.clock(), **found}]
+        if self.record:
+            self.record("grew", found)
+        self.request("Memory.Store", {"origin": "did", "kind": "note", "importance": 0.5,
+                                      "text": growth.words(found)}).wait(30)
+        return found

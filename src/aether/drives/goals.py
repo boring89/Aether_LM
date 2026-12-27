@@ -42,8 +42,10 @@ NEEDS: knowledge (it is about knowing or understanding something) or self (it is
 behaviour of your own)
 STEP: TASK <a small first step you can finish now, alone, by reading files or your memory and writing down
 what you find; not a promise about next time, and not waiting for the user>
+BUILDS: <the number of a goal you reached that this one goes deeper into or puts to use, or none>
 {change}
-Do not repeat a goal you already have."""
+Do not repeat a goal you already have. A goal that builds on one you reached (deeper, or put to use) makes
+what you learned grow; a new direction is fine too when the lessons point there."""
 
 CHANGE_HINT = """
 If the lessons show that a reflex of yours handles a kind of request wrongly, the step may instead be
@@ -98,11 +100,14 @@ class GoalsMixin:
     def set_goal(self) -> dict | None:
         lessons = "\n".join(f"- {text}" for text in self.inner["recent_lessons"][-10:])
         having = "\n".join(f"- {g['text']}" for g in self.open_goals()) or "(none)"
+        reached = [g for g in self.inner["goals"] if g.get("status") == "reached"][-3:]
+        done = "\n".join(f"- {g['id']}: {g['text']} What came of it: {(g.get('result') or '')[:200]}"
+                         for g in reached) or "(none yet)"
         change = CHANGE_HINT.format(files=" or ".join(CHANGEABLE)) if self._can("Self.Propose") else ""
         try:
             reply = self.model.chat([
                 {"role": "system", "content": GOAL_PROMPT.format(change=change)},
-                {"role": "user", "content": f"Lessons:\n{lessons}\n\nGoals you already have:\n{having}\n\n"
+                {"role": "user", "content": f"Lessons:\n{lessons}\n\nGoals you already have:\n{having}\n\nGoals you reached lately:\n{done}\n\n"
                                             f"Needs (0 fine .. 1 urgent): {self.needs}"}])
         except Exception:  # noqa: BLE001
             return None
@@ -115,12 +120,16 @@ class GoalsMixin:
         entry = {"id": self.inner["goal_seq"] + 1, "text": goal.group(1).strip()[:300],
                  "why": (why.group(1).strip() if why else "")[:300], "created": self.clock(),
                  "status": "active", "steps": [], "result": ""}
+        builds = re.search(r"BUILDS:\s*(\d+)", text)  # 12-27: goals hopped topic to topic; one may go on from another
+        if builds and any(g["id"] == int(builds.group(1)) for g in reached):
+            entry["builds_on"] = int(builds.group(1))
         if any(g["text"].lower() == entry["text"].lower() for g in self.inner["goals"]):
             return None
         self.inner["goal_seq"] = entry["id"]
         self.inner["goals"] = (self.inner["goals"] + [entry])[-12:]
         if self.record:
-            self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"]})
+            self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"],
+                                     **({"builds_on": entry["builds_on"]} if "builds_on" in entry else {})})
         self._emit(GOAL, {"id": entry["id"], "text": entry["text"], "status": "active"})
         self._did("goal", f"set myself a goal: {entry['text']}", away=True)
         needs = re.search(r"NEEDS:\s*(knowledge|self)", text, re.I)
