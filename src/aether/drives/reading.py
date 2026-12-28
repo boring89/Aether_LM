@@ -279,6 +279,27 @@ class ReadingMixin:
             return None
         return self._choose(topic, hits)
 
+    books_searched = 3
+
+    def _in_a_book(self, goal: dict, topic: str) -> tuple[dict, int] | None:
+        """12-29: a part of a long book read lately that is about the goal, one not yet read for it. Goals 67, 69
+        and 70 asked about Pride and Prejudice, which she was reading part by part; the library indexes only a
+        book's opening, and the search leaves out what was read, so each found nothing three times and was
+        dropped (70 after no step at all)."""
+        books = [int(k) for k in self.inner["bookmarks"]]
+        for r in reversed(self.inner["readings"]):
+            if isinstance(r.get("id"), int) and r.get("part", 1) > 1 and r["id"] not in books:
+                books.append(r["id"])
+        done = set(goal.get("parts", []))
+        query = getattr(self, "_query", "") or topic
+        for doc_id in books[:self.books_searched]:
+            found = self.wait_alive(self.request("Library.Search", {"query": query, "within": doc_id, "limit": 5}), 30)
+            for hit in (found.value or []) if found.ok else []:
+                if f"{doc_id}:{hit['part']}" not in done:
+                    goal["parts"] = (goal.get("parts", []) + [f"{doc_id}:{hit['part']}"])[-20:]
+                    return hit, hit["part"]
+        return None
+
     def _choose(self, topic: str, hits: list[dict]) -> dict | None:
         titles = "\n".join(f"{i}. {h['title']} ({h['lang']})" for i, h in enumerate(hits, 1))
         try:  # a word in a title is not a subject: "sleep" finds the Unix command first
@@ -337,13 +358,16 @@ class ReadingMixin:
 
     def read_something(self) -> dict | None:
         why, topic = self._topic()
-        doc, part, web = None, 1, None
+        doc, part, web, inside = None, 1, None, False
         self._query = ""
         if why == "a book I am reading":
             doc_id, part = next(iter(self.inner["bookmarks"].items()))
             doc, part = {"id": int(doc_id)}, part
         elif topic:
             doc = self._find(topic)
+            if doc is None and why == "my reading goal" and self.reading_goal():
+                doc, part = self._in_a_book(self.reading_goal(), topic) or (None, 1)
+                inside = doc is not None
             if doc is None and why in self.WEB_WHY:
                 web = self._from_web(why, topic)
             if why == "my own question":
@@ -405,7 +429,9 @@ class ReadingMixin:
             self.inner["curiosity"] = min(1.0, self.inner["curiosity"] + 0.1)
         self.inner["curiosity"] *= 0.8  # reading answers some of it
         book = text["parts"] > 1 and text["part"] < text["parts"] and text["source"] == "gutenberg"
-        if book and (not self.inner["bookmarks"] or str(text["id"]) in self.inner["bookmarks"]):
+        if inside:
+            pass  # 12-29: a part looked up for a goal; the book's bookmark keeps its place
+        elif book and (not self.inner["bookmarks"] or str(text["id"]) in self.inner["bookmarks"]):
             self.inner["bookmarks"] = {str(text["id"]): text["part"] + 1}  # one book at a time
         elif book:
             pass  # a taste of another book: the one already begun keeps its place

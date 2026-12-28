@@ -312,6 +312,39 @@ class ReadingTest(StoreCase):
         drives._toward_goal(entry, {"title": "台藏塔遺址"}, "塔分三層。", "台藏塔為何分三層台階？")
         self.assertEqual(entry["next"], "台藏塔為何分三層台階？")
 
+    def test_a_goal_about_a_book_being_read_finds_its_part_inside_the_book(self):
+        # 12-29: goals 67, 69, 70 asked about Pride and Prejudice while she read it part by part; only a book's
+        # opening is indexed and what was read is left out, so each found nothing three times and was dropped
+        self.app.library.library.close()
+        writer = Library(self.tmp / "library.db")
+        filler = "Elizabeth walked to the house and spoke with Jane about the weather. " * 45
+        chapters = [filler] * 6
+        chapters[3] = filler[:1500] + "On the wedding day Mr. Gardiner was called away, and Darcy stood in for him. " * 20
+        writer.add_many([("gutenberg", "en", "Pride and Prejudice (Jane Austen)", "", "Public domain",
+                          "\n".join(chapters))])
+        book = writer.search("Pride and Prejudice")[0]["id"]
+        self.assertEqual(writer.find_in(book, "weather")[:1], [])  # a word on every page points nowhere
+        writer.close()
+        self.app.library.library = Library(self.tmp / "library.db", readonly=True)
+        drives = self.drives
+        drives.inner["readings"].append({"time": self.clock.t, "id": book, "title": "Pride and Prejudice", "lang": "en",
+                                         "part": 2, "why": "a book I am reading", "note": "", "question": ""})
+        drives.inner["bookmarks"] = {str(book): 3}
+        goal = {"id": 70, "kind": "reading", "text": "Why did Darcy stand in at Lydia's wedding for Mr. Gardiner?",
+                "why": "", "status": "active", "result": "", "steps": [], "next": "", "misses": 0, "created": 0.0}
+        drives.inner["goals"].append(goal)
+        self.model.words, self.model.pick = "WORDS: Darcy wedding Gardiner", "NONE"
+        drives._topic = lambda: ("my reading goal", goal["text"])
+        entry = drives.read_something()
+        self.assertEqual((entry["id"], entry["why"]), (book, "my reading goal"))
+        part = entry["part"]
+        self.assertIn("Darcy stood in", self.app.library.library.read(book, part)["text"])
+        self.assertEqual(drives.inner["bookmarks"], {str(book): 3})  # the place in the book is kept
+        self.assertEqual((len(goal["steps"]), goal["misses"]), (1, 0))
+        self.assertEqual(goal["parts"], [f"{book}:{part}"])
+        again = drives.read_something()  # the next reading for it is another part, not the same one again
+        self.assertTrue(again is None or again["part"] != part or again["why"] != "my reading goal")
+
     def test_no_goal_when_nothing_pulls(self):
         self.model.goal_reply = "GOAL: NONE"
         self.drives.inner["readings"] = [{"time": 0, "id": 0, "title": "Colmar", "part": 1, "note": "A town."}]

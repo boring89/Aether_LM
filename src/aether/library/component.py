@@ -28,7 +28,8 @@ class LibraryComponent(AbstractComponent):
         dmz.capability("Library.Search", Schema.struct(
             query=Schema(str, description="Words to look for (any language); short keywords work best"),
             lang=Schema(str, optional=True, description="Only this language, e.g. zh, en, ja, ko, fr, de"),
-            limit=Schema(int, minimum=1, maximum=20, optional=True)),
+            limit=Schema(int, minimum=1, maximum=20, optional=True),
+            within=Schema(int, optional=True, description="A long document's id: its parts about the words instead")),
             "Search Aether's offline library (encyclopedias, textbooks, quotations, books)", Risk.LOW)
         dmz.capability("Library.Read", Schema.struct(
             id=Schema(int, description="A document id from Library.Search"),
@@ -62,6 +63,8 @@ class LibraryComponent(AbstractComponent):
                 from .hant import to_hant
                 query = to_hant([query])[0]
             limit = int(params.get("limit", 5))
+            if params.get("within"):  # 12-29: the parts of one book that are about the query
+                return Result.completed(source=self.name, value=library.find_in(int(params["within"]), query, limit))
             if self.hybrid is not None:
                 hits = self.hybrid.search(library, query, params.get("lang"), limit)
                 self._note(query, hits)

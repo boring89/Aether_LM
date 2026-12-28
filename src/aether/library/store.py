@@ -9,6 +9,7 @@ fall back to the titles.
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import sqlite3
@@ -155,6 +156,30 @@ class Library:
             # its first four or three characters often do (熔岩流 → 卡涅赫基里熔岩流, 熔岩; 台藏塔 → 台藏塔遺址)
             return self.search(query[:4], lang, limit) or self.search(query[:3], lang, limit)
         return [self._brief(r) for r in rows[:limit]]
+
+    def find_in(self, doc_id: int, query: str, limit: int = 3) -> list[dict]:
+        """12-29: the parts of one long document that hold the most of the query's words. Only a book's title and
+        opening are indexed, so a goal about what happens inside a novel (goals 67, 69, 70, all Pride and
+        Prejudice) searched three times, found nothing, and was dropped. Words weigh by how rare they are in it."""
+        terms = {t.lower() for t in re.split(r"[^\w\u3400-\u9fff]+", query) if len(t) >= 3}
+        with self._lock:
+            row = self.conn.execute("select id, source, lang, title, chars, body from docs where id=?",
+                                    (int(doc_id),)).fetchone()
+        if row is None or not terms:
+            return []
+        pieces = [p.lower() for p in parts(zlib.decompress(row[5]).decode())]
+        found = {t: {i for i, p in enumerate(pieces) if t in p} for t in terms}
+        weight = {t: math.log((len(pieces) + 1) / (len(where) + 0.5)) for t, where in found.items()
+                  if where and len(where) <= max(1, len(pieces) // 2)}  # a word on every other page finds nothing
+        if not weight:
+            return []
+        scored = []
+        for i in range(len(pieces)):
+            have = [t for t in weight if i in found[t]]
+            if len(have) >= min(2, len(weight)):
+                scored.append((sum(weight[t] for t in have), i))
+        scored.sort(reverse=True)
+        return [dict(self._brief(row[:5]), part=i + 1, score=round(s, 2)) for s, i in scored[:limit]]
 
     def leads(self, ids: list[int], chars: int = 400) -> list[dict]:
         """12-18: briefs with each one's opening text, in the order given (for reranking)."""
