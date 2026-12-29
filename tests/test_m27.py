@@ -324,6 +324,7 @@ class ReadingTest(StoreCase):
                           "\n".join(chapters))])
         book = writer.search("Pride and Prejudice")[0]["id"]
         self.assertEqual(writer.find_in(book, "weather")[:1], [])  # a word on every page points nowhere
+        self.assertEqual(writer.find_in(book, "wedding called away"), [])  # no name of the book: not about it
         writer.close()
         self.app.library.library = Library(self.tmp / "library.db", readonly=True)
         drives = self.drives

@@ -167,7 +167,12 @@ class Library:
                                     (int(doc_id),)).fetchone()
         if row is None or not terms:
             return []
-        pieces = [p.lower() for p in parts(zlib.decompress(row[5]).decode())]
+        text = zlib.decompress(row[5]).decode()
+        # 12-29: one of the words must be a name in it (Darcy, Lydia), or a goal on search neutrality read part 118
+        # of Pride and Prejudice for "subjective" and "bias", words rare there and so weighed high
+        if not any(self._a_name(text, t) for t in terms):
+            return []
+        pieces = [p.lower() for p in parts(text)]
         found = {t: {i for i, p in enumerate(pieces) if t in p} for t in terms}
         weight = {t: math.log((len(pieces) + 1) / (len(where) + 0.5)) for t, where in found.items()
                   if where and len(where) <= max(1, len(pieces) // 2)}  # a word on every other page finds nothing
@@ -180,6 +185,12 @@ class Library:
                 scored.append((sum(weight[t] for t in have), i))
         scored.sort(reverse=True)
         return [dict(self._brief(row[:5]), part=i + 1, score=round(s, 2)) for s, i in scored[:limit]]
+
+    @staticmethod
+    def _a_name(text: str, term: str, least: int = 10) -> bool:
+        """A word used often in the text and nearly always with a capital: a person or a place in it."""
+        found = re.findall(rf"\b{re.escape(term)}\b", text, re.I)
+        return len(found) >= least and sum(1 for w in found if w[:1].isupper()) >= 0.9 * len(found)
 
     def leads(self, ids: list[int], chars: int = 400) -> list[dict]:
         """12-18: briefs with each one's opening text, in the order given (for reranking)."""
