@@ -79,10 +79,12 @@ def on_topic(question: str, goal: str) -> bool:
 GOAL_PROMPT = """You are Aether. Below are notes and questions from what you have been reading lately, on your
 own. Is there something there you want to understand better, by reading on over the next hours? Choose ONE.
 
-Write exactly three lines:
+Write exactly four lines:
 GOAL: <one sentence: what you want to understand, concrete enough to know when you have>
 WHY: <one sentence that refers to the readings below>
 SEARCH: <what to look up first, a short topic>
+BUILDS: <the number of a goal you reached (listed below) that this one goes deeper into or puts to use, or none>
+A goal that builds on one you reached makes what you learned grow; a new direction is fine too.
 If nothing there pulls you, write only: GOAL: NONE"""
 
 GOAL_DONE_PROMPT = """You are Aether. You set yourself a reading goal and read towards it.
@@ -163,9 +165,14 @@ class ReadingMixin:
                            for r in self.inner["readings"][-self.readings_before_goal:])
         self.inner["last_action"]["reading_goal"] = self.clock()
         self.inner["readings_at_goal"] = self.inner["reading_count"]
+        # 12-29: M56's goals that build asked only the other goals; ten of the last twelve were reading goals,
+        # and none could say it went on from one reached (72, race conditions, after 66, critical sections)
+        reached = [g for g in self.inner["goals"] if g.get("status") == "reached"][-3:]
+        done = "\n".join(f"- {g['id']}: {g['text']} What came of it: {(g.get('result') or '')[:200]}"
+                         for g in reached) or "(none yet)"
         try:
             reply = self.model.chat([{"role": "system", "content": GOAL_PROMPT},
-                                     {"role": "user", "content": recent}])
+                                     {"role": "user", "content": f"{recent}\n\nGoals you reached lately:\n{done}"}])
         except Exception:  # noqa: BLE001
             return None
         text = self._clean(reply.content)
@@ -176,12 +183,16 @@ class ReadingMixin:
                  "why": (why.group(1).strip() if why else "")[:300], "created": self.clock(), "status": "active",
                  "steps": [], "result": "", "next": (search.group(1).strip() if search else goal.group(1))[:200],
                  "misses": 0}
+        builds = re.search(r"BUILDS\s*[:：]\s*(?:goal|#|no\.?|目標)?\s*(\d+)", text, re.I)
+        if builds and any(g["id"] == int(builds.group(1)) for g in reached):
+            entry["builds_on"] = int(builds.group(1))
         if any(g["text"].lower() == entry["text"].lower() for g in self.inner["goals"]):
             return None
         self.inner["goal_seq"] = entry["id"]
         self.inner["goals"] = (self.inner["goals"] + [entry])[-12:]
         if self.record:
-            self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"], "kind": "reading"})
+            self.record("goal_set", {"id": entry["id"], "goal": entry["text"], "why": entry["why"], "kind": "reading",
+                                     **({"builds_on": entry["builds_on"]} if "builds_on" in entry else {})})
         self._emit(GOAL, {"id": entry["id"], "text": entry["text"], "status": "active"})
         self._did("goal", f"set myself a reading goal: {entry['text']}", away=True)
         self._plan(entry, "knowledge")  # M43 S3: search, read, note, claim, check

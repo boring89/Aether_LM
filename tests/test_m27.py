@@ -346,6 +346,21 @@ class ReadingTest(StoreCase):
         again = drives.read_something()  # the next reading for it is another part, not the same one again
         self.assertTrue(again is None or again["part"] != part or again["why"] != "my reading goal")
 
+    def test_a_reading_goal_may_build_on_a_goal_reached(self):
+        # 12-29: only the other goals were asked BUILDS; ten of the last twelve were reading goals
+        drives = self.drives
+        drives.inner["goals"].append({"id": 66, "kind": "reading", "text": "Understand critical sections",
+                                      "why": "", "status": "reached", "result": "互斥鎖保護臨界區段。", "steps": []})
+        drives.inner["goal_seq"] = 71
+        self.model.goal_reply = ("GOAL: Explain how mutexes prevent race conditions\nWHY: My notes on races\n"
+                                 "SEARCH: race condition\nBUILDS: goal 66")
+        entry = drives.set_reading_goal()
+        self.assertEqual(entry["builds_on"], 66)
+        self.assertIn("66: Understand critical sections", self.model.goal_seen)
+        self.assertEqual(self.app.identity.log.last("goal_set")["data"]["builds_on"], 66)
+        self.model.goal_reply = "GOAL: Learn about owls\nWHY: a bird\nSEARCH: owl\nBUILDS: 12"  # not one reached
+        self.assertNotIn("builds_on", drives.set_reading_goal())
+
     def test_no_goal_when_nothing_pulls(self):
         self.model.goal_reply = "GOAL: NONE"
         self.drives.inner["readings"] = [{"time": 0, "id": 0, "title": "Colmar", "part": 1, "note": "A town."}]
