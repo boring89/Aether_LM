@@ -349,17 +349,24 @@ class ReadingTest(StoreCase):
     def test_a_reading_goal_may_build_on_a_goal_reached(self):
         # 12-29: only the other goals were asked BUILDS; ten of the last twelve were reading goals
         drives = self.drives
-        drives.inner["goals"].append({"id": 66, "kind": "reading", "text": "Understand critical sections",
+        drives.inner["goals"].append({"id": 66, "kind": "reading", "text": "Understand how mutexes guard critical sections",
                                       "why": "", "status": "reached", "result": "互斥鎖保護臨界區段。", "steps": []})
         drives.inner["goal_seq"] = 71
         self.model.goal_reply = ("GOAL: Explain how mutexes prevent race conditions\nWHY: My notes on races\n"
                                  "SEARCH: race condition\nBUILDS: goal 66")
         entry = drives.set_reading_goal()
         self.assertEqual(entry["builds_on"], 66)
-        self.assertIn("66: Understand critical sections", self.model.goal_seen)
+        self.assertIn("66: Understand how mutexes guard critical sections", self.model.goal_seen)
         self.assertEqual(self.app.identity.log.last("goal_set")["data"]["builds_on"], 66)
         self.model.goal_reply = "GOAL: Learn about owls\nWHY: a bird\nSEARCH: owl\nBUILDS: 12"  # not one reached
         self.assertNotIn("builds_on", drives.set_reading_goal())
+        # 12-30: a reached goal named, but nothing in common with it (goal 74 on 72)
+        self.model.goal_reply = "GOAL: Learn how owls hunt at night\nWHY: a bird\nSEARCH: owl\nBUILDS: 66"
+        self.assertNotIn("builds_on", drives.set_reading_goal())
+        from aether.drives.reading import builds_on_topic
+        self.assertFalse(builds_on_topic("具體描述手機應用程式透過哪些功能機制鼓勵使用者增加活動量",
+                                         "競爭狀態透過 Mutex 類別確保程式碼區塊"))
+        self.assertTrue(builds_on_topic("釐清信號量在計數值超過上限時的錯誤代碼", "透過信號量的 P 操作減值"))
 
     def test_no_goal_when_nothing_pulls(self):
         self.model.goal_reply = "GOAL: NONE"

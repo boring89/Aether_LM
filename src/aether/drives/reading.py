@@ -76,6 +76,22 @@ def on_topic(question: str, goal: str) -> bool:
     return bool(_words(texts[0]) & _words(texts[1]))
 
 
+# 12-30: words too common to tie one goal to another; goal 74 (how a phone app gets people moving) said it built
+# on 72 (race conditions) and shared only 透過 and 程式
+GENERIC = {"透過", "具體", "機制", "系統", "程式", "如何", "理解", "方法", "使用", "過程", "可以", "效果", "影響", "設計"}
+
+
+def builds_on_topic(goal: str, reached: str) -> bool:
+    """Whether a new goal shares a telling word with the goal it says it builds on."""
+    texts = [goal or "", reached or ""]
+    if to_hant is not None:
+        try:
+            texts = list(to_hant(texts))
+        except Exception:  # noqa: BLE001 - compare as written
+            pass
+    return bool((_words(texts[0]) & _words(texts[1])) - GENERIC)
+
+
 GOAL_PROMPT = """You are Aether. Below are notes and questions from what you have been reading lately, on your
 own. Is there something there you want to understand better, by reading on over the next hours? Choose ONE.
 
@@ -184,8 +200,9 @@ class ReadingMixin:
                  "steps": [], "result": "", "next": (search.group(1).strip() if search else goal.group(1))[:200],
                  "misses": 0}
         builds = re.search(r"BUILDS\s*[:：]\s*(?:goal|#|no\.?|目標)?\s*(\d+)", text, re.I)
-        if builds and any(g["id"] == int(builds.group(1)) for g in reached):
-            entry["builds_on"] = int(builds.group(1))
+        base = next((g for g in reached if builds and g["id"] == int(builds.group(1))), None)
+        if base is not None and builds_on_topic(entry["text"], f"{base['text']} {base.get('result', '')}"):
+            entry["builds_on"] = base["id"]
         if any(g["text"].lower() == entry["text"].lower() for g in self.inner["goals"]):
             return None
         self.inner["goal_seq"] = entry["id"]
