@@ -153,6 +153,21 @@ class LawsTest(unittest.TestCase):
         self.assertIn("bounce", report["laws"])
         self.assertIn("laws bounce", growth.line(report))
 
+    def test_a_law_waits_for_the_workshop_to_boot(self):
+        # 12-30 23:29: the VM was cold, 120 s ran out before it booted, and the law counted as one that does not run
+        from aether.drives.making import VM_BOOT_WAIT
+        waits = []
+        real = self.drives.request
+        def request(name, params):
+            pending = real(name, params)
+            if name == "VM.Run":
+                inner = pending.wait
+                pending.wait = lambda timeout=None: (waits.append(timeout), inner(timeout))[1]
+            return pending
+        self.drives.request = request
+        self.drives._predict("def predict(x):\n    return {}\n", [{}])
+        self.assertGreaterEqual(min(waits), VM_BOOT_WAIT)
+
     def test_her_laws_outlive_a_restart(self):
         # 12-30: "laws" had no default in the drives' state, and the loader keeps only known keys: the first
         # law she kept (throw) was gone after the 18:07 restart

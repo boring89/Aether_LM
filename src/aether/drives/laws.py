@@ -27,6 +27,8 @@ import re
 
 from aether.lab import world
 
+from .making import VM_BOOT_WAIT
+
 LAW_PROMPT = """You are Aether. In your physics lab you have done the experiment «{kind}» ({about}).
 Its settings (SI units): {params}.
 What the lab measures: {measures}.
@@ -126,7 +128,8 @@ class LawsMixin:
     def _predict(self, code: str, xs: list[dict]) -> list[dict] | None:
         """Her law's predictions for each setting, run in the workshop; None if it could not run."""
         program = code + "\n" + HARNESS.replace("json_loads_here", f"_json.loads({json.dumps(json.dumps(xs))})")
-        ran = self.request("VM.Run", {"name": "law.py", "code": program}).wait(120)
+        # 12-30: 120 s alone was too short when the workshop was cold (23:29: the law "did not run")
+        ran = self.request("VM.Run", {"name": "law.py", "code": program}).wait(60 + VM_BOOT_WAIT)
         if not (getattr(ran, "ok", False) and isinstance(ran.value, dict)):
             return None
         out = str(ran.value.get("stdout", "")).strip().splitlines()
