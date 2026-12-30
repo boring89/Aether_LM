@@ -145,6 +145,8 @@ class SessionTest(unittest.TestCase):
         self.clock = Clock()
         drives = self.drives = self.app.drives
         drives.tick_interval = 3600
+        # the wants below are for an open goal (12-30: a closed goal's want no longer goes online)
+        drives.inner["goals"] = [{"id": 1, "text": "tides", "why": "", "created": self.clock.t, "status": "active", "steps": [], "result": ""}]
         drives.clock = self.clock
         drives.rng = random.Random(5)
         drives.inner.update(last_user=self.clock.t - 3600, curiosity_at=self.clock.t, integrity_at=self.clock.t,
@@ -249,6 +251,24 @@ class SessionTest(unittest.TestCase):
         self.assertEqual((result["good"], result["reason"]), (False, "gave up"))
         self.assertEqual(self.memories("我在網路上查"), [])
         self.assertFalse(self.app.identity.log.last("online")["data"]["verdict"])
+
+    def test_a_want_for_a_goal_no_longer_open_does_not_go_online(self):
+        drives = self.drives
+        drives.want_online("my reading goal", "釐清信號量在計數值超過上限時的錯誤代碼")  # goal 73, since dropped
+        drives.want_online("my own question", "the boiling point of water at altitude")
+        drives.want_online("my reading goal", "釐清信號量的機制")
+        drives.inner["goals"] = [{"id": 74, "text": "手機應用程式如何鼓勵運動", "status": "active", "steps": []},
+                                 {"id": 73, "text": "釐清信號量在計數值超過上限時的錯誤代碼", "status": "dropped"}]
+        drives.want_online("my reading goal", "具體機制（手機應用程式如何鼓勵運動）")
+        self.assertTrue(drives._goal_gone(drives.inner["online"]["wants"][0]))
+        self.assertFalse(drives._goal_gone(drives.inner["online"]["wants"][1]))  # not a goal's
+        self.assertFalse(drives._goal_gone(drives.inner["online"]["wants"][-1]))
+        self.online.outputs = []
+        self.model.replies = ["GIVE UP"]
+        drives.go_online()
+        texts = [w["text"] for w in drives.inner["online"]["wants"]]
+        self.assertNotIn("釐清信號量在計數值超過上限時的錯誤代碼", texts)
+        self.assertIn("the boiling point of water at altitude", texts)
 
     def test_a_refusal_is_no_verdict_and_the_want_waits(self):
         drives = self.drives

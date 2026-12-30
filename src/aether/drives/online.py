@@ -210,10 +210,17 @@ class OnlineMixin:
 
     # ------------------------------------------------------------------ a session
 
+    def _goal_gone(self, want: dict) -> bool:
+        """A want for a goal that is no longer open (12-30: goal 73, dropped at 04:26, went online at 13:51)."""
+        if want.get("why") not in ("my reading goal", "my goal"):
+            return False
+        open_texts = [g["text"] for g in self.inner.get("goals", []) if g.get("status") == "active"]
+        return not any(t and t[:40] in want.get("text", "") for t in open_texts)  # wants are cut at 200
+
     def go_online(self) -> dict | None:
         st, now = self._online(), self.clock()
         self.inner["last_action"]["online"] = now
-        wants = [w for w in st["wants"] if now - w.get("time", now) < WANT_DAYS * 86400]
+        wants = [w for w in st["wants"] if now - w.get("time", now) < WANT_DAYS * 86400 and not self._goal_gone(w)]
         if not wants:
             st["wants"] = []
             return None
