@@ -149,16 +149,25 @@ class LawsMixin:
                 out.append({"x": {k: float(v) for k, v in result["params"].items()}, "y": _numbers(result["measured"])})
         return out
 
-    def _score(self, code: str, cases: list[dict]) -> float | None:
+    def _score(self, code: str, cases: list[dict], misses: list | None = None) -> float | None:
+        """The law's mean error over ``cases``; its worst cases go into ``misses`` (settings, measured, said)."""
         predicted = self._predict(code, [c["x"] for c in cases])
         if predicted is None:
             return None
-        return round(sum(error_of(p, c["y"]) for p, c in zip(predicted, cases)) / len(cases), 4)
+        errors = [error_of(p, c["y"]) for p, c in zip(predicted, cases)]
+        if misses is not None:
+            worst = sorted(range(len(cases)), key=lambda i: -errors[i])[:3]
+            misses.extend({"x": cases[i]["x"], "y": cases[i]["y"], "said": predicted[i], "error": errors[i]}
+                          for i in worst if errors[i] > self.law_surprise)
+        return round(sum(errors) / len(errors), 4)
 
     # ------------------------------------------------------------------ writing a law
 
     def _kind_to_theorize(self) -> str | None:
         laws = self._laws()
+        for kind, mine in laws["kinds"].items():  # a law kept before misses were (12-30): still off, so due
+            if mine and "misses" not in mine[0] and mine[0]["error"] > self.law_surprise and kind not in laws["due"]:
+                laws["due"].append(kind)
         due = [k for k in laws["due"] if k in world.KINDS and laws["obs"].get(k)]
         if due:
             return due[0]
@@ -184,8 +193,16 @@ class LawsMixin:
         law = self.law_for(kind)
         current = ""
         if law:
+            missed = "\n".join(
+                "- " + ", ".join(f"{k}={v:g}" for k, v in m["x"].items()) + "  ->  measured "
+                + ", ".join(f"{k}={v:g}" for k, v in m["y"].items()) + "; your law said "
+                + (", ".join(f"{k}={v:.4g}" for k, v in m["said"].items()) if isinstance(m["said"], dict)
+                   and m["said"] else "nothing") + f" ({m['error'] * 100:.0f}% off)"
+                for m in law.get("misses") or [])
             current = (f"\nYour law so far (mean error {law['error'] * 100:.0f}%; its idea: {law.get('idea') or '-'}):\n"
-                       f"```python\n{law['code'][:3000]}\n```\nWrite a better one: where did it go wrong?\n")
+                       f"```python\n{law['code'][:3000]}\n```\n"
+                       + (f"Where it went most wrong:\n{missed}\n" if missed else "")
+                       + "Write a better one: where did it go wrong?\n")
         return LAW_PROMPT.format(kind=kind, about=spec["about"], params=params, measures=measures,
                                  table=table, current=current)
 
@@ -196,6 +213,10 @@ class LawsMixin:
         if kind is None:
             return None
         laws["due"] = [k for k in laws["due"] if k != kind]
+        law = self.law_for(kind)
+        if law is not None and "misses" not in law:  # a law from before misses were kept: find them now
+            law["misses"] = []
+            self._score(law["code"], laws["obs"][kind], law["misses"])
         try:
             reply = self._ask(self._law_prompt(kind), f"Your law for «{kind}»?")
         except Exception:  # noqa: BLE001
@@ -209,7 +230,8 @@ class LawsMixin:
         laws["written"] = laws.get("written", 0) + 1
         fresh = self._fresh(kind)
         cases = laws["obs"][kind] + fresh
-        error = self._score(code, cases)
+        misses: list = []
+        error = self._score(code, cases, misses)
         held_out = self._score(code, fresh) if fresh and error is not None else None
         old = self.law_for(kind)
         old_error = self._score(old["code"], cases) if old else None
@@ -221,12 +243,14 @@ class LawsMixin:
                 and (held_out is None or held_out <= self.law_keep_error))
         if kept:
             entry = {"code": code, "idea": idea, "error": error, "made": self.clock(), "cases": len(cases),
-                     "uses": 0, "live": []}
+                     "uses": 0, "live": [], "misses": misses}
             others = [l for l in laws["kinds"].get(kind) or [] if l["code"] != code]
             if old is not None and old_error is not None:
                 old["error"] = old_error
             laws["kinds"][kind] = ([entry] + others)[:self.law_versions]
             laws["kept"] = laws.get("kept", 0) + 1
+            if error > self.law_surprise and kind not in laws["due"]:
+                laws["due"].append(kind)  # 12-30: kept, but still off: due again, with where it missed
         out = {"kind": kind, "error": error, "fresh": held_out, "before": old_error, "kept": kept, "idea": idea,
                "cases": len(cases)}
         if self.record:

@@ -135,6 +135,7 @@ class LawsTest(unittest.TestCase):
         drives.inner["last_action"]["theorize"] = 0.0
         out = drives.theorize()
         self.assertTrue(out["kept"], out)
+        self.assertIn("bounce", drives._laws()["due"])  # kept, but still far off: due again
         self.assertEqual(drives.law_for("bounce")["idea"], "每次反彈的高度是前一次的 e 平方倍。")
         self.assertIn("bounces", world.KINDS["bounce"]["measures"])  # it says nothing of these: not perfect
         self.assertGreater(out["error"], 0.0)
@@ -146,6 +147,7 @@ class LawsTest(unittest.TestCase):
         out = drives.theorize()
         self.assertFalse(out["kept"])
         self.assertIn("Your law so far", self.model.law_prompts[-1])
+        self.assertIn("Where it went most wrong", self.model.law_prompts[-1])  # what it missed: bounces, rest time
         self.assertIn("h * e ** 2", drives.law_for("bounce")["code"])
         report = growth.summary(drives.inner, self.clock.t)
         self.assertIn("bounce", report["laws"])
