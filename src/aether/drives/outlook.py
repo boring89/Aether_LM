@@ -93,6 +93,9 @@ class OutlookMixin:
         # M31: the physics lab
         if self.lab_on:
             row("experiment", last.get("experiment", 0.0) + self.experiment_every)
+            if self._can("VM.Run"):  # M57: her laws
+                row("theorize", last.get("theorize", 0.0) + self.theorize_every,
+                    "" if self._kind_to_theorize() else "no law is due: none missing with enough experiments, none gone wrong")
         # writing
         since_letter = max(last.get("letter", 0.0), self.inner["last_user"])
         row("letter", last.get("letter", 0.0) + self.letter_every,

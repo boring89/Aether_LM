@@ -53,6 +53,7 @@ from .goals import GOAL, TASK_DONE, TASK_FAILED, GoalsMixin
 from .knowing import KnowingMixin
 from .lanes import BACKGROUND, BACKGROUND_THREAD, LaneLock, LockedModel, ReleasingTicket
 from .lab import LabMixin
+from .laws import LawsMixin
 from .hearing import HearingMixin
 from .watching import WatchingMixin
 from .world import WorldMixin
@@ -170,7 +171,7 @@ NATURE = ("How you live, even when nobody is talking to you: your needs rise and
 
 
 class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, PlayMixin, ArcadeMixin, QuizMixin, WritingMixin,
-             SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, HearingMixin, WatchingMixin,
+             SubconsciousMixin, OutlookMixin, KnowingMixin, MemoirMixin, LabMixin, LawsMixin, HearingMixin, WatchingMixin,
              ExamMixin, DesktopMixin, WorldMixin, OnlineMixin, AbstractComponent):
     name = "Drives"
     tick_interval = 10.0
@@ -545,6 +546,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
             ("world", self.should_visit_world, self.visit_world),  # M45, only with AETHER_WORLD=1
             ("online", self.should_go_online, self.go_online),  # M42, only with AETHER_VM_NET=1 (Online.Run)
             ("exam", self.should_exam, lambda: self.sit_exam() or True),  # M36: the same paper every day
+            ("theorize", self.should_theorize, self.theorize),  # M57: her laws of how things move
             ("experiment", self.should_experiment, self.experiment),  # M31: when nothing else is due
         ]
 

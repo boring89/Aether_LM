@@ -97,9 +97,11 @@ class LabMixin:
             if hasattr(self, "watch_animation") else ""  # M35: it watches the thing move
         measured = ", ".join(f"{k} {v}{(' ' + result['units'].get(k, '')).rstrip()}"
                              for k, v in result["measured"].items() if not isinstance(v, list))
+        law = self.law_in_experiment(kind, result["params"], result["measured"]) \
+            if hasattr(self, "law_in_experiment") else ""  # M57: what her own law said
         try:
             reply = self._ask(LESSON_PROMPT.format(setup=setup, why=why or "-", prediction=prediction or "(none)",
-                                                   measured=measured, comparison=compared["summary"],
+                                                   measured=measured, comparison=compared["summary"] + law,
                                                    watched=(f"\nWatching it move (a film of it; the red dot is the "
                                                             f"moving thing), your eyes saw: {watched}"
                                                             if watched else "")),

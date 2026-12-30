@@ -137,6 +137,13 @@ def main() -> int:
         entries = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
         kinds = collections.Counter(e["kind"] for e in entries)
         lines.append(f"- life log: {len(entries)} entries; " + ", ".join(f"{k} {n}" for k, n in kinds.most_common()))
+        # 12-30: the world hung 12-26..30 unseen (World only connects on Enter): how long since she was in it
+        visits = [e["time"] for e in entries if e["kind"] == "world"]
+        if visits:
+            days = (time.time() - visits[-1]) / 86400
+            lines.append(f"- 3D world: last visit {time.strftime('%m-%d %H:%M', time.localtime(visits[-1]))}"
+                         + (f" — {days:.1f} days ago: WORLD NOT VISITED (is the G16 server serving?)"
+                            if days > 1 else ""))
         for entry in entries[-5:]:
             when = time.strftime("%m-%d %H:%M", time.localtime(entry["time"]))
             lines.append(f"  - {when} {entry['kind']}: {str(entry['data'])[:140]}")
