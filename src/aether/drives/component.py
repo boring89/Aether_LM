@@ -212,7 +212,7 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
                       "talk": [], "subconscious": None,
                       # M31: what waits for the knowledge map; what it is looking at (for the dashboard)
-                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "hearing": None, "tunes": [], "watching": None,
+                      "to_map": [], "seeing": None, "memoir": {}, "lab": None, "laws": None, "hearing": None, "tunes": [], "watching": None,
                       # M39: using the computer (its ladder, and what it is doing now, for the dashboard)
                       "desktop": None,
                       # M42: going online (what it wants to look up, its sessions)

@@ -153,6 +153,19 @@ class LawsTest(unittest.TestCase):
         self.assertIn("bounce", report["laws"])
         self.assertIn("laws bounce", growth.line(report))
 
+    def test_her_laws_outlive_a_restart(self):
+        # 12-30: "laws" had no default in the drives' state, and the loader keeps only known keys: the first
+        # law she kept (throw) was gone after the 18:07 restart
+        drives = self.drives
+        self.observe_bounces()
+        self.model.laws = [GOOD_BOUNCE]
+        self.assertTrue(drives.theorize()["kept"])
+        drives._save()
+        drives.inner["laws"] = None
+        drives._load()
+        self.assertIn("h * e ** 2", drives.law_for("bounce")["code"])
+        self.assertEqual(drives._laws()["kept"], 1)
+
     def test_a_table_copied_into_a_program_is_not_kept(self):
         drives = self.drives
         self.observe_bounces()
