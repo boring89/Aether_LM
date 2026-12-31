@@ -168,6 +168,19 @@ class LawsTest(unittest.TestCase):
         self.drives._predict("def predict(x):\n    return {}\n", [{}])
         self.assertGreaterEqual(min(waits), VM_BOOT_WAIT)
 
+    def test_why_a_law_did_not_run_is_kept_and_shown_to_her(self):
+        # 12-31 11:30: a spring rewrite "did not run" with the workshop up, and nothing said why
+        drives = self.drives
+        self.observe_bounces()
+        self.model.laws = ["IDEA: broken\n```python\ndef predict(x)\n    return {}\n```\n"]
+        out = drives.theorize()
+        self.assertIsNone(out["error"])
+        self.assertIn("SyntaxError", out["why"])
+        self.assertIn("did not run: ", drives._law_prompt("bounce"))
+        self.model.laws = [GOOD_BOUNCE]
+        self.assertTrue(drives.theorize()["kept"])
+        self.assertNotIn("did not run", drives._law_prompt("bounce"))
+
     def test_her_laws_outlive_a_restart(self):
         # 12-30: "laws" had no default in the drives' state, and the loader keeps only known keys: the first
         # law she kept (throw) was gone after the 18:07 restart

@@ -130,14 +130,20 @@ class LawsMixin:
         program = code + "\n" + HARNESS.replace("json_loads_here", f"_json.loads({json.dumps(json.dumps(xs))})")
         # 12-30: 120 s alone was too short when the workshop was cold (23:29: the law "did not run")
         ran = self.request("VM.Run", {"name": "law.py", "code": program}).wait(60 + VM_BOOT_WAIT)
+        self.law_failure = None  # 12-31: why a law did not run, for the log and for her next try
         if not (getattr(ran, "ok", False) and isinstance(ran.value, dict)):
+            self.law_failure = f"the workshop did not run it ({str(getattr(ran, 'error', '') or 'no answer')[:120]})"
             return None
         out = str(ran.value.get("stdout", "")).strip().splitlines()
         try:
             values = json.loads(out[-1]) if out else None
         except ValueError:
-            return None
-        return values if isinstance(values, list) and len(values) == len(xs) else None
+            values = None
+        if isinstance(values, list) and len(values) == len(xs):
+            return values
+        err = str(ran.value.get("stderr", "")).strip().splitlines()
+        self.law_failure = (err[-1] if err else "it printed nothing the check could read")[:200]
+        return None
 
     def _fresh(self, kind: str) -> list[dict]:
         """Settings she has not used, drawn across the lab's ranges, run for real: the check's held-out part."""
@@ -206,6 +212,9 @@ class LawsMixin:
                        f"```python\n{law['code'][:3000]}\n```\n"
                        + (f"Where it went most wrong:\n{missed}\n" if missed else "")
                        + "Write a better one: where did it go wrong?\n")
+        failed = (laws.get("failed") or {}).get(kind)
+        if failed:
+            current += f"\nYour last try at this law did not run: {failed}\nMake sure the program runs as written.\n"
         return LAW_PROMPT.format(kind=kind, about=spec["about"], params=params, measures=measures,
                                  table=table, current=current)
 
@@ -256,6 +265,11 @@ class LawsMixin:
                 laws["due"].append(kind)  # 12-30: kept, but still off: due again, with where it missed
         out = {"kind": kind, "error": error, "fresh": held_out, "before": old_error, "kept": kept, "idea": idea,
                "cases": len(cases)}
+        if error is None:
+            out["why"] = getattr(self, "law_failure", None) or "it did not run"
+            laws.setdefault("failed", {})[kind] = out["why"]
+        else:
+            (laws.get("failed") or {}).pop(kind, None)
         if self.record:
             self.record("theorized", out)
         if kept:
