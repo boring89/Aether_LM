@@ -337,6 +337,26 @@ class SshTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             connect("udp:1.2.3.4:5")
 
+    def test_a_reply_longer_than_a_request_line_comes_through(self):
+        """01-02: the world's state grew to 17.9 KB, past the 16 KiB line; every look with her eyes then broke the
+        connection and put her out of the world. Requests stay at 16 KiB; replies may be longer."""
+        answer = ("import json,sys\n"
+                  "for line in sys.stdin:\n"
+                  "    m = json.loads(line)\n"
+                  "    print(json.dumps({'id': m['id'], 'ok': True, 'objects': ['x' * 90] * 250}), flush=True)\n")
+        t = SshTransport("ych@g16", popen=lambda argv, **kw: subprocess.Popen([sys.executable, "-I", "-c", answer], **kw))
+        try:
+            reply = t.request({"id": 1, "op": "state"}, 10)
+            self.assertGreater(len(json.dumps(reply)), protocol.MAX_LINE)
+            self.assertEqual(len(reply["objects"]), 250)
+            self.assertEqual(t.request({"id": 2, "op": "state"}, 10)["id"], 2)  # and the stream is still in step
+        finally:
+            t.close()
+        with self.assertRaises(ProtocolError):  # what she sends is still held to the line
+            protocol.encode({"id": 1, "op": "say", "text": "x" * protocol.MAX_LINE})
+        with self.assertRaises(ProtocolError):
+            protocol.decode(b"{}" + b" " * protocol.MAX_REPLY, protocol.MAX_REPLY)
+
     def test_the_relay_pumps_bytes_to_the_world(self):
         """The ssh transport against the real relay, with ssh itself replaced by running the relay here."""
         w = FakeWorld()

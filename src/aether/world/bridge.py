@@ -18,7 +18,7 @@ import socket
 import subprocess
 import threading
 
-from .protocol import DEFAULT_PORT, MAX_LINE, PROTOCOL, ProtocolError, decode, encode
+from .protocol import DEFAULT_PORT, MAX_REPLY, PROTOCOL, ProtocolError, decode, encode
 
 TARGET = re.compile(r"^[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")
 COMMAND = re.compile(r"^[A-Za-z0-9_./-]{1,200}$")
@@ -49,10 +49,10 @@ class TcpTransport:
             self.sock.settimeout(timeout)
             self.sock.sendall(encode(message))
             while True:
-                line = self.file.readline(MAX_LINE + 1)
+                line = self.file.readline(MAX_REPLY + 1)
                 if not line:
                     raise WorldAway("the world closed the connection")
-                reply = decode(line)
+                reply = decode(line, MAX_REPLY)
                 if "event" in reply and "id" not in reply:
                     continue  # a pushed event; the agent does not subscribe, but be tolerant
                 return reply
@@ -102,11 +102,11 @@ class SshTransport:
                 self.proc.stdin.write(encode(message))
                 self.proc.stdin.flush()
                 while True:
-                    line = self.proc.stdout.readline(MAX_LINE + 1)
+                    line = self.proc.stdout.readline(MAX_REPLY + 1)
                     if not line:
                         box.append(WorldAway("the connection to the world ended"))
                         return
-                    reply = decode(line)
+                    reply = decode(line, MAX_REPLY)
                     if "event" in reply and "id" not in reply:
                         continue
                     box.append(reply)

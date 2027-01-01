@@ -23,6 +23,7 @@ import re
 
 PROTOCOL = 6
 MAX_LINE = 16_384
+MAX_REPLY = 262_144  # 01-02: a reply may be longer than a request: the state grew past 16 KiB as the world grew
 MAX_WAIT = 60.0
 DEFAULT_PORT = 7471
 
@@ -55,9 +56,9 @@ def encode(message: dict) -> bytes:
     return data
 
 
-def decode(line: bytes | str) -> dict:
+def decode(line: bytes | str, limit: int = MAX_LINE) -> dict:
     if isinstance(line, bytes):
-        if len(line) > MAX_LINE:
+        if len(line) > limit:
             raise ProtocolError("BAD_REQUEST", "line too long")
         line = line.decode("utf-8", errors="replace")
     try:
