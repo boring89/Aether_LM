@@ -174,14 +174,18 @@ class LawsMixin:
 
     def _kind_to_theorize(self) -> str | None:
         laws = self._laws()
-        for kind, mine in laws["kinds"].items():  # a law kept before misses were (12-30): still off, so due
-            if mine and "misses" not in mine[0] and mine[0]["error"] > self.law_surprise and kind not in laws["due"]:
+        for kind, mine in laws["kinds"].items():  # any law still off is due (12-30, 01-02: some fell off the list)
+            if mine and mine[0]["error"] > self.law_surprise and kind not in laws["due"]:
                 laws["due"].append(kind)
         due = [k for k in laws["due"] if k in world.KINDS and laws["obs"].get(k)]
-        if due:
-            return due[0]
         lawless = [k for k, obs in laws["obs"].items() if k in world.KINDS and len(obs) >= 3 and not self.law_for(k)]
-        return max(lawless, key=lambda k: len(laws["obs"][k])) if lawless else None
+        # 01-02: a law still off stays due, so a kind with no law at all goes first, then the rewrites in turn
+        first = [k for k in due if not self.law_for(k)]
+        if first:
+            return first[0]
+        if lawless:
+            return max(lawless, key=lambda k: len(laws["obs"][k]))
+        return due[0] if due else None
 
     def should_theorize(self, away: float) -> bool:
         if self.model is None or self.asleep() or away < self.idle_before_reflecting:
@@ -224,21 +228,21 @@ class LawsMixin:
         kind = self._kind_to_theorize()
         if kind is None:
             return None
-        laws["due"] = [k for k in laws["due"] if k != kind]
         law = self.law_for(kind)
         if law is not None and "misses" not in law:  # a law from before misses were kept: find them now
             law["misses"] = []
             self._score(law["code"], laws["obs"][kind], law["misses"])
         try:
             reply = self._ask(self._law_prompt(kind), f"Your law for «{kind}»?")
-        except Exception:  # noqa: BLE001
-            return None
+        except Exception as exc:  # noqa: BLE001 - 01-02: it stays due, and why is kept (it used to vanish)
+            return self._law_not_written(kind, f"the model did not answer ({type(exc).__name__})")
         block = re.search(r"```(?:python)?\s*\n(.*?)```", reply, re.S)
         code = block.group(1).strip()[:6000] if block else ""
         idea = re.search(r"IDEA\s*[:：]\s*(.+)", reply)
         idea = self._hant(idea.group(1).strip())[:160] if idea else ""
         if "def predict" not in code:
-            return None
+            return self._law_not_written(kind, "the answer had no def predict(x) in a python block")
+        laws["due"] = [k for k in laws["due"] if k != kind]  # written: due again below only if still off
         laws["written"] = laws.get("written", 0) + 1
         fresh = self._fresh(kind)
         cases = laws["obs"][kind] + fresh
@@ -263,6 +267,10 @@ class LawsMixin:
             laws["kept"] = laws.get("kept", 0) + 1
             if error > self.law_surprise and kind not in laws["due"]:
                 laws["due"].append(kind)  # 12-30: kept, but still off: due again, with where it missed
+        current = self.law_for(kind)  # 01-02: not kept, but the law she has is still off: still due
+        if (not kept and current is not None and current["error"] > self.law_surprise
+                and kind not in laws["due"]):
+            laws["due"].append(kind)
         out = {"kind": kind, "error": error, "fresh": held_out, "before": old_error, "kept": kept, "idea": idea,
                "cases": len(cases)}
         if error is None:
@@ -284,6 +292,14 @@ class LawsMixin:
                     + ("; kept it" if kept else "; not good enough to keep"))
         self._did("theorize", said, away=True)
         return out
+
+    def _law_not_written(self, kind: str, why: str) -> None:
+        laws = self._laws()
+        laws.setdefault("failed", {})[kind] = why
+        if kind not in laws["due"]:
+            laws["due"].append(kind)
+        self.log.warning("theorize %s: %s", kind, why)
+        return None
 
     # ------------------------------------------------------------------ in an experiment
 

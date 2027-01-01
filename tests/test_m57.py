@@ -168,6 +168,39 @@ class LawsTest(unittest.TestCase):
         self.drives._predict("def predict(x):\n    return {}\n", [{}])
         self.assertGreaterEqual(min(waits), VM_BOOT_WAIT)
 
+    def test_a_law_that_never_came_stays_due(self):
+        # 01-02 05:33: throw was due (kept at 46%); theorize took it off the list, the answer had no program,
+        # and it returned with nothing recorded: throw was never due again
+        drives = self.drives
+        self.observe_bounces()
+        self.model.laws = [GOOD_BOUNCE]
+        self.assertTrue(drives.theorize()["kept"])
+        self.assertIn("bounce", drives._laws()["due"])  # kept, still off
+        self.model.laws = ["I would need to think about it more."]
+        with self.assertLogs("aether", "WARNING"):
+            self.assertIsNone(drives.theorize())
+        self.assertIn("bounce", drives._laws()["due"])
+        self.assertIn("no def predict", drives._laws()["failed"]["bounce"])
+        self.model.laws = [ROUGH_BOUNCE]  # written and scored, not better: the law she has is still off, so due
+        self.assertFalse(drives.theorize()["kept"])
+        self.assertIn("bounce", drives._laws()["due"])
+        self.assertNotIn("bounce", drives._laws()["failed"])
+
+    def test_a_missing_law_goes_before_a_rewrite(self):
+        drives = self.drives
+        laws = drives._laws()
+        laws["kinds"]["spring"] = [{"code": "def predict(x):\n    return {}", "error": 0.3, "misses": []}]
+        laws["obs"]["spring"] = [{"x": {}, "y": {}}]
+        laws["obs"]["throw"] = [{"x": {}, "y": {}}] * 3
+        laws["due"] = ["spring"]
+        self.assertEqual(drives._kind_to_theorize(), "throw")  # no law yet, enough experiments
+        laws["kinds"]["throw"] = [{"code": "def predict(x):\n    return {}", "error": 0.4, "misses": []}]
+        laws["due"] = ["spring", "throw"]
+        self.assertEqual(drives._kind_to_theorize(), "spring")  # then the rewrites, in turn
+        laws["due"] = []  # as it was live on 01-02: spring 28% and throw 46% had fallen off the list
+        self.assertEqual(drives._kind_to_theorize(), "spring")
+        self.assertEqual(sorted(laws["due"]), ["spring", "throw"])
+
     def test_why_a_law_did_not_run_is_kept_and_shown_to_her(self):
         # 12-31 11:30: a spring rewrite "did not run" with the workshop up, and nothing said why
         drives = self.drives
