@@ -60,15 +60,19 @@ class WorldMixin:
     def visit_world(self) -> dict | None:
         self.inner["last_action"]["world"] = self.clock()
         state = self._world()
+        self.world_failure = ""
         try:
             result = self._world_visit(state)
         except Exception as exc:  # noqa: BLE001 - a broken visit must not stop the drives
-            self.log.warning("world visit failed: %s", exc)
+            self.world_failure = f"{type(exc).__name__}: {exc}"
             result = None
         finally:
             state["now"] = None
             self.request("World.Leave").wait(15)
         if result is None:
+            # 01-02: a failed visit said nothing; now why is logged and kept with her world state
+            state["why"] = (self.world_failure or "it ended before she did anything")[:200]
+            self.log.warning("world visit failed: %s", state["why"])
             state["failed"] = state.get("failed", 0) + 1
             # come back sooner, but not for ever: after three misses the usual gap applies
             if state["failed"] <= 3:
@@ -77,6 +81,7 @@ class WorldMixin:
                 state["failed"] = 0
             return None
         state["failed"] = 0
+        state.pop("why", None)
         return result
 
     def _world_walk(self) -> dict | None:
@@ -99,6 +104,8 @@ class WorldMixin:
     def _world_visit(self, state: dict) -> dict | None:
         entered = self._value("World.Enter", None, 30)
         if not entered:
+            status = self._value("World.Status", None, 10) or {}
+            self.world_failure = "could not enter: " + (status.get("last_error") or "no answer in 30 s")
             return None
         walked = self._world_walk()
         if walked:
@@ -129,6 +136,7 @@ class WorldMixin:
             if kind == "unclear":
                 unclear += 1
                 if unclear >= 2:
+                    self.world_failure = "two answers in a row were not understood: " + str(reply)[:120]
                     break
                 action = self._world_habit(prev, observation)
                 if action is None:
@@ -140,6 +148,7 @@ class WorldMixin:
             params = {k: action[k] for k in ("action", "target", "where", "text") if action.get(k)}
             acted = self._value("World.Act", params, 30)
             if acted is None:
+                self.world_failure = f"the world did not answer: {action['says']}"[:200]
                 return None if not steps else self._world_end(state, steps, observation, cut=True)
             observation = acted["observation"]
             if acted.get("refused"):
@@ -169,6 +178,7 @@ class WorldMixin:
                         waited = self._value("World.Wait", {"seconds": self.world_walk_wait},
                                              self.world_walk_wait + 30)
                         if waited is None:
+                            self.world_failure = "the world did not answer while she walked"
                             return None if not steps else self._world_end(state, steps, observation, cut=True)
                         observation = waited["observation"]
                         if not observation["self"].get("doing"):

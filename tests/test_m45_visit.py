@@ -155,6 +155,7 @@ class VisitTest(unittest.TestCase):
         self.assertIsNone(self.fake.agent)
         self.assertEqual(self.drives.inner["world"]["failed"], 1)
         self.assertEqual(self.drives.inner["world"]["visits"], 0)
+        self.assertIn("not understood", self.drives.inner["world"]["why"])  # 01-02: why is kept
 
     def test_the_steps_are_bounded(self):
         self.make(["look around"] * 50)
@@ -172,7 +173,10 @@ class VisitTest(unittest.TestCase):
         d = self.drives
         self.assertEqual(self.ask("World.Enter").code, "WORLD_AWAY")
         self.assertIn("no world", self.ask("World.Status").value["last_error"])
-        self.assertIsNone(d.visit_world())
+        with self.assertLogs("aether", "WARNING") as logged:
+            self.assertIsNone(d.visit_world())
+        self.assertIn("could not enter: no world", d.inner["world"]["why"])
+        self.assertIn("could not enter: no world", "\n".join(logged.output))
         self.assertEqual(self.model.seen, [])  # no model call for a world that is not there
         # it comes back after world_retry_after, not at once and not after the full gap
         self.assertFalse(d.should_visit_world(10 ** 5))
