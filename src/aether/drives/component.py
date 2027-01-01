@@ -211,6 +211,9 @@ class Drives(SightMixin, SleepMixin, GoalsMixin, ReadingMixin, MakingMixin, Play
                       # M30: play, quizzes, writing
                       "play": None, "quiz": None, "reread": [], "shelves": {}, "writings": [], "writing_since": None,
                       "talk": [], "subconscious": None,
+                      # 01-02: written by the drives but dropped by _load for want of a default (see test_state_keys)
+                      "world": None, "exams": None, "exam_sitting": None, "growth": None, "growth_at": None,
+                      "facts_checked": [], "weather_at": 0.0,
                       # M31: what waits for the knowledge map; what it is looking at (for the dashboard)
                       "to_map": [], "seeing": None, "memoir": {}, "lab": None, "laws": None, "hearing": None, "tunes": [], "watching": None,
                       # M39: using the computer (its ladder, and what it is doing now, for the dashboard)

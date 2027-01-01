@@ -49,7 +49,9 @@ class WorldMixin:
     world_walk_waits = 2     # the far corner is ~60 s away
 
     def _world(self) -> dict:
-        return self.inner.setdefault("world", {"visits": 0, "now": None, "last": None, "failed": 0})
+        if not self.inner.get("world"):
+            self.inner["world"] = {"visits": 0, "now": None, "last": None, "failed": 0}
+        return self.inner["world"]
 
     def should_visit_world(self, away: float) -> bool:
         if self.model is None or self.asleep() or away < self.idle_before_reflecting:
